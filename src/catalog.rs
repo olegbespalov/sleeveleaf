@@ -30,6 +30,8 @@ pub struct Printing {
     /// distinct from an explicit {0} and from unavailable metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mana_costs: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "CardClassification::is_empty")]
+    pub classification: CardClassification,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artists: Vec<ArtistCredit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,6 +50,126 @@ pub struct OracleSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heading: Option<String>,
     pub text: String,
+}
+
+/// Catalog facts used for grouping cards and printings, separate from owned
+/// copies. A missing source field stays unknown, not zero, empty or false.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CardClassification {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mana_value: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_identity: Option<Vec<CardColor>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keywords: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces: Option<Vec<ClassifiedFace>>,
+    #[serde(default, skip_serializing_if = "PrintTreatment::is_empty")]
+    pub treatment: PrintTreatment,
+}
+
+impl CardClassification {
+    pub fn is_empty(&self) -> bool {
+        self.oracle_id.is_none()
+            && self.mana_value.is_none()
+            && self.color_identity.is_none()
+            && self.keywords.is_none()
+            && self.faces.is_none()
+            && self.treatment.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClassifiedFace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mana_value: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub types: Option<ClassifiedTypes>,
+}
+
+/// Keep the canonical line alongside the derived facet values.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClassifiedTypes {
+    pub type_line: String,
+    pub supertypes: Vec<String>,
+    pub subtypes: Vec<String>,
+}
+
+impl ClassifiedTypes {
+    pub fn from_type_line(line: &str) -> Option<Self> {
+        let line = line.trim();
+        if line.is_empty() {
+            return None;
+        }
+        let (prefix, subtypes) = line
+            .split_once(['—', '–'])
+            .or_else(|| line.split_once(" - "))
+            .map_or((line, ""), |(prefix, rest)| (prefix, rest.trim()));
+        let supertypes = prefix
+            .split_whitespace()
+            .filter(|&word| matches!(word, "Basic" | "Legendary" | "Ongoing" | "Snow" | "World"))
+            .map(str::to_owned)
+            .collect();
+        let subtypes = if subtypes.is_empty() {
+            Vec::new()
+        } else if prefix.split_whitespace().any(|word| word == "Plane") {
+            vec![subtypes.to_owned()]
+        } else {
+            let creature_types = prefix
+                .split_whitespace()
+                .any(|word| matches!(word, "Creature" | "Kindred" | "Tribal"));
+            let mut words = subtypes.split_whitespace().peekable();
+            let mut types = Vec::new();
+            while let Some(word) = words.next() {
+                // Comprehensive Rules 205.3b and 205.3m treat Time Lord as one type.
+                if creature_types && word == "Time" && words.next_if_eq(&"Lord").is_some() {
+                    types.push("Time Lord".into());
+                } else {
+                    types.push(word.to_owned());
+                }
+            }
+            types
+        };
+        Some(Self {
+            type_line: line.into(),
+            supertypes,
+            subtypes,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrintTreatment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_effects: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_art: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promo_types: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reprint: Option<bool>,
+}
+
+impl PrintTreatment {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -162,6 +284,14 @@ pub struct Catalog {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_year: Option<u16>,
     pub printings: Vec<Printing>,
+}
+
+/// Missing offline gallery fields, keyed by exact Scryfall printing ID.
+#[derive(Clone, Debug, Default)]
+pub struct GalleryMetadata {
+    pub release_year: Option<u16>,
+    pub mana_costs: HashMap<String, Vec<String>>,
+    pub classifications: HashMap<String, CardClassification>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -475,6 +605,7 @@ pub mod fixture {
                 text: "Synthetic Oracle text for a card fixture.".into(),
             }]),
             mana_costs: None,
+            classification: CardClassification::default(),
             artists: vec![ArtistCredit {
                 name: "Example Artist".into(),
                 face: None,
@@ -609,4 +740,11 @@ mod tests {
             Some("ancient greek")
         );
     }
+}
+#[test]
+fn a_planar_subtype_is_one_whole_name() -> anyhow::Result<()> {
+    let types = ClassifiedTypes::from_type_line("Plane — Northern Cloud Realm")
+        .ok_or_else(|| anyhow::anyhow!("no type line"))?;
+    assert_eq!(types.subtypes, ["Northern Cloud Realm"]);
+    Ok(())
 }

@@ -1,6 +1,9 @@
 use crate::{
     album::FinishDates,
-    catalog::{Batch, Catalog, Entry, ManualCard, Printing, language_key, normalize, number_key},
+    catalog::{
+        Batch, CardClassification, Catalog, Entry, GalleryMetadata, ManualCard, Printing,
+        language_key, normalize, number_key,
+    },
     sources::CardMatch,
 };
 use anyhow::{Context, Result, ensure};
@@ -70,6 +73,12 @@ pub enum DetailField {
     ReleaseYear,
     OracleText,
     ManaCosts,
+    OracleIdentity,
+    ManaValue,
+    ColorIdentity,
+    Keywords,
+    ClassifiedFaces,
+    PrintTreatment,
     Rarity,
     Colors,
     Factions,
@@ -90,27 +99,97 @@ pub struct DetailRefresh {
     pub conflicts: Vec<DetailConflict>,
 }
 
+#[derive(Default)]
+struct DetailMerge {
+    available: bool,
+    changed: bool,
+    conflicts: Vec<DetailField>,
+}
+
+impl DetailMerge {
+    fn field<T: Clone + Eq>(
+        &mut self,
+        old: &mut T,
+        new: &T,
+        missing: impl Fn(&T) -> bool,
+        kind: DetailField,
+        overwrite: bool,
+    ) {
+        if missing(new) {
+            return;
+        }
+        self.available = true;
+        if old != new {
+            if overwrite || missing(old) {
+                old.clone_from(new);
+                self.changed = true;
+            } else if !self.conflicts.contains(&kind) {
+                self.conflicts.push(kind);
+            }
+        }
+    }
+
+    fn classification(
+        &mut self,
+        old: &mut CardClassification,
+        new: &CardClassification,
+        overwrite: bool,
+    ) {
+        macro_rules! field {
+            ($old:ident, $new:ident, $($name:ident).+, $kind:ident) => {
+                self.field(
+                    &mut $old.$($name).+, &$new.$($name).+, Option::is_none,
+                    DetailField::$kind, overwrite,
+                );
+            };
+            ($($name:ident).+, $kind:ident) => {
+                field!(old, new, $($name).+, $kind);
+            };
+        }
+        field!(oracle_id, OracleIdentity);
+        field!(mana_value, ManaValue);
+        field!(color_identity, ColorIdentity);
+        field!(keywords, Keywords);
+        match (&mut old.faces, &new.faces) {
+            (Some(saved), Some(source)) if saved.len() == source.len() => {
+                for (saved, source) in saved.iter_mut().zip(source) {
+                    field!(saved, source, name, ClassifiedFaces);
+                    field!(saved, source, oracle_id, ClassifiedFaces);
+                    field!(saved, source, mana_value, ClassifiedFaces);
+                    field!(saved, source, types, ClassifiedFaces);
+                }
+            }
+            _ => {
+                field!(faces, ClassifiedFaces);
+            }
+        }
+        field!(treatment.layout, PrintTreatment);
+        field!(treatment.set_type, PrintTreatment);
+        field!(treatment.frame, PrintTreatment);
+        field!(treatment.border_color, PrintTreatment);
+        field!(treatment.frame_effects, PrintTreatment);
+        field!(treatment.full_art, PrintTreatment);
+        field!(treatment.promo, PrintTreatment);
+        field!(treatment.promo_types, PrintTreatment);
+        field!(treatment.reprint, PrintTreatment);
+    }
+}
+
 fn merge_details(
     old: &mut Printing,
     new: &Printing,
     overwrite: bool,
 ) -> (bool, bool, Vec<DetailField>) {
-    let mut available = false;
-    let mut changed = false;
-    let mut conflicts = Vec::new();
+    let mut merge = DetailMerge::default();
     macro_rules! field {
         ($name:ident, $kind:ident, $missing:ident) => {
-            if !new.$name.$missing() {
-                available = true;
-                if new.$name != old.$name {
-                    if overwrite || old.$name.$missing() {
-                        old.$name.clone_from(&new.$name);
-                        changed = true;
-                    } else {
-                        conflicts.push(DetailField::$kind);
-                    }
-                }
-            }
+            merge.field(
+                &mut old.$name,
+                &new.$name,
+                |value| value.$missing(),
+                DetailField::$kind,
+                overwrite,
+            );
         };
     }
     field!(artists, Artists, is_empty);
@@ -121,7 +200,8 @@ fn merge_details(
     field!(colors, Colors, is_none);
     field!(factions, Factions, is_empty);
     field!(card_types, CardTypes, is_empty);
-    (available, changed, conflicts)
+    merge.classification(&mut old.classification, &new.classification, overwrite);
+    (merge.available, merge.changed, merge.conflicts)
 }
 
 impl Store {
@@ -361,6 +441,9 @@ impl Store {
             set.catalog.name.clone_from(&card.set_name);
         }
         if let Some(cached) = set.catalog.printings.iter_mut().find(|row| row.id == p.id) {
+            let mut merge = DetailMerge::default();
+            merge.classification(&mut cached.classification, &p.classification, false);
+            changed_printing |= merge.changed;
             if cached.mana_costs.is_none() && p.mana_costs.is_some() {
                 cached.mana_costs.clone_from(&p.mana_costs);
                 changed_printing = true;
@@ -575,6 +658,7 @@ impl Store {
                 factions: vec![],
                 oracle_text: None,
                 mana_costs: None,
+                classification: CardClassification::default(),
                 artists: vec![],
                 release_year: None,
             },
@@ -596,20 +680,59 @@ impl Store {
         self.update_card_details(fetched, None)
     }
 
-    pub fn fill_set_year(&mut self, code: &str, year: u16) -> Result<bool> {
+    pub fn fill_gallery_metadata(
+        &mut self,
+        updates: HashMap<String, GalleryMetadata>,
+    ) -> Result<bool> {
+        if updates.is_empty() {
+            return Ok(false);
+        }
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let Some(mut set) = Self::read_set(&tx, code)? else {
-            return Ok(false);
-        };
-        if set.catalog.release_year.is_some() {
-            return Ok(false);
+        let mut changed = false;
+        for (code, mut fields) in updates {
+            let Some(mut set) = Self::read_set(&tx, &code)? else {
+                continue;
+            };
+            let catalog = &mut set.catalog;
+            let mut filled = catalog.release_year.is_none() && fields.release_year.is_some();
+            if filled {
+                catalog.release_year = fields.release_year;
+            }
+            for printing in &mut catalog.printings {
+                if printing.is_manual() {
+                    continue;
+                }
+                if printing.mana_costs.is_none()
+                    && let Some(costs) = fields.mana_costs.remove(&printing.id)
+                {
+                    printing.mana_costs = Some(costs);
+                    filled = true;
+                }
+                if let Some(new) = fields.classifications.remove(&printing.id) {
+                    let mut merge = DetailMerge::default();
+                    merge.classification(&mut printing.classification, &new, false);
+                    filled |= merge.changed;
+                }
+            }
+            if filled {
+                Self::write_set(&tx, catalog, set.complete)?;
+                changed = true;
+            }
         }
-        set.catalog.release_year = Some(year);
-        Self::write_set(&tx, &set.catalog, set.complete)?;
         tx.commit()?;
-        Ok(true)
+        Ok(changed)
+    }
+
+    pub fn fill_set_year(&mut self, code: &str, year: u16) -> Result<bool> {
+        self.fill_gallery_metadata(HashMap::from([(
+            code.to_owned(),
+            GalleryMetadata {
+                release_year: Some(year),
+                ..GalleryMetadata::default()
+            },
+        )]))
     }
 
     pub fn replace_card_details(
@@ -1314,6 +1437,68 @@ mod tests {
         let reopened = Store::open(&path)?.catalog()?.context("saved set")?;
         assert_eq!(reopened.release_year, Some(1996));
         assert_eq!(reopened.printings, old.printings);
+        Ok(())
+    }
+
+    #[test]
+    fn classification_refresh_fills_gaps_and_reviews_saved_differences() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        let mut saved = catalog();
+        saved.printings[0].classification = serde_json::from_value(serde_json::json!({
+            "keywords": ["Flying"],
+            "faces": [{"name": "First", "types": {
+                "type_line": "Creature — Wizard", "supertypes": [], "subtypes": ["Wizard"]
+            }}],
+            "treatment": {"full_art": false, "frame_effects": ["showcase"]},
+        }))?;
+        store.save_catalog(&saved)?;
+        let mut newer = saved.clone();
+        newer.printings[0].classification = serde_json::from_value(serde_json::json!({
+            "mana_value": 2,
+            "keywords": ["Crew"],
+            "faces": [{"name": "First", "mana_value": 2}],
+            "treatment": {"full_art": true, "border_color": "borderless"},
+        }))?;
+        let review = store.refresh_card_details(&newer)?;
+        let cached = &review.catalog.printings[0].classification;
+        assert_eq!(
+            cached
+                .mana_value
+                .as_ref()
+                .and_then(serde_json::Number::as_u64),
+            Some(2)
+        );
+        assert_eq!(cached.keywords, Some(vec!["Flying".into()]));
+        assert_eq!(cached.treatment.full_art, Some(false));
+        let face = cached
+            .faces
+            .as_ref()
+            .and_then(|faces| faces.first())
+            .context("classified face")?;
+        assert_eq!(
+            face.mana_value
+                .as_ref()
+                .and_then(serde_json::Number::as_u64),
+            Some(2)
+        );
+        assert!(face.types.is_some());
+        assert_eq!(
+            review.conflicts[0].fields,
+            [DetailField::Keywords, DetailField::PrintTreatment]
+        );
+        let confirmed = store.replace_card_details(&newer, &review.conflicts)?;
+        let cached = &confirmed.catalog.printings[0].classification;
+        assert!(confirmed.conflicts.is_empty());
+        assert_eq!(cached.keywords, Some(vec!["Crew".into()]));
+        assert_eq!(cached.treatment.full_art, Some(true));
+        assert_eq!(
+            cached.treatment.frame_effects,
+            Some(vec!["showcase".into()])
+        );
+        assert_eq!(cached.treatment.border_color.as_deref(), Some("borderless"));
+        assert_eq!(Store::open(&path)?.catalog()?, Some(confirmed.catalog));
         Ok(())
     }
 

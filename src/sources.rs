@@ -1,4 +1,7 @@
-use crate::catalog::{ArtistCredit, CardColor, CardType, Catalog, OracleSection, Printing, Rarity};
+use crate::catalog::{
+    ArtistCredit, CardClassification, CardColor, CardType, Catalog, ClassifiedFace,
+    ClassifiedTypes, GalleryMetadata, OracleSection, PrintTreatment, Printing, Rarity,
+};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
@@ -113,6 +116,60 @@ fn cached_detail_identifiers(catalog: &Catalog) -> Vec<DetailIdentifier<'_>> {
         .collect()
 }
 
+async fn fetch_card_batch(client: &Client, batch: &[DetailIdentifier<'_>]) -> Result<Vec<Card>> {
+    let response = send_scryfall(
+        client
+            .post(format!("{SCRYFALL_CARDS}/collection"))
+            .json(&serde_json::json!({ "identifiers": batch })),
+    )
+    .await?
+    .error_for_status()?;
+    let result: CollectionResponse =
+        serde_json::from_slice(&read_bounded(response, 8_000_000).await?)?;
+    Ok(result.data)
+}
+
+/// Fill missing catalog fields for exact owned paper printings. Keep partial
+/// successes, but stop the background pass on a provider or network failure.
+pub async fn fetch_gallery_metadata(
+    printing_ids: Vec<uuid::Uuid>,
+    set_codes: Vec<String>,
+) -> HashMap<String, GalleryMetadata> {
+    let mut updates = HashMap::<_, GalleryMetadata>::new();
+    let Ok(client) = client() else {
+        return updates;
+    };
+    for ids in printing_ids.chunks(COLLECTION_REQUEST_SIZE) {
+        let batch: Vec<_> = ids.iter().map(|&id| DetailIdentifier::Id { id }).collect();
+        let Ok(cards) = fetch_card_batch(&client, &batch).await else {
+            return updates;
+        };
+        for card in cards {
+            if card.games.iter().any(|g| g == "paper")
+                && uuid::Uuid::parse_str(&card.id).is_ok_and(|id| ids.contains(&id))
+            {
+                let costs = card.mana_costs();
+                let class = card.classification();
+                let fields = updates.entry(card.set).or_default();
+                if let Some(costs) = costs {
+                    fields.mana_costs.insert(card.id.clone(), costs);
+                }
+                if !class.is_empty() {
+                    fields.classifications.insert(card.id, class);
+                }
+            }
+        }
+    }
+    for code in set_codes {
+        match fetch_set_year_with(&client, &code).await {
+            Ok(Some(year)) => updates.entry(code).or_default().release_year = Some(year),
+            Ok(None) => {}
+            Err(_) => break,
+        }
+    }
+    updates
+}
+
 /// Refresh a partially cached set without loading its entire paper catalog.
 pub async fn fetch_cached_details(catalog: Catalog) -> Result<Catalog> {
     let identifiers = cached_detail_identifiers(&catalog);
@@ -124,18 +181,9 @@ pub async fn fetch_cached_details(catalog: Catalog) -> Result<Catalog> {
     let mut printings = Vec::new();
     let mut seen = HashSet::new();
     for batch in identifiers.chunks(COLLECTION_REQUEST_SIZE) {
-        let response = send_scryfall(
-            client
-                .post(format!("{SCRYFALL_CARDS}/collection"))
-                .json(&serde_json::json!({ "identifiers": batch })),
-        )
-        .await?
-        .error_for_status()?;
-        let result: CollectionResponse =
-            serde_json::from_slice(&read_bounded(response, 8_000_000).await?)?;
         printings.extend(
-            result
-                .data
+            fetch_card_batch(&client, batch)
+                .await?
                 .into_iter()
                 .filter_map(Card::paper_printing)
                 .map(|card| card.printing)
@@ -184,6 +232,19 @@ struct Card {
     watermark: Option<String>,
     oracle_text: Option<String>,
     mana_cost: Option<String>,
+    oracle_id: Option<String>,
+    cmc: Option<serde_json::Number>,
+    keywords: Option<Vec<String>>,
+    color_identity: Option<Vec<String>>,
+    layout: Option<String>,
+    set_type: Option<String>,
+    frame: Option<String>,
+    border_color: Option<String>,
+    frame_effects: Option<Vec<String>>,
+    full_art: Option<bool>,
+    promo: Option<bool>,
+    promo_types: Option<Vec<String>>,
+    reprint: Option<bool>,
     artist: Option<String>,
     released_at: Option<String>,
     image_uris: Option<Images>,
@@ -201,6 +262,8 @@ struct Face {
     name: Option<String>,
     oracle_text: Option<String>,
     mana_cost: Option<String>,
+    oracle_id: Option<String>,
+    cmc: Option<serde_json::Number>,
     artist: Option<String>,
     released_at: Option<String>,
     image_uris: Option<Images>,
@@ -228,6 +291,7 @@ impl Card {
         }
         let oracle_text = self.english_oracle();
         let mana_costs = self.mana_costs();
+        let classification = self.classification();
         let artists = self.artist_credits();
         let release_year = self.release_year();
         let colors = self.card_colors();
@@ -262,10 +326,93 @@ impl Card {
                 factions,
                 oracle_text,
                 mana_costs,
+                classification,
                 artists,
                 release_year,
             },
         })
+    }
+
+    fn classification(&self) -> CardClassification {
+        fn oracle_id(id: Option<&str>) -> Option<uuid::Uuid> {
+            uuid::Uuid::parse_str(id?).ok()
+        }
+
+        fn mana_value(value: Option<&serde_json::Number>) -> Option<serde_json::Number> {
+            value
+                .filter(|value| value.as_f64().is_some_and(|number| number >= 0.0))
+                .cloned()
+        }
+
+        fn labels(list: Option<&[String]>) -> Option<Vec<String>> {
+            let mut labels: Vec<_> = list?
+                .iter()
+                .map(|label| label.trim())
+                .filter(|label| !label.is_empty())
+                .map(str::to_owned)
+                .collect();
+            labels.sort_unstable();
+            labels.dedup();
+            Some(labels)
+        }
+
+        let faces = if self.card_faces.is_empty() {
+            self.type_line
+                .as_deref()
+                .map(|line| {
+                    line.split("//")
+                        .filter_map(|line| {
+                            Some(ClassifiedFace {
+                                types: Some(ClassifiedTypes::from_type_line(line)?),
+                                ..ClassifiedFace::default()
+                            })
+                        })
+                        .collect()
+                })
+                .filter(|faces: &Vec<_>| !faces.is_empty())
+        } else {
+            Some(
+                self.card_faces
+                    .iter()
+                    .map(|face| ClassifiedFace {
+                        name: face.name.clone(),
+                        oracle_id: oracle_id(face.oracle_id.as_deref()),
+                        mana_value: mana_value(face.cmc.as_ref()),
+                        types: face
+                            .type_line
+                            .as_deref()
+                            .and_then(ClassifiedTypes::from_type_line),
+                    })
+                    .collect(),
+            )
+        };
+        let color_identity = self.color_identity.as_ref().and_then(|codes| {
+            let mut colors: Vec<_> = codes
+                .iter()
+                .map(|code| CardColor::from_scryfall(code))
+                .collect::<Option<_>>()?;
+            colors.sort_unstable();
+            colors.dedup();
+            Some(colors)
+        });
+        CardClassification {
+            oracle_id: oracle_id(self.oracle_id.as_deref()),
+            mana_value: mana_value(self.cmc.as_ref()),
+            color_identity,
+            keywords: labels(self.keywords.as_deref()),
+            faces,
+            treatment: PrintTreatment {
+                layout: self.layout.clone(),
+                set_type: self.set_type.clone(),
+                frame: self.frame.clone(),
+                border_color: self.border_color.clone(),
+                frame_effects: labels(self.frame_effects.as_deref()),
+                full_art: self.full_art,
+                promo: self.promo,
+                promo_types: labels(self.promo_types.as_deref()),
+                reprint: self.reprint,
+            },
+        }
     }
 
     fn mana_costs(&self) -> Option<Vec<String>> {
@@ -564,15 +711,25 @@ fn parse_set_year(bytes: &[u8], code: &str) -> Option<u16> {
 /// Optional enrichment. A missing set date or failed request must not
 /// block card additions or overwrite metadata already cached offline.
 pub async fn fetch_set_year(code: &str) -> Option<u16> {
+    fetch_set_year_with(&client().ok()?, code)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn fetch_set_year_with(client: &Client, code: &str) -> Result<Option<u16>> {
     if !valid_set_code(code) {
-        return None;
+        return Ok(None);
     }
-    let req = client()
-        .ok()?
+    let req = client
         .get(format!("{SCRYFALL_SETS}/{code}"))
         .timeout(Duration::from_secs(5));
-    let response = send_scryfall(req).await.ok()?.error_for_status().ok()?;
-    parse_set_year(&read_bounded(response, 100_000).await.ok()?, code)
+    let response = send_scryfall(req).await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let bytes = read_bounded(response.error_for_status()?, 100_000).await?;
+    Ok(parse_set_year(&bytes, code))
 }
 
 pub async fn fetch_catalog(input: String) -> Result<Catalog> {
@@ -937,6 +1094,82 @@ mod tests {
             parse_set_year(br#"{"code":"demo","released_at":"1996-50-12"}"#, "demo"),
             None
         );
+    }
+
+    #[test]
+    fn classification_preserves_faces_fractional_values_and_printing_traits() -> Result<()> {
+        let data = serde_json::json!({
+            "id": "test", "set": "demo", "set_name": "Set Name", "name": "First // Second",
+            "collector_number": "1", "lang": "de", "games": ["paper"],
+            "finishes": ["nonfoil"], "colors": ["U"],
+            "cmc": 2.5, "color_identity": ["W", "U"], "keywords": ["Flying"],
+            "oracle_id": "862fedf4-c08c-4bd0-9747-ef137d160f66",
+            "layout": "modal_dfc", "set_type": "expansion", "frame": "2015",
+            "border_color": "borderless", "frame_effects": ["showcase"],
+            "full_art": false, "promo": true, "promo_types": ["release"], "reprint": true,
+            "card_faces": [
+                {"name": "First", "type_line": "Legendary Creature — Time Lord Pilot"},
+                {"name": "Second", "type_line": "Artifact — Vehicle"}
+            ],
+        });
+        let parse = |value| -> Result<Printing> {
+            Ok(serde_json::from_value::<Card>(value)?
+                .paper_printing()
+                .context("paper card")?
+                .printing)
+        };
+        let p = parse(data.clone())?;
+        assert_eq!(p.colors.as_deref(), Some(&[CardColor::Blue][..]));
+        assert_eq!(
+            serde_json::to_value(&p.classification)?,
+            serde_json::json!({
+                "oracle_id": "862fedf4-c08c-4bd0-9747-ef137d160f66",
+                "mana_value": 2.5, "color_identity": ["white", "blue"], "keywords": ["Flying"],
+                "faces": [
+                    {"name": "First", "types": {
+                        "type_line": "Legendary Creature — Time Lord Pilot",
+                        "supertypes": ["Legendary"], "subtypes": ["Time Lord", "Pilot"]
+                    }},
+                    {"name": "Second", "types": {
+                        "type_line": "Artifact — Vehicle",
+                        "supertypes": [], "subtypes": ["Vehicle"]
+                    }},
+                ],
+                "treatment": {
+                    "layout": "modal_dfc", "set_type": "expansion", "frame": "2015",
+                    "border_color": "borderless", "frame_effects": ["showcase"],
+                    "full_art": false, "promo": true, "promo_types": ["release"], "reprint": true,
+                },
+            })
+        );
+
+        let mut reversible = data;
+        reversible["oracle_id"] = serde_json::Value::Null;
+        reversible["cmc"] = serde_json::Value::Null;
+        reversible["card_faces"][0]["oracle_id"] =
+            serde_json::json!("57a7b027-20bb-4854-b3f0-8fd39e68efe5");
+        reversible["card_faces"][0]["cmc"] = serde_json::json!(0);
+        reversible["color_identity"] = serde_json::json!([]);
+        reversible["keywords"] = serde_json::Value::Null;
+        let p = parse(reversible)?;
+        assert!(p.classification.oracle_id.is_none());
+        assert!(p.classification.mana_value.is_none());
+        assert!(p.classification.keywords.is_none());
+        assert_eq!(p.classification.color_identity, Some(vec![]));
+        let face = p
+            .classification
+            .faces
+            .as_deref()
+            .and_then(|faces| faces.first())
+            .context("classified first face")?;
+        assert_eq!(
+            face.mana_value
+                .as_ref()
+                .and_then(serde_json::Number::as_u64),
+            Some(0)
+        );
+        assert!(face.oracle_id.is_some());
+        Ok(())
     }
 
     #[test]

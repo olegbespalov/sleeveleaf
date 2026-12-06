@@ -455,6 +455,7 @@ fn printing_results(page: u32, result: PrintingPage, prices: Option<&SavedPrices
                 "rarity": p.rarity, "card_types": p.card_types, "colors": p.colors,
                 "artists": p.artists, "release_year": p.release_year,
                 "mana_costs": p.mana_costs,
+                "classification": (!p.classification.is_empty()).then_some(&p.classification),
             });
             if let Some((prices, product)) = prices.zip(p.marketplace_id) {
                 let quotes: Vec<_> = p
@@ -700,6 +701,7 @@ fn search_row<'a>(
                 "artists": p.artists,
                 "release_year": p.release_year,
                 "mana_costs": p.mana_costs,
+                "classification": (!p.classification.is_empty()).then_some(&p.classification),
             })
         })
         .collect();
@@ -1124,6 +1126,47 @@ mod tests {
                 .call("search_cards", json!({"artist":"Front"}))
                 .await?;
             assert_eq!(no_partial["structuredContent"]["total"], 0);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn search_and_lookup_share_the_printing_classification_contract() -> Result<()> {
+        protocol(async |mut client, path| {
+            let db = Store::open(&path)?;
+            let mut catalog = fixture::catalog();
+            let fields = json!({
+                "mana_value": 2.5,
+                "color_identity": [],
+                "keywords": ["Crew"],
+                "treatment": {"full_art": false, "frame_effects": ["showcase"]},
+            });
+            let printing = &mut catalog.printings[0];
+            printing.classification = serde_json::from_value(fields.clone())?;
+            let live = printing_results(
+                1,
+                PrintingPage {
+                    cards: vec![CardMatch {
+                        set_name: catalog.name.clone(),
+                        printing: printing.clone(),
+                    }],
+                    has_more: false,
+                },
+                None,
+            );
+            assert_eq!(live["printings"][0]["classification"], fields);
+            db.save_catalog(&catalog)?;
+            let saved = client.call("search_cards", json!({"query": "47a"})).await?;
+            let variants = saved["structuredContent"]["cards"][0]["printings"]
+                .as_array()
+                .context("cached printings")?;
+            for (id, classification) in [("en-47a", fields), ("ja-47a", Value::Null)] {
+                let p = variants
+                    .iter()
+                    .find(|p| p["printing_id"] == id)
+                    .context(id)?;
+                assert_eq!(p.get("classification"), Some(&classification));
+            }
             Ok(())
         })
     }

@@ -196,6 +196,7 @@ async fn catalog_index(
         p.factions.clear();
         p.oracle_text = None;
         p.mana_costs = None;
+        p.classification = Default::default();
         p.artists.clear();
         p.release_year = None;
     }
@@ -303,6 +304,7 @@ mod tests {
                 let mut example = fixture::catalog();
                 example.release_year = Some(1996);
                 example.printings[0].mana_costs = Some(vec!["{X}".into()]);
+                example.printings[0].classification.keywords = Some(vec!["Flying".into()]);
                 Store::open(&db)?.save_catalog(&example)?;
                 let (session, cert) = start_inner(Ipv4Addr::LOCALHOST, example, db.clone()).await?;
                 let client = reqwest::Client::builder()
@@ -331,6 +333,7 @@ mod tests {
                     && p.factions.is_empty()
                     && p.oracle_text.is_none()
                     && p.mana_costs.is_none()
+                    && p.classification.is_empty()
                     && p.artists.is_empty()
                     && p.release_year.is_none()));
                 let posted = Batch {

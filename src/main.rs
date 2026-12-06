@@ -19,8 +19,8 @@ use sleeveleaf::{
         GallerySort, Scope as Filter, TypeFilter,
     },
     catalog::{
-        ArtistCredit, Batch, CardColor, CardType, Catalog, CollectionSummary, Entry, Printing,
-        Rarity, language_key, normalize,
+        ArtistCredit, Batch, CardColor, CardType, Catalog, ClassifiedFace, CollectionSummary,
+        Entry, GalleryMetadata, PrintTreatment, Printing, Rarity, language_key, normalize,
     },
     i18n::I18n,
     receive, sources,
@@ -305,6 +305,7 @@ enum Message {
     Loaded(Result<Catalog, String>),
     RefreshCardDetails(Option<uuid::Uuid>),
     CardDetailsRefreshed(Result<Catalog, String>),
+    GalleryMetadataFetched(HashMap<String, GalleryMetadata>),
     SetYearFetched(String, Option<u16>),
     KeepSavedDetails,
     ReplaceSavedDetails,
@@ -562,6 +563,7 @@ impl App {
         let initial = Task::batch([
             app.load_art(),
             app.schedule_prices(),
+            app.backfill_gallery_metadata(),
             if app.copies.is_empty() {
                 Self::focus_card_search()
             } else {
@@ -984,6 +986,47 @@ impl App {
         }
     }
 
+    fn missing_gallery_metadata(&self) -> (Vec<uuid::Uuid>, Vec<String>) {
+        let owned: HashSet<_> = self
+            .copies
+            .iter()
+            .filter(|copy| copy.quantity > 0)
+            .map(|copy| copy.printing_id.as_str())
+            .collect();
+        let mut ids = Vec::new();
+        let mut years = Vec::new();
+        for catalog in self.sets.iter().map(|set| &set.catalog) {
+            let mut owned_paper = catalog
+                .printings
+                .iter()
+                .filter_map(|p| {
+                    if p.is_manual() || !owned.contains(p.id.as_str()) {
+                        return None;
+                    }
+                    Some((p, uuid::Uuid::parse_str(&p.id).ok()?))
+                })
+                .peekable();
+            if catalog.release_year.is_none() && owned_paper.peek().is_some() {
+                years.push(catalog.code.clone());
+            }
+            ids.extend(owned_paper.filter_map(|(p, id)| {
+                (p.mana_costs.is_none() || p.classification.is_empty()).then_some(id)
+            }));
+        }
+        (ids, years)
+    }
+
+    fn backfill_gallery_metadata(&self) -> Task<Message> {
+        let (ids, sets) = self.missing_gallery_metadata();
+        if ids.is_empty() && sets.is_empty() {
+            return Task::none();
+        }
+        Task::perform(
+            sources::fetch_gallery_metadata(ids, sets),
+            Message::GalleryMetadataFetched,
+        )
+    }
+
     fn finish_refresh(
         &mut self,
         fetched: Catalog,
@@ -1066,6 +1109,15 @@ impl App {
                         .db
                         .as_mut()
                         .is_some_and(|db| db.fill_set_year(&code, year).unwrap_or_default())
+                {
+                    self.reload_inventory();
+                }
+            }
+            Message::GalleryMetadataFetched(fields) => {
+                if self
+                    .db
+                    .as_mut()
+                    .is_some_and(|db| db.fill_gallery_metadata(fields).unwrap_or_default())
                 {
                     self.reload_inventory();
                 }
@@ -2524,7 +2576,7 @@ impl App {
         ]
         .spacing(6)
         .width(Length::Fill);
-        if let Some(cost) = self.tile_mana_cost(p) {
+        if let Some(cost) = self.mana_cost_view(p) {
             heading = heading.push(container(cost).max_width(78).padding(iced::padding::top(2)));
         }
         let heading = container(row![space().height(37), heading])
@@ -2581,9 +2633,8 @@ impl App {
     }
 
     fn tile_price(&self, cents: i64, date: &str) -> Element<'_, Message> {
-        let price = self.price_label(cents);
         tooltip(
-            text(self.fmt("tile-price", &[("price", price)])).size(11),
+            text(self.price_label(cents)).size(11),
             text(self.fmt("price-trend-date", &[("date", date.to_owned())])).size(12),
             tooltip::Position::Bottom,
         )
@@ -2625,7 +2676,7 @@ impl App {
         .into()
     }
 
-    fn tile_mana_cost<'a>(&'a self, p: &'a Printing) -> Option<Element<'a, Message>> {
+    fn mana_cost_view<'a>(&'a self, p: &'a Printing) -> Option<Element<'a, Message>> {
         let costs: Vec<_> = p
             .mana_costs
             .as_ref()?
@@ -2928,6 +2979,167 @@ impl App {
         }
     }
 
+    fn detail_field_label(field: DetailField) -> &'static str {
+        match field {
+            DetailField::Artists => "detail-artists",
+            DetailField::ReleaseYear => "detail-release-year",
+            DetailField::OracleText => "detail-oracle-text",
+            DetailField::ManaCosts => "detail-mana-cost",
+            DetailField::OracleIdentity => "detail-oracle-id",
+            DetailField::ManaValue => "detail-mana-value",
+            DetailField::ColorIdentity => "detail-color-identity",
+            DetailField::Keywords => "detail-keywords",
+            DetailField::ClassifiedFaces => "detail-type-lines",
+            DetailField::PrintTreatment => "detail-print-treatment",
+            DetailField::Rarity => "detail-rarity",
+            DetailField::Colors => "detail-colors",
+            DetailField::Factions => "detail-factions",
+            DetailField::CardTypes => "detail-types",
+        }
+    }
+
+    fn metadata_pair(&self, label: &str, value: String) -> String {
+        self.fmt(
+            "detail-metadata-pair",
+            &[("label", self.l.t(label)), ("value", value)],
+        )
+    }
+
+    fn color_names(&self, colors: Option<&[CardColor]>) -> String {
+        match colors {
+            None => String::new(),
+            Some([]) => self.l.t("color-colorless"),
+            Some(colors) => colors
+                .iter()
+                .map(|&c| self.l.t(color_label(c)))
+                .collect::<Vec<_>>()
+                .join(", "),
+        }
+    }
+
+    fn mana_value_label(value: &serde_json::Number) -> String {
+        value
+            .as_f64()
+            .map_or_else(|| value.to_string(), |n| n.to_string())
+    }
+
+    fn face_metadata(&self, face: &ClassifiedFace, review: bool) -> Option<String> {
+        let parts: Vec<_> = [
+            face.types.as_ref().map(|types| types.type_line.clone()),
+            face.mana_value.as_ref().map(|value| {
+                self.metadata_pair("detail-mana-value", Self::mana_value_label(value))
+            }),
+            face.oracle_id
+                .filter(|_| review)
+                .map(|id| self.metadata_pair("detail-oracle-id", id.to_string())),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if parts.is_empty() {
+            return None;
+        }
+        let facts = parts.join(" · ");
+        Some(match &face.name {
+            Some(name) => self.fmt(
+                "detail-metadata-pair",
+                &[("label", name.clone()), ("value", facts)],
+            ),
+            None => facts,
+        })
+    }
+
+    fn treatment_details(&self, treatment: &PrintTreatment, review: bool) -> String {
+        let pair = |key, value: &Option<String>| {
+            value
+                .as_ref()
+                .map(|value| self.metadata_pair(key, value.clone()))
+        };
+        let flag = |key, value| match (value, review) {
+            (Some(value), true) => Some(self.metadata_pair(
+                key,
+                self.l.t(if value {
+                    "detail-metadata-yes"
+                } else {
+                    "detail-metadata-no"
+                }),
+            )),
+            (Some(true), false) => Some(self.l.t(key)),
+            _ => None,
+        };
+        let list = |key, items: Option<&[String]>| match items {
+            Some([]) if review => Some(self.metadata_pair(key, self.l.t("detail-metadata-none"))),
+            Some(items) if !items.is_empty() => Some(self.metadata_pair(key, items.join(", "))),
+            _ => None,
+        };
+        [
+            pair("detail-print-layout", &treatment.layout),
+            pair("detail-print-set-type", &treatment.set_type),
+            pair("detail-print-frame", &treatment.frame),
+            pair("detail-print-border", &treatment.border_color),
+            list(
+                "detail-print-frame-effects",
+                treatment.frame_effects.as_deref(),
+            ),
+            flag("detail-print-full-art", treatment.full_art),
+            flag("detail-print-promo", treatment.promo),
+            list("detail-print-promo-types", treatment.promo_types.as_deref()),
+            flag("detail-print-reprint", treatment.reprint),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(if review { "\n" } else { " · " })
+    }
+
+    fn classification_view(&self, p: &Printing) -> Option<Element<'_, Message>> {
+        let fields = [
+            DetailField::ClassifiedFaces,
+            DetailField::ManaValue,
+            DetailField::ColorIdentity,
+            DetailField::Keywords,
+            DetailField::PrintTreatment,
+        ];
+        let mut facts = Column::new().spacing(6);
+        let mut shown = false;
+        for field in fields {
+            let value = match field {
+                DetailField::PrintTreatment => {
+                    self.treatment_details(&p.classification.treatment, false)
+                }
+                DetailField::ClassifiedFaces => p
+                    .classification
+                    .faces
+                    .iter()
+                    .flatten()
+                    .filter_map(|face| self.face_metadata(face, false))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => self.detail_value(p, field),
+            };
+            if !value.is_empty() {
+                shown = true;
+                facts = facts.push(
+                    column![
+                        text(self.l.t(Self::detail_field_label(field))).size(12),
+                        text(value).size(14).shaping(text::Shaping::Advanced),
+                    ]
+                    .spacing(1),
+                );
+            }
+        }
+        shown.then(|| {
+            column![
+                text(self.l.t("detail-classification"))
+                    .font(brand::TITLE_FONT)
+                    .size(18),
+                facts,
+            ]
+            .spacing(5)
+            .into()
+        })
+    }
+
     fn detail_value(&self, p: &Printing, field: DetailField) -> String {
         match field {
             DetailField::Artists => p
@@ -2963,15 +3175,35 @@ impl App {
             DetailField::Rarity => p
                 .rarity
                 .map_or_else(String::new, |r| self.l.t(rarity_label(r))),
-            DetailField::Colors => match p.colors.as_deref() {
+            DetailField::Colors => self.color_names(p.colors.as_deref()),
+            DetailField::ColorIdentity => {
+                self.color_names(p.classification.color_identity.as_deref())
+            }
+            DetailField::Keywords => match p.classification.keywords.as_deref() {
                 None => String::new(),
-                Some([]) => self.l.t("color-colorless"),
-                Some(colors) => colors
-                    .iter()
-                    .map(|&c| self.l.t(color_label(c)))
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                Some([]) => self.l.t("detail-metadata-none"),
+                Some(words) => words.join(", "),
             },
+            DetailField::ManaValue => p
+                .classification
+                .mana_value
+                .as_ref()
+                .map_or_else(String::new, Self::mana_value_label),
+            DetailField::OracleIdentity => p
+                .classification
+                .oracle_id
+                .map_or_else(String::new, |id| id.to_string()),
+            DetailField::ClassifiedFaces => p
+                .classification
+                .faces
+                .iter()
+                .flatten()
+                .filter_map(|face| self.face_metadata(face, true))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            DetailField::PrintTreatment => {
+                self.treatment_details(&p.classification.treatment, true)
+            }
             DetailField::Factions => p.factions.join(", "),
             DetailField::CardTypes => p
                 .card_types
@@ -2998,16 +3230,7 @@ impl App {
             ]
             .spacing(6);
             for &field in &conflict.fields {
-                let label = match field {
-                    DetailField::Artists => "detail-artists",
-                    DetailField::ReleaseYear => "detail-release-year",
-                    DetailField::OracleText => "detail-oracle-text",
-                    DetailField::ManaCosts => "detail-mana-cost",
-                    DetailField::Rarity => "detail-rarity",
-                    DetailField::Colors => "detail-colors",
-                    DetailField::Factions => "detail-factions",
-                    DetailField::CardTypes => "detail-types",
-                };
+                let label = Self::detail_field_label(field);
                 fields = fields.push(text(self.l.t(label)).size(14)).push(
                     row![
                         text(self.detail_value(old, field)).width(Length::Fill),
@@ -3455,6 +3678,9 @@ impl App {
         ]
         .spacing(10)
         .align_y(Alignment::Center);
+        if let Some(cost) = self.mana_cost_view(p) {
+            title = title.push(container(cost).max_width(150));
+        }
         if !p.is_manual()
             && let Ok(id) = uuid::Uuid::parse_str(&p.id)
         {
@@ -3507,6 +3733,7 @@ impl App {
                     .map(|(cents, date)| self.trend_quote_view(cents, date)),
             )
             .push_maybe(self.detail_faction_editor(c, p))
+            .push_maybe(self.classification_view(p))
             .spacing(8)
             .width(Length::Fill);
         let art = column![self.art_view(
@@ -3746,6 +3973,158 @@ mod tests {
     }
 
     #[test]
+    fn legacy_gallery_backfills_only_missing_owned_printing_metadata() -> anyhow::Result<()> {
+        use iced::Size;
+        use iced::advanced::{
+            layout::{Layout, Limits},
+            renderer::Headless,
+            widget::Tree,
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let old = uuid::Uuid::new_v4();
+        let cached = uuid::Uuid::new_v4();
+        let unowned = uuid::Uuid::new_v4();
+        let manual = "manual:offline";
+        let mut store = Store::open(&path)?;
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": old, "set": "demo", "number": "1", "name": "Lantern",
+                 "lang": "en", "finishes": ["foil"], "rarity": "rare"},
+                {"id": cached, "set": "demo", "number": "2", "name": "Hill",
+                 "lang": "en", "finishes": ["nonfoil"], "mana_costs": [""],
+                 "classification": {"mana_value": 0}},
+                {"id": unowned, "set": "demo", "number": "3", "name": "Winter Lamp",
+                 "lang": "en", "finishes": ["nonfoil"]},
+                {"id": manual, "set": "demo", "number": "4", "name": "Found Card",
+                 "lang": "en", "finishes": ["nonfoil"]}
+            ]
+        }))?;
+        store.save_catalog(&catalog)?;
+        let entries = [
+            (old.to_string(), "foil", 2),
+            (cached.to_string(), "nonfoil", 1),
+            (manual.to_owned(), "nonfoil", 1),
+        ]
+        .map(|(printing_id, finish, quantity)| Entry {
+            printing_id,
+            language: "en".into(),
+            finish: finish.into(),
+            quantity,
+        })
+        .to_vec();
+        store.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: "demo".into(),
+                entries,
+            },
+        )?;
+        let (mut app, _) = App::open_at(path.clone(), tmp.path().join("art"), true);
+        assert_eq!(
+            app.missing_gallery_metadata(),
+            (vec![old], vec!["demo".into()])
+        );
+        let copies_before = app.copies.clone();
+        let _ = app.update(Message::GalleryMetadataFetched(HashMap::from([(
+            "demo".into(),
+            GalleryMetadata {
+                release_year: Some(2001),
+                mana_costs: HashMap::from([
+                    (old.to_string(), vec!["{2}{U}".into()]),
+                    (cached.to_string(), vec!["{1}".into()]),
+                    (manual.into(), vec!["{1}".into()]),
+                ]),
+                classifications: HashMap::from([(
+                    old.to_string(),
+                    serde_json::from_value(serde_json::json!({
+                        "mana_value": 3.0,
+                        "color_identity": ["blue"],
+                        "keywords": ["Flying"],
+                        "faces": [{"types": {
+                            "type_line": "Creature — Wizard",
+                            "supertypes": [],
+                            "subtypes": ["Wizard"]
+                        }}],
+                        "treatment": {"full_art": true}
+                    }))?,
+                )]),
+            },
+        )])));
+        let rows = app.collection_cards();
+        let card = rows
+            .iter()
+            .find(|r| r.printing.id == old.to_string())
+            .ok_or_else(|| anyhow::anyhow!("owned card not in gallery"))?;
+        assert_eq!(card.printing.mana_costs, Some(vec!["{2}{U}".into()]));
+        assert_eq!(
+            card.printing.classification.keywords.as_deref(),
+            Some(&["Flying".into()][..])
+        );
+        assert_eq!(card.catalog.release_year, Some(2001));
+        assert!(app.mana_cost_view(card.printing).is_some());
+        assert_eq!(app.missing_gallery_metadata(), (vec![], vec![]));
+        let _ = app.update(Message::InspectCollection(
+            "demo".into(),
+            old.to_string(),
+            "foil".into(),
+        ));
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .ok_or_else(|| anyhow::anyhow!("no headless renderer"))?;
+        let mut details = app.details();
+        let mut tree = Tree::new(details.as_widget());
+        let widget = details.as_widget_mut();
+        let node = widget.layout(
+            &mut tree,
+            &renderer,
+            &Limits::new(Size::ZERO, Size::new(1080.0, 770.0)),
+        );
+        let mut visible = VisibleText::default();
+        widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
+        for label in [
+            "Card metadata",
+            "3",
+            "Blue",
+            "Flying",
+            "Creature — Wizard",
+            "Full art",
+        ] {
+            assert!(visible.0.contains_key(label), "missing detail: {label}");
+        }
+        let title = visible
+            .0
+            .get("Lantern")
+            .ok_or_else(|| anyhow::anyhow!("missing card title"))?;
+        let mana = visible
+            .0
+            .get("2")
+            .ok_or_else(|| anyhow::anyhow!("missing mana cost"))?;
+        assert!(mana.x > title.x && mana.y < title.y + title.height);
+        let saved = Store::open(&path)?;
+        let set = saved
+            .set_catalog("demo")?
+            .ok_or_else(|| anyhow::anyhow!("saved set missing"))?;
+        assert!(set.complete);
+        assert_eq!(saved.copies()?, copies_before);
+        assert_eq!(
+            set.catalog.printing(&cached.to_string()),
+            catalog.printing(&cached.to_string())
+        );
+        assert_eq!(
+            set.catalog.printing(&unowned.to_string()),
+            catalog.printing(&unowned.to_string())
+        );
+        assert_eq!(set.catalog.printing(manual), catalog.printing(manual));
+        Ok(())
+    }
+
+    #[test]
     fn gallery_title_shows_cost_symbols_only_when_the_card_has_a_cost() -> anyhow::Result<()> {
         use iced::Size;
         use iced::advanced::{
@@ -3934,9 +4313,7 @@ mod tests {
                 .ok_or_else(|| anyhow::anyhow!("missing set year"))?;
             assert!(name.y + 150.0 < set.y);
             for quoted in [125, 299] {
-                let price = visible
-                    .0
-                    .get(&app.fmt("tile-price", &[("price", app.price_label(quoted))]));
+                let price = visible.0.get(&app.price_label(quoted));
                 assert_eq!(price.is_some(), cents == Some(quoted));
                 if let Some(price) = price {
                     assert!(price.y >= set.y + set.height && price.height < set.height);
@@ -4317,6 +4694,7 @@ mod tests {
                     factions: vec![],
                     oracle_text: None,
                     mana_costs: None,
+                    classification: Default::default(),
                     artists: vec![],
                     release_year: None,
                 },
@@ -4622,6 +5000,7 @@ mod tests {
             factions: vec![],
             oracle_text: None,
             mana_costs: None,
+            classification: Default::default(),
             artists: vec![],
             release_year: None,
         };
@@ -4745,6 +5124,7 @@ mod tests {
                 factions: vec![],
                 oracle_text: None,
                 mana_costs: None,
+                classification: Default::default(),
                 artists: vec![],
                 release_year: None,
             }],
@@ -4853,6 +5233,7 @@ mod tests {
             factions: vec![],
             oracle_text: None,
             mana_costs: None,
+            classification: Default::default(),
             artists: vec![],
             release_year: None,
         };
@@ -5381,6 +5762,7 @@ mod tests {
             factions: vec![],
             oracle_text: None,
             mana_costs: None,
+            classification: Default::default(),
             artists: vec![],
             release_year: None,
         };

@@ -38,7 +38,7 @@ desktop preference detected at startup.
    mana symbols on the right, with separate costs for each face. Below the
    art, collection tiles show the set name and its release year. On the next
    line, both galleries show the saved Cardmarket Trend per copy for the
-   selected finish when available. Hover over the price to see the date.
+   selected finish as a plain amount when available. Hover over it to see the date.
    A set album shows the set's year in its heading.
    Foil is shown by the iridescent outline
    and labeled in card details. Rare cards have a gold outline and Uncommon
@@ -97,6 +97,12 @@ desktop preference detected at startup.
 Card details include the printing's **artist credits** (by face when supplied),
 **release year**, and English **Oracle text** from Scryfall, separate from the
 language of the owned printing. The year and artist sit beneath the image.
+The **Card metadata** section also shows the mana value, canonical type line
+for each face, keywords, Commander color identity, and printing traits such
+as frame effects, full art, promos, and reprints. These are catalog facts,
+not properties inferred from the art, actual card colors, or owned finish.
+The saved mana cost also appears next to the card name, using the same
+symbols as the galleries.
 Click an artist to browse their cards in the current set album or across
 the whole collection. Clear the artist chip to return to an unfiltered artist
 view, or refine it with the other filters. These details and the gallery mana
@@ -108,10 +114,13 @@ custom faction labels. Unknown artist credits and release years stay unset.
 For a partially loaded set, refresh requests only cached printings and any
 matching English references in batches. Adding a batch from a loaded set,
 including an Android import, does not request card metadata from Scryfall.
-Refresh card data to fill missing mana costs for existing printings. The set
-year comes from the set's own Scryfall record, not from individual printings.
-For a saved set without a year, opening its album or refreshing card data
-can fill the year while online. These details are not part of the Android sync index.
+On startup, the desktop can fill missing mana costs, classification, and set
+years for owned paper printings in the background. It uses exact printing IDs
+and the set's own Scryfall record, makes no changes to inventory, and keeps
+saved values.
+If offline, existing metadata remains available and missing fields can fill
+on the next launch or when you refresh card data. These details are not part
+of the Android sync index.
 
 The database and image cache follow per-user system directories. Saved copies
 remain editable offline. Use a fully loaded set to add batches offline.
@@ -220,6 +229,14 @@ without a mana cost. `"{0}"` is an explicit zero cost and `null` means the
 metadata has not been saved or supplied.
 `search_cards` also returns a cached `set_release_year` or `null` beside
 the set name. The set and printing years are separate metadata.
+Both tools include a per-printing `classification` object, or `null` when
+uncached. Its known fields include a numeric `mana_value`, `oracle_id` for
+grouping reprints, `color_identity`, `keywords`, ordered `faces` with
+canonical type lines and derived supertypes and subtypes, and `treatment`
+with layout, set type, frame, border, frame effects, full art, promo types
+and reprint information. Omitted values are unknown, not zero, empty or
+false. A reversible layout can carry its Oracle ID and mana value per face.
+These fields are returned as data and do not add new search parameters yet.
 
 ### Optional prices
 
