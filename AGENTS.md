@@ -27,6 +27,8 @@
 
 ## Verification
 
+- Automated tests are required for new or changed behavior. Cover new features with behavior tests and bug fixes with regression tests.
+- Test observable behavior and stable contracts, not implementation details. Use focused assertions and only the fixture data the scenario needs. Adding functionality without changing an existing contract should require new tests, not edits to existing ones. Update an existing test's expectations only when the behavior it protects changes intentionally.
 - Desktop: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets`. For GUI changes, launch with `cargo run --locked` and check on Pop!_OS using a test collection.
 - Android: run `./gradlew ktlintCheck lintDebug assembleDebug testDebugUnitTest` from `android/` with the checked-in wrapper, JDK 21, and Android SDK and Build Tools 36. See the README for device tests.
 - Keep Clippy, Android Lint, and Kotlin compiler warnings blocking in CI. Prefer fallible handling of external input over panic paths. If a lint needs an exception, keep it local and explain the invariant. Do not add a blanket suppression baseline.
