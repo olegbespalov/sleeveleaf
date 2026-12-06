@@ -32,6 +32,8 @@ struct SearchCards {
     query: String,
     scope: Scope,
     rarity: Option<Rarity>,
+    /// Only catalog-confirmed physical tokens. Use instead of a rarity.
+    tokens_only: bool,
     card_type: TypeFilter,
     /// Single colors include multicolor cards of that color. Uses card colors, not color identity.
     color: ColorFilter,
@@ -61,6 +63,7 @@ impl Default for SearchCards {
             query: String::new(),
             scope: Scope::All,
             rarity: None,
+            tokens_only: false,
             card_type: TypeFilter::Any,
             color: ColorFilter::Any,
             faction: None,
@@ -164,7 +167,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Search a cached set, or search owned cards across sets with collection: true. Owned gallery results are split by finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity, type, color, faction, exact artist name and actual owned-copy language. Returns printing IDs and owned copies.",
+        description = "Search a cached set, or search owned cards across sets with collection: true. Owned gallery results are split by finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, exact artist name and actual owned-copy language. Returns printing IDs and owned copies.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
@@ -457,6 +460,7 @@ fn printing_results(page: u32, result: PrintingPage, prices: Option<&SavedPrices
                 "collector_number": p.number, "name": p.name, "printed_name": p.printed_name,
                 "language": p.lang, "finishes": p.finishes,
                 "rarity": p.rarity, "card_types": p.card_types, "colors": p.colors,
+                "is_token": p.token_status(),
                 "artists": p.artists, "release_year": p.release_year,
                 "mana_costs": p.mana_costs,
                 "classification": (!p.classification.is_empty()).then_some(&p.classification),
@@ -519,6 +523,10 @@ fn set_catalog(db: &Store, code: Option<&str>) -> Result<Catalog> {
 
 fn search(db: &Store, input: SearchCards) -> Result<Value> {
     ensure!((1..=MAX_PAGE).contains(&input.limit), "invalid page limit");
+    ensure!(
+        !input.tokens_only || input.rarity.is_none(),
+        "Select tokens_only or a rarity, not both."
+    );
     let faction = match (input.faction.as_deref().map(normalize), input.no_faction) {
         (None, false) => FactionFilter::Any,
         (None, true) => FactionFilter::Unassigned,
@@ -529,6 +537,7 @@ fn search(db: &Store, input: SearchCards) -> Result<Value> {
         scope: input.scope,
         query: input.query,
         rarity: input.rarity,
+        tokens_only: input.tokens_only,
         card_type: input.card_type,
         color: input.color,
         faction,
@@ -713,6 +722,7 @@ fn search_row<'a>(
         "collector_number": printing.collector_number(),
         "name": printing.name,
         "rarity": printing.rarity,
+        "is_token": printing.token_status(),
         "card_types": printing.card_types,
         "colors": printing.colors,
         "factions": factions,
@@ -1202,6 +1212,89 @@ mod tests {
                 .call("search_cards", json!({"artist":"Front"}))
                 .await?;
             assert_eq!(no_partial["structuredContent"]["total"], 0);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn token_search_works_for_cached_sets_and_owned_finishes() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let catalog: Catalog = serde_json::from_value(json!({
+                "code": "demo", "name": "Paper Garden", "printings": [
+                    {"id": "token", "set": "demo", "number": "1", "name": "Paper Coin",
+                     "lang": "en", "finishes": ["nonfoil"], "rarity": "common",
+                     "card_types": ["artifact"],
+                     "classification": {"treatment": {"layout": "token"}}},
+                    {"id": "ordinary", "set": "demo", "number": "2", "name": "Paper Clock",
+                     "lang": "en", "finishes": ["nonfoil"], "rarity": "common",
+                     "card_types": ["artifact"]}
+                ]
+            }))?;
+            store.cache_full_set(catalog.clone())?;
+            store.apply(
+                &catalog,
+                &Batch {
+                    id: Uuid::new_v4(),
+                    set: catalog.code.clone(),
+                    entries: ["token", "ordinary"]
+                        .map(|id| Entry {
+                            printing_id: id.into(),
+                            language: "en".into(),
+                            finish: "nonfoil".into(),
+                            quantity: 2,
+                        })
+                        .to_vec(),
+                },
+            )?;
+
+            for collection in [false, true] {
+                let result = client
+                    .call(
+                        "search_cards",
+                        json!({
+                            "collection": collection, "tokens_only": true, "card_type": "artifact",
+                        }),
+                    )
+                    .await?;
+                let result = &result["structuredContent"];
+                assert_eq!(result["total"], 1);
+                let card = &result["cards"][0];
+                assert_eq!(card["name"], "Paper Coin");
+                assert_eq!(card["is_token"], true);
+                assert_eq!(card["rarity"], "common");
+                assert_eq!(card["owned_quantity"], 2);
+            }
+            let common = client
+                .call("search_cards", json!({"rarity": "common"}))
+                .await?;
+            assert_eq!(common["structuredContent"]["total"], 1);
+            assert_eq!(
+                common["structuredContent"]["cards"][0]["name"],
+                "Paper Clock"
+            );
+            assert!(common["structuredContent"]["cards"][0]["is_token"].is_null());
+
+            let conflicting = client
+                .call(
+                    "search_cards",
+                    json!({"rarity": "common", "tokens_only": true}),
+                )
+                .await?;
+            assert_eq!(conflicting["isError"], true);
+
+            let live = printing_results(
+                1,
+                PrintingPage {
+                    cards: vec![CardMatch {
+                        set_name: catalog.name.clone(),
+                        printing: catalog.printing("token").context("token printing")?.clone(),
+                    }],
+                    has_more: false,
+                },
+                None,
+            );
+            assert_eq!(live["printings"][0]["is_token"], true);
             Ok(())
         })
     }

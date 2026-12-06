@@ -33,7 +33,8 @@ desktop preference detected at startup.
    album. Choose **Any set** to limit the gallery to one set or to cards with
    no set recorded. Each tile groups copies of a collector number and finish
    within its set. The copy count appears in the upper-left corner of the
-   image. Rounded tabs beside the art show rarity, types, and Etched.
+   image. Rounded tabs beside the art show rarity (or a **T** for a token),
+   types, and Etched. Name lookup includes paper tokens.
    The header above the art puts the card's name on the left and its saved
    mana symbols on the right, with separate costs for each face. Below the
    art, collection tiles show the set name and its release year. On the next
@@ -69,11 +70,14 @@ desktop preference detected at startup.
    numbers, not language copies or finishes. The collection and set summaries
    show unique cards (one per set and collector number), all copies, and
    foil copies (including Etched). Their breakdowns count owned copies by
-   type, rarity, color, and actual owned language regardless of filters. Hover over a summary icon
+   type, rarity, tokens, color, and actual owned language regardless of filters.
+   Tokens have their own count outside the ordinary rarities and still count
+   toward their card types. Hover over a summary icon
    to see its category. A multi-type card counts toward each of its types.
    A multicolor card counts only under Multicolor, and cards with no saved
    color metadata are counted separately from colorless cards.
-   Combine rarity, type, color, faction and language with search. Language
+   Choose **Tokens** in the rarity menu to show only tokens. It combines
+   with type, color, faction, language and search like the other gallery filters. Language
    filters both gallery and detail counts to copies actually owned in that
    language, including manual language labels. A card matches the types on either face.
    Single-color choices include multicolor cards of that color, and use card
@@ -158,9 +162,9 @@ already open desktop window picks up newly added copies automatically.
 - **`find_printings`** looks up a plain card `name` on Scryfall without
   requiring a set or changing the collection. Pick a printing using its
   `set`, collector number, language, and supported finishes. If `has_more`
-  is true, pass the next `page`. Results also include `rarity`, `card_types`,
-  and `colors`. An unknown rarity or colors value is `null`, while `[]`
-  for colors means colorless. When price sync is enabled, `cardmarket_trend`
+  is true, pass the next `page`. Results also include `rarity`, `is_token`,
+  `card_types`, and `colors`. Unknown values are `null`, while `[]` for colors
+  means colorless. The source rarity is returned even for tokens. When price sync is enabled, `cardmarket_trend`
   may include locally saved quotes with `finish`, EUR `cents`, `currency`,
   and guide `date`. The tool does not refresh the price guide. It requires a
   connection for the printing search.
@@ -194,6 +198,9 @@ already open desktop window picks up newly added copies automatically.
   `no_faction`, and `artist` (exact credited name, case-insensitive, including
   face-specific credits). Pass `language` as a language code or custom label
   to return only copies actually owned in that language, case-insensitively.
+  Use `tokens_only: true` instead of `rarity` to find catalog-confirmed
+  tokens. Ordinary rarity filters exclude tokens. Rows include `is_token`
+  (`null` if not known).
   Quantities and addition times then reflect only those copies. Catalog printing
   options remain available, and `scope: "missing"` has no matches with a language.
   Use `next_offset` as `offset` to fetch the next page. The

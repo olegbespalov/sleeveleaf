@@ -76,6 +76,7 @@ pub struct Filters {
     pub scope: Scope,
     pub query: String,
     pub rarity: Option<Rarity>,
+    pub tokens_only: bool,
     pub card_type: TypeFilter,
     pub color: ColorFilter,
     pub faction: FactionFilter,
@@ -89,6 +90,7 @@ impl Filters {
     pub fn active(&self) -> bool {
         !self.query.trim().is_empty()
             || self.rarity.is_some()
+            || self.tokens_only
             || self.card_type != TypeFilter::Any
             || self.color != ColorFilter::Any
             || self.faction != FactionFilter::Any
@@ -147,7 +149,8 @@ impl Filters {
                 && matching
                     .as_ref()
                     .is_none_or(|m| m.contains(p.number.as_str()))
-                && self.rarity.is_none_or(|r| p.rarity == Some(r))
+                && (!self.tokens_only || p.token_status() == Some(true))
+                && self.rarity.is_none_or(|r| p.non_token_rarity() == Some(r))
                 && self.card_type.accepts(&p.card_types)
                 && self.color.accepts(p.colors.as_deref())
                 && faction_matches

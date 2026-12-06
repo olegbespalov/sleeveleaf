@@ -350,6 +350,7 @@ pub struct CollectionSummary {
     pub unique_cards: u64,
     pub copies: u64,
     pub foils: u64,
+    pub tokens: u64,
     pub instants_or_sorceries: u64,
     pub unknown_type: u64,
     pub unknown_rarity: u64,
@@ -400,7 +401,9 @@ impl CollectionSummary {
             if unique.insert(key) {
                 summary.unique_cards += 1;
             }
-            if let Some(rarity) = printing.and_then(|p| p.rarity) {
+            if printing.is_some_and(|p| p.token_status() == Some(true)) {
+                summary.tokens += quantity;
+            } else if let Some(rarity) = printing.and_then(|p| p.rarity) {
                 *summary.by_rarity.entry(rarity).or_default() += quantity;
             } else {
                 summary.unknown_rarity += quantity;
@@ -485,6 +488,24 @@ pub fn number_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 impl Printing {
     pub(crate) const MANUAL_PREFIX: &str = "manual:";
+
+    /// The catalog layout identifies tokens independently of source rarity.
+    /// Older cache entries and manual cards may not have a known layout.
+    pub fn token_status(&self) -> Option<bool> {
+        self.classification
+            .treatment
+            .layout
+            .as_deref()
+            .map(|layout| matches!(layout, "token" | "double_faced_token"))
+    }
+
+    pub fn non_token_rarity(&self) -> Option<Rarity> {
+        if self.token_status() == Some(true) {
+            None
+        } else {
+            self.rarity
+        }
+    }
 
     pub fn is_manual(&self) -> bool {
         self.id.starts_with(Self::MANUAL_PREFIX)

@@ -115,8 +115,7 @@ fn printing_badges(p: &Printing) -> impl Iterator<Item = (Badge, &'static str)> 
                     .map(|c| (Badge::Color(Some(c)), color_label(c))),
             )
     });
-    p.rarity
-        .map(|r| (Badge::Rarity(r), rarity_label(r)))
+    printing_rarity_badge(p)
         .into_iter()
         .chain(
             p.card_types
@@ -125,6 +124,14 @@ fn printing_badges(p: &Printing) -> impl Iterator<Item = (Badge, &'static str)> 
                 .map(|t| (Badge::Type(t), type_label(t))),
         )
         .chain(colors)
+}
+
+fn printing_rarity_badge(p: &Printing) -> Option<(Badge, &'static str)> {
+    if p.token_status() == Some(true) {
+        Some((Badge::Token, "badge-token"))
+    } else {
+        p.rarity.map(|r| (Badge::Rarity(r), rarity_label(r)))
+    }
 }
 
 fn finish_badges(p: &Printing, finish: &str) -> impl Iterator<Item = (Badge, &'static str)> {
@@ -139,6 +146,12 @@ fn rarity_filter_badge(rarity: Option<Rarity>) -> (Badge, &'static str) {
     rarity.map_or((Badge::AnyFilter, "filter-any-rarity"), |r| {
         (Badge::Rarity(r), rarity_label(r))
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RarityChoice {
+    Rarity(Option<Rarity>),
+    Tokens,
 }
 
 fn type_filter_badge(filter: TypeFilter) -> (Badge, &'static str) {
@@ -311,6 +324,7 @@ enum Message {
     ReplaceSavedDetails,
     Search(String),
     Rarity(Choice<Option<Rarity>>),
+    Tokens,
     CardType(Choice<TypeFilter>),
     CardColor(Choice<ColorFilter>),
     Faction(Choice<FactionFilter>),
@@ -1011,7 +1025,7 @@ impl App {
                 years.push(catalog.code.clone());
             }
             ids.extend(owned_paper.filter_map(|(p, id)| {
-                (p.mana_costs.is_none() || p.classification.is_empty()).then_some(id)
+                (p.mana_costs.is_none() || p.token_status().is_none()).then_some(id)
             }));
         }
         (ids, years)
@@ -1256,7 +1270,16 @@ impl App {
                 return self.apply_gallery_filter(|f| f.query = s);
             }
             Message::Rarity(choice) => {
-                return self.apply_gallery_filter(|f| f.rarity = choice.key);
+                return self.apply_gallery_filter(|f| {
+                    f.rarity = choice.key;
+                    f.tokens_only = false;
+                });
+            }
+            Message::Tokens => {
+                return self.apply_gallery_filter(|f| {
+                    f.rarity = None;
+                    f.tokens_only = true;
+                });
             }
             Message::CardType(choice) => {
                 return self.apply_gallery_filter(|f| f.card_type = choice.key);
@@ -2013,7 +2036,12 @@ impl App {
         let printings = || catalogs.clone().flat_map(|c| &c.printings);
         let options: Vec<_> = RARITIES
             .into_iter()
-            .filter(|&r| printings().any(|p| p.rarity == Some(r)))
+            .filter(|&r| printings().any(|p| p.non_token_rarity() == Some(r)))
+            .map(|r| RarityChoice::Rarity(Some(r)))
+            .chain(
+                (filters.tokens_only || printings().any(|p| p.token_status() == Some(true)))
+                    .then_some(RarityChoice::Tokens),
+            )
             .collect();
         let types: Vec<_> = CARD_TYPES
             .into_iter()
@@ -2042,10 +2070,23 @@ impl App {
         } else {
             if !options.is_empty() {
                 controls = controls.push(self.badge_filter(
-                    std::iter::once(None).chain(options.into_iter().map(Some)),
-                    filters.rarity,
-                    rarity_filter_badge,
-                    Message::Rarity,
+                    std::iter::once(RarityChoice::Rarity(None)).chain(options),
+                    if filters.tokens_only {
+                        RarityChoice::Tokens
+                    } else {
+                        RarityChoice::Rarity(filters.rarity)
+                    },
+                    |choice| match choice {
+                        RarityChoice::Rarity(r) => rarity_filter_badge(r),
+                        RarityChoice::Tokens => (Badge::Token, "filter-tokens"),
+                    },
+                    |choice| match choice.key {
+                        RarityChoice::Rarity(key) => Message::Rarity(Choice {
+                            key,
+                            label: choice.label,
+                        }),
+                        RarityChoice::Tokens => Message::Tokens,
+                    },
                 ));
             }
             if !types.is_empty() {
@@ -2274,7 +2315,8 @@ impl App {
                 Badge::Unknown,
                 "summary-unknown-rarity",
                 summary.unknown_rarity,
-            )));
+            )))
+            .chain((summary.tokens > 0).then_some((Badge::Token, "filter-tokens", summary.tokens)));
         let color_bucket = |filter, copies| {
             let (badge, label) = color_filter_badge(filter);
             (badge, label, copies)
@@ -2293,7 +2335,14 @@ impl App {
             )));
         row![
             self.summary_group("summary-by-type", types),
-            self.summary_group("summary-by-rarity", rarities),
+            self.summary_group(
+                if summary.tokens > 0 {
+                    "summary-by-rarity-and-tokens"
+                } else {
+                    "summary-by-rarity"
+                },
+                rarities,
+            ),
             self.summary_group("summary-by-color", colors),
             self.summary_languages(summary),
         ]
@@ -2562,7 +2611,8 @@ impl App {
     ) -> Element<'_, Message> {
         let art = self.art.get(&p.id);
         let motion = motion.in_theme(self.appearance.dark(self.system_dark));
-        card_rim::frame(p.rarity, finish, motion, height, art, |height| {
+        let rarity = p.non_token_rarity();
+        card_rim::frame(rarity, finish, motion, height, art, |height| {
             let artwork: Element<'_, Message> = if let Some(image) = art {
                 // Shrink the stack to the contained image, not its full viewport.
                 iced::widget::image(image.clone())
@@ -3778,7 +3828,7 @@ impl App {
                 .then(|| text(self.l.t("manual-card-details")).size(13)),
         )
         .push_maybe(
-            (p.rarity.is_some()
+            (printing_rarity_badge(p).is_some()
                 || !p.card_types.is_empty()
                 || p.colors.is_some()
                 || matches!(self.detail_finish.as_str(), "foil" | "etched")
@@ -4066,7 +4116,7 @@ mod tests {
                  "lang": "en", "finishes": ["foil"], "rarity": "rare"},
                 {"id": cached, "set": "demo", "number": "2", "name": "Hill",
                  "lang": "en", "finishes": ["nonfoil"], "mana_costs": [""],
-                 "classification": {"mana_value": 0}},
+                 "classification": {"mana_value": 0, "treatment": {"layout": "normal"}}},
                 {"id": unowned, "set": "demo", "number": "3", "name": "Winter Lamp",
                  "lang": "en", "finishes": ["nonfoil"]},
                 {"id": manual, "set": "demo", "number": "4", "name": "Found Card",
@@ -4120,7 +4170,7 @@ mod tests {
                             "supertypes": [],
                             "subtypes": ["Wizard"]
                         }}],
-                        "treatment": {"full_art": true}
+                        "treatment": {"full_art": true, "layout": "normal"}
                     }))?,
                 )]),
             },
@@ -4159,16 +4209,10 @@ mod tests {
         );
         let mut visible = VisibleText::default();
         widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
-        for label in [
-            "Card metadata",
-            "3",
-            "Blue",
-            "Flying",
-            "Creature — Wizard",
-            "Full art",
-        ] {
+        for label in ["Card metadata", "3", "Blue", "Flying", "Creature — Wizard"] {
             assert!(visible.0.contains_key(label), "missing detail: {label}");
         }
+        assert!(visible.0.keys().any(|label| label.contains("Full art")));
         let title = visible
             .0
             .get("Lantern")
@@ -4815,6 +4859,102 @@ mod tests {
             ),
             ("de-12", "de", "foil")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn token_badge_filter_and_summary_keep_card_types_and_finishes() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let mut store = Store::open(&path)?;
+        let token_id = uuid::Uuid::new_v4();
+        let token = token_id.to_string();
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "release_year": 2025, "printings": [
+                {"id": token, "set": "demo", "number": "1", "name": "Paper Coin",
+                 "lang": "en", "finishes": ["nonfoil", "foil"], "rarity": "common",
+                 "card_types": ["artifact"], "mana_costs": [""],
+                 "classification": {"mana_value": 0}},
+                {"id": "ordinary", "set": "demo", "number": "2", "name": "Paper Clock",
+                 "lang": "en", "finishes": ["nonfoil"], "rarity": "common",
+                 "card_types": ["artifact"]}
+            ]
+        }))?;
+        store.cache_full_set(catalog.clone())?;
+        store.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: [
+                    (token.as_str(), "nonfoil", 2),
+                    (token.as_str(), "foil", 1),
+                    ("ordinary", "nonfoil", 1),
+                ]
+                .map(|(printing_id, finish, quantity)| Entry {
+                    printing_id: printing_id.into(),
+                    language: "en".into(),
+                    finish: finish.into(),
+                    quantity,
+                })
+                .to_vec(),
+            },
+        )?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        assert_eq!(app.missing_gallery_metadata(), (vec![token_id], vec![]));
+        let _ = app.update(Message::GalleryMetadataFetched(HashMap::from([(
+            catalog.code.clone(),
+            GalleryMetadata {
+                classifications: HashMap::from([(
+                    token.clone(),
+                    serde_json::from_value(serde_json::json!({
+                        "treatment": {"layout": "double_faced_token"}
+                    }))?,
+                )]),
+                ..GalleryMetadata::default()
+            },
+        )])));
+        assert_eq!(app.missing_gallery_metadata(), (vec![], vec![]));
+        assert_eq!(app.collection_summary.tokens, 3);
+        assert_eq!(app.collection_summary.of_rarity(Rarity::Common), 1);
+        assert_eq!(app.collection_summary.unknown_rarity, 0);
+        assert_eq!(app.collection_summary.of_type(CardType::Artifact), 4);
+        for album in [false, true] {
+            if album {
+                let _ = app.update(Message::OpenSavedSet(catalog.code.clone()));
+            }
+            let _ = app.update(Message::Tokens);
+            let _ = app.update(Message::CardType(Choice {
+                key: TypeFilter::Exact(CardType::Artifact),
+                label: "Artifact".into(),
+            }));
+            let rows = if album {
+                app.album_cards()
+            } else {
+                app.collection_cards()
+            };
+            assert_eq!(rows.len(), 2);
+            for card in rows {
+                assert_eq!(card.printing.id, token);
+                assert_eq!(
+                    gallery_badges(card.printing, card.finish)
+                        .map(|(badge, _)| badge)
+                        .collect::<Vec<_>>(),
+                    [Badge::Token, Badge::Type(CardType::Artifact)]
+                );
+            }
+            let _ = app.update(Message::Rarity(Choice {
+                key: Some(Rarity::Common),
+                label: "Common".into(),
+            }));
+            let rows = if album {
+                app.album_cards()
+            } else {
+                app.collection_cards()
+            };
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].printing.id, "ordinary");
+        }
         Ok(())
     }
 

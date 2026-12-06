@@ -8,6 +8,7 @@ pub enum Badge {
     Type(CardType),
     Spell,
     Rarity(Rarity),
+    Token,
     Color(Option<CardColor>),
     AnyFilter,
     Multicolor,
@@ -27,6 +28,7 @@ fn extra_badges() -> impl Iterator<Item = Badge> {
             Badge::AnyFilter,
             Badge::Multicolor,
             Badge::Etched,
+            Badge::Token,
             Badge::Spell,
             Badge::Refresh,
             Badge::Sun,
@@ -304,6 +306,11 @@ fn raster(badge: Badge, dark: bool) -> Pixmap {
             ]],
         ),
         Badge::Rarity(rarity) => draw_rarity(&mut icon, rarity, dark),
+        Badge::Token => stroke(
+            &mut icon,
+            ink,
+            &[&[(3.7, 4.), (12.3, 4.)], &[(8., 4.), (8., 12.5)]],
+        ),
         Badge::Color(color) => draw_color(&mut icon, color),
         Badge::AnyFilter => {
             oval(&mut icon, [189, 199, 193], 8., 8., 7.5, 7.5);

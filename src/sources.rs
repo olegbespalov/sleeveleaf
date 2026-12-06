@@ -590,9 +590,14 @@ fn printing_search_url(name: &str, page: u32) -> Result<Url> {
         "invalid card search"
     );
     let mut url = Url::parse(SCRYFALL)?;
+    // Include paper tokens without admitting unrelated extras into name lookup.
     url.query_pairs_mut()
-        .append_pair("q", &format!("\"{name}\" game:paper lang:any"))
+        .append_pair(
+            "q",
+            &format!("\"{name}\" game:paper lang:any (-is:extra or is:token)"),
+        )
         .append_pair("unique", "prints")
+        .append_pair("include_extras", "true")
         .append_pair("include_multilingual", "true")
         .append_pair("include_variations", "true")
         .append_pair("page", &page.to_string());
@@ -1045,12 +1050,49 @@ mod tests {
     }
 
     #[test]
+    fn paper_tokens_are_discoverable_and_keep_their_source_rarity_and_type() -> Result<()> {
+        let url = printing_search_url("Paper Coin", 1)?;
+        let pairs: HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(
+            pairs.get("include_extras").map(|v| v.as_ref()),
+            Some("true")
+        );
+        assert!(
+            pairs
+                .get("q")
+                .is_some_and(|q| q.contains("(-is:extra or is:token)"))
+        );
+        let mut card = serde_json::json!({
+            "id": "coin", "set": "demo", "set_name": "Set Name", "name": "Paper Coin",
+            "collector_number": "1", "lang": "en", "games": ["paper"],
+            "finishes": ["nonfoil"], "rarity": "common", "type_line": "Token Artifact — Coin",
+            "layout": "token"
+        });
+        for (layout, token) in [
+            ("token", true),
+            ("double_faced_token", true),
+            ("emblem", false),
+        ] {
+            card["layout"] = serde_json::json!(layout);
+            let p = serde_json::from_value::<Card>(card.clone())?
+                .paper_printing()
+                .context("paper card")?
+                .printing;
+            assert_eq!(p.token_status(), Some(token));
+            assert_eq!(p.rarity, Some(Rarity::Common));
+            assert_eq!(p.card_types, [CardType::Artifact]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn new_card_search_uses_plain_name_and_lists_physical_localizations() -> Result<()> {
         let query = printing_search_url(" Papierlaterne ", 2)?;
         let pairs: HashMap<_, _> = query.query_pairs().collect();
-        assert_eq!(
-            pairs.get("q").map(|v| v.as_ref()),
-            Some("\"Papierlaterne\" game:paper lang:any")
+        assert!(
+            pairs
+                .get("q")
+                .is_some_and(|q| q.starts_with("\"Papierlaterne\" game:paper lang:any"))
         );
         assert_eq!(pairs.get("unique").map(|v| v.as_ref()), Some("prints"));
         assert_eq!(
