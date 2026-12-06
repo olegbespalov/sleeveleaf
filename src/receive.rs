@@ -92,7 +92,13 @@ pub async fn start(ip: Ipv4Addr, catalog: Catalog, db: PathBuf) -> Result<Sessio
     Ok(session)
 }
 
-async fn start_inner(ip: Ipv4Addr, catalog: Catalog, db: PathBuf) -> Result<(Session, Vec<u8>)> {
+async fn start_inner(
+    ip: Ipv4Addr,
+    mut catalog: Catalog,
+    db: PathBuf,
+) -> Result<(Session, Vec<u8>)> {
+    // User-entered printings are not part of the scanner's reference set.
+    catalog.printings.retain(|p| !p.is_manual());
     let socket = TcpListener::bind(SocketAddrV4::new(ip, 0))?;
     socket.set_nonblocking(true)?;
     let address = socket.local_addr()?;
@@ -237,7 +243,51 @@ impl std::fmt::Debug for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::{Entry, fixture};
+    use crate::catalog::{Entry, ManualCard, fixture};
+
+    #[test]
+    fn scan_index_uses_set_catalog_not_manually_entered_cards() -> Result<()> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let tmp = tempfile::tempdir()?;
+                let db = tmp.path().join("receive.sqlite3");
+                let mut store = Store::open(&db)?;
+                let official = fixture::catalog();
+                store.save_catalog(&official)?;
+                store.add_manual_cards(
+                    uuid::Uuid::new_v4(),
+                    &[ManualCard {
+                        name: "Local Card".into(),
+                        set: Some(official.code.clone()),
+                        language: "en".into(),
+                        quantity: 1,
+                        ..ManualCard::default()
+                    }],
+                )?;
+                let local = store
+                    .catalog()?
+                    .ok_or_else(|| anyhow::anyhow!("set not saved"))?;
+                assert_eq!(local.printings.len(), official.printings.len() + 1);
+                let (session, cert) = start_inner(Ipv4Addr::LOCALHOST, local, db).await?;
+                let index: Catalog = reqwest::Client::builder()
+                    .add_root_certificate(reqwest::Certificate::from_der(&cert)?)
+                    .timeout(Duration::from_secs(5))
+                    .build()?
+                    .get(format!("{}/v1/catalog", session.pairing.endpoint))
+                    .bearer_auth(&session.pairing.token)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                assert_eq!(index.printings.len(), official.printings.len());
+                assert!(index.printings.iter().all(|p| !p.is_manual()));
+                Ok(())
+            })
+    }
+
     #[test]
     fn secure_local_transfer_checks_token_and_retry() -> Result<()> {
         tokio::runtime::Builder::new_current_thread()

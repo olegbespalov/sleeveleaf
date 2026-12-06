@@ -1,3 +1,4 @@
+mod card_search;
 mod summary_icons;
 
 use fluent_bundle::FluentArgs;
@@ -17,7 +18,7 @@ use sleeveleaf::{
     i18n::I18n,
     receive,
     sources::{self, PriceSnapshot},
-    store::{self, Store},
+    store::{self, SavedSet, Store},
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -64,6 +65,10 @@ fn main() -> anyhow::Result<()> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
+    Collection,
+    FindCard,
+    Manual,
+    Sets,
     Album,
     Draft,
     Settings,
@@ -168,8 +173,12 @@ impl<K> std::fmt::Display for Choice<K> {
 
 #[derive(Clone, Debug)]
 enum Message {
+    Card(card_search::Action),
+    Manual(card_search::ManualAction),
     Code(String),
     OpenSet,
+    OpenSavedSet(String),
+    LoadFullSet,
     Loaded(Result<Catalog, String>),
     RefreshCardDetails,
     CardDetailsRefreshed(Result<Catalog, String>),
@@ -184,6 +193,7 @@ enum Message {
     SaveFaction,
     View(View),
     Inspect(String),
+    InspectCollection(String, String),
     More,
     Art(String, Result<Vec<u8>, String>),
     Query(String),
@@ -214,6 +224,10 @@ enum Message {
 impl std::fmt::Debug for View {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Collection => "Collection",
+            Self::FindCard => "FindCard",
+            Self::Manual => "Manual",
+            Self::Sets => "Sets",
             Self::Album => "Album",
             Self::Draft => "Draft",
             Self::Settings => "Settings",
@@ -231,6 +245,10 @@ struct App {
     db_path: PathBuf,
     cache: PathBuf,
     catalog: Option<Catalog>,
+    sets: Vec<SavedSet>,
+    card_search: card_search::CardSearch,
+    manual_card: card_search::ManualDraft,
+    manual_back: View,
     copies: Vec<Entry>,
     data_version: Option<i64>,
     owned_by_number: HashMap<String, u32>,
@@ -248,6 +266,7 @@ struct App {
     notice: Option<&'static str>,
     page: usize,
     detail: String,
+    detail_back: View,
     draft_query: String,
     candidates: Vec<Printing>,
     draft_lang: String,
@@ -320,6 +339,10 @@ impl App {
             db_path,
             cache,
             catalog,
+            sets: vec![],
+            card_search: card_search::CardSearch::default(),
+            manual_card: card_search::ManualDraft::default(),
+            manual_back: View::Collection,
             copies: vec![],
             data_version,
             owned_by_number: HashMap::new(),
@@ -328,7 +351,7 @@ impl App {
             art: HashMap::new(),
             art_in_flight: HashSet::new(),
             art_unavailable: HashSet::new(),
-            view: View::Album,
+            view: View::Collection,
             filters: Filters {
                 scope: Filter::Owned,
                 ..Filters::default()
@@ -340,6 +363,7 @@ impl App {
             notice,
             page: PAGE,
             detail: String::new(),
+            detail_back: View::Album,
             draft_query: String::new(),
             candidates: vec![],
             draft_lang,
@@ -358,7 +382,15 @@ impl App {
             dark,
         };
         app.reload_inventory();
-        let initial = Task::batch([app.load_art(), app.schedule_prices()]);
+        let initial = Task::batch([
+            app.load_art(),
+            app.schedule_prices(),
+            if app.copies.is_empty() {
+                Self::focus_card_search()
+            } else {
+                Task::none()
+            },
+        ]);
         (app, initial)
     }
 
@@ -392,7 +424,7 @@ impl App {
         } else {
             Subscription::none()
         };
-        let inventory = if self.catalog.is_some() && self.db.is_some() {
+        let inventory = if self.db.is_some() {
             iced::time::every(Duration::from_secs(2)).map(|_| Message::CheckInventory)
         } else {
             Subscription::none()
@@ -402,16 +434,35 @@ impl App {
 
     fn reload_inventory(&mut self) -> bool {
         if let Some(db) = &self.db {
-            match db.copies() {
-                Ok(copies) => self.copies = copies,
+            match db.copies().and_then(|copies| Ok((copies, db.sets()?))) {
+                Ok((copies, sets)) => {
+                    self.copies = copies;
+                    self.sets = sets;
+                }
                 Err(_) => {
                     self.notice = Some("storage-error");
                     return false;
                 }
             }
         }
+        if let Some(catalog) = &mut self.catalog
+            && let Some(set) = self
+                .sets
+                .iter()
+                .find(|set| set.catalog.code == catalog.code)
+            && *catalog != set.catalog
+        {
+            catalog.clone_from(&set.catalog);
+        }
         if let Some(c) = &self.catalog {
-            self.summary = CollectionSummary::from_entries(c, &self.copies);
+            let ids: HashSet<_> = c.printings.iter().map(|p| p.id.as_str()).collect();
+            let copies: Vec<_> = self
+                .copies
+                .iter()
+                .filter(|entry| ids.contains(entry.printing_id.as_str()))
+                .cloned()
+                .collect();
+            self.summary = CollectionSummary::from_entries(c, &copies);
             self.owned_by_number = album::owned_by_number(c, &self.copies);
         }
         true
@@ -483,16 +534,12 @@ impl App {
         if !self.prices_on || self.prices_loading {
             return Task::none();
         }
-        let ids = self
-            .catalog
-            .as_ref()
-            .map(|c| {
-                c.printings
-                    .iter()
-                    .filter_map(|p| p.marketplace_id)
-                    .collect::<HashSet<_>>()
-            })
-            .unwrap_or_default();
+        let ids: HashSet<_> = self
+            .sets
+            .iter()
+            .flat_map(|s| &s.catalog.printings)
+            .filter_map(|p| p.marketplace_id)
+            .collect();
         if ids.is_empty() {
             return Task::none();
         }
@@ -546,6 +593,64 @@ impl App {
             .unwrap_or_default();
     }
 
+    fn select_set(&mut self, code: &str) -> bool {
+        let Some(set) = self.sets.iter().find(|set| set.catalog.code == code) else {
+            return false;
+        };
+        let Some(db) = &self.db else { return false };
+        let Ok(labels) = db.faction_labels(code) else {
+            self.notice = Some("storage-error");
+            return false;
+        };
+        self.catalog = Some(set.catalog.clone());
+        self.faction_labels = labels;
+        self.filters = Filters {
+            scope: Filter::Owned,
+            ..Filters::default()
+        };
+        self.page = PAGE;
+        self.reload_inventory()
+    }
+
+    fn album_complete(&self) -> bool {
+        self.catalog.as_ref().is_some_and(|c| {
+            self.sets
+                .iter()
+                .any(|set| set.catalog.code == c.code && set.complete)
+        })
+    }
+
+    fn owned_printings(&self) -> Vec<(&str, &Printing, &Entry)> {
+        let printings: HashMap<_, _> = self
+            .sets
+            .iter()
+            .flat_map(|set| {
+                set.catalog
+                    .printings
+                    .iter()
+                    .map(|p| (p.id.as_str(), (set.catalog.name.as_str(), p)))
+            })
+            .collect();
+        let mut owned: Vec<_> = self
+            .copies
+            .iter()
+            .filter_map(|entry| {
+                let &(set, printing) = printings.get(entry.printing_id.as_str())?;
+                Some((set, printing, entry))
+            })
+            .collect();
+        owned.sort_by(|(a_set, a, a_copy), (b_set, b, b_copy)| {
+            (&a.name, a_set, &a.number, &a_copy.language, &a_copy.finish).cmp(&(
+                &b.name,
+                b_set,
+                &b.number,
+                &b_copy.language,
+                &b_copy.finish,
+            ))
+        });
+        owned
+    }
+
     fn fetch_set(code: String, completed: fn(Result<Catalog, String>) -> Message) -> Task<Message> {
         Task::perform(
             async move {
@@ -559,26 +664,59 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Card(action) => return self.update_card_search(action),
+            Message::Manual(action) => return self.update_manual_card(action),
             Message::Code(value) => self.code = value,
             Message::OpenSet => {
-                if self.loading || self.catalog.is_some() || self.db.is_none() {
+                let code = self.code.trim().to_ascii_lowercase();
+                if self.loading || code.is_empty() || self.db.is_none() {
                     return Task::none();
+                }
+                if self
+                    .sets
+                    .iter()
+                    .any(|set| set.catalog.code == code && set.complete)
+                {
+                    return self.update(Message::OpenSavedSet(code));
                 }
                 self.loading = true;
                 self.notice = None;
-                return Self::fetch_set(self.code.clone(), Message::Loaded);
+                return Self::fetch_set(code, Message::Loaded);
+            }
+            Message::OpenSavedSet(code) => {
+                if !self.loading && self.select_set(&code) {
+                    self.view = View::Album;
+                    self.notice = None;
+                    return self.load_art();
+                }
+            }
+            Message::LoadFullSet => {
+                if let Some(c) = &self.catalog
+                    && !self.loading
+                    && self.db.is_some()
+                {
+                    self.loading = true;
+                    self.notice = None;
+                    return Self::fetch_set(c.code.clone(), Message::Loaded);
+                }
             }
             Message::Loaded(result) => {
                 self.loading = false;
                 match result {
                     Ok(catalog) => {
+                        let code = catalog.code.clone();
                         if self
                             .db
-                            .as_ref()
-                            .is_some_and(|db| db.save_catalog(&catalog).is_ok())
+                            .as_mut()
+                            .is_some_and(|db| db.cache_full_set(catalog).is_ok())
                         {
-                            self.catalog = Some(catalog);
-                            self.filters.scope = Filter::All;
+                            if self.reload_inventory()
+                                && matches!(self.view, View::Sets | View::Album)
+                                && self.select_set(&code)
+                            {
+                                self.view = View::Album;
+                                self.filters.scope = Filter::All;
+                            }
                             return Task::batch([self.load_art(), self.schedule_prices()]);
                         }
                         self.notice = Some("storage-error");
@@ -604,9 +742,15 @@ impl App {
                 self.loading = false;
                 match result {
                     Ok(fetched) => {
-                        match self.db.as_ref().map(|db| db.refresh_card_details(&fetched)) {
+                        match self.db.as_mut().map(|db| db.refresh_card_details(&fetched)) {
                             Some(Ok(catalog)) => {
-                                self.catalog = Some(catalog);
+                                if self
+                                    .catalog
+                                    .as_ref()
+                                    .is_some_and(|c| c.code == catalog.code)
+                                {
+                                    self.catalog = Some(catalog);
+                                }
                                 self.reload_inventory();
                                 self.page = PAGE;
                                 self.notice = Some("filter-refresh-done");
@@ -631,8 +775,20 @@ impl App {
                     self.qr = None;
                     self.pairing_busy = false;
                 }
+                let previous = self.view;
                 self.view = view;
                 self.notice = None;
+                if view == View::Manual {
+                    self.manual_back = if previous == View::FindCard {
+                        previous
+                    } else {
+                        View::Collection
+                    };
+                    return Self::focus_manual_card();
+                }
+                if view == View::FindCard || (view == View::Collection && self.copies.is_empty()) {
+                    return Self::focus_card_search();
+                }
                 if view == View::Draft {
                     return iced::widget::operation::focus(QUERY_ID);
                 }
@@ -709,6 +865,11 @@ impl App {
                 self.page = PAGE;
                 return self.load_art();
             }
+            Message::InspectCollection(code, id) => {
+                if self.select_set(&code) {
+                    return self.update(Message::Inspect(id));
+                }
+            }
             Message::Inspect(id) => {
                 self.faction_input = self
                     .catalog
@@ -718,6 +879,7 @@ impl App {
                     .cloned()
                     .unwrap_or_default();
                 self.detail = id;
+                self.detail_back = self.view;
                 self.view = View::Details;
                 self.notice = None;
                 return self.load_art();
@@ -929,7 +1091,9 @@ impl App {
                     self.notice = Some("pair-unavailable");
                     return Task::none();
                 };
-                if let Some(catalog) = self.catalog.clone() {
+                if let Some(catalog) = self.catalog.clone()
+                    && self.album_complete()
+                {
                     self.pairing_busy = true;
                     self.notice = None;
                     let path = self.db_path.clone();
@@ -996,12 +1160,19 @@ impl App {
         let header = row![
             text(self.l.t("app-name")).size(24),
             space().width(Length::Fill),
+            self.quiet("collection", Message::View(View::Collection)),
+            self.quiet("sets", Message::View(View::Sets)),
             self.quiet("about", Message::View(View::About)),
             self.quiet("settings", Message::View(View::Settings)),
         ]
         .align_y(Alignment::Center)
         .spacing(8);
         let body = match self.view {
+            View::Collection if self.copies.is_empty() => self.welcome(),
+            View::Collection => self.collection(),
+            View::FindCard => self.card_search_view(false),
+            View::Manual => self.manual_card_view(),
+            View::Sets => self.sets_view(),
             View::Album => match &self.catalog {
                 Some(catalog) => self.album(catalog),
                 None => self.welcome(),
@@ -1040,29 +1211,100 @@ impl App {
     }
 
     fn welcome(&self) -> Element<'_, Message> {
-        let a = column![
-            text(self.l.t("local-album")).size(12),
-            text(self.l.t("welcome-title")).size(43),
-            text(self.l.t("welcome-body")).size(17),
-            row![
-                text_input(&self.l.t("set-code"), &self.code)
-                    .id("set-code-entry")
-                    .on_input(Message::Code)
-                    .on_submit(Message::OpenSet)
-                    .padding(12),
-                button(text(self.l.t("open-set")))
-                    .padding([12, 18])
-                    .on_press_maybe(
-                        (!self.loading && !self.code.trim().is_empty() && self.db.is_some())
-                            .then_some(Message::OpenSet)
-                    ),
+        self.card_search_view(true)
+    }
+
+    fn sets_view(&self) -> Element<'_, Message> {
+        let albums = self
+            .sets
+            .iter()
+            .filter(|set| !set.catalog.code.is_empty())
+            .fold(Column::new().spacing(6), |sets, set| {
+                let c = &set.catalog;
+                let code = c.code.to_ascii_uppercase();
+                let label = if c.name.is_empty() {
+                    code
+                } else {
+                    self.fmt("set-caption", &[("set", c.name.clone()), ("code", code)])
+                };
+                sets.push(
+                    button(text(label))
+                        .style(button::secondary)
+                        .width(Length::Fill)
+                        .on_press_maybe(
+                            (!self.loading).then(|| Message::OpenSavedSet(c.code.clone())),
+                        ),
+                )
+            });
+        self.panel(
+            "sets",
+            column![
+                row![
+                    text_input(&self.l.t("set-code"), &self.code)
+                        .id("set-code-entry")
+                        .on_input(Message::Code)
+                        .on_submit(Message::OpenSet)
+                        .padding(12),
+                    button(text(self.l.t("open-set")))
+                        .padding([12, 18])
+                        .on_press_maybe(
+                            (!self.loading && !self.code.trim().is_empty() && self.db.is_some())
+                                .then_some(Message::OpenSet)
+                        ),
+                ]
+                .spacing(10),
+                scrollable(albums).height(Length::Fill)
             ]
-            .spacing(10),
+            .push_maybe(self.loading.then(|| text(self.l.t("loading-set")).size(14)))
+            .spacing(12)
+            .max_width(650)
+            .into(),
+        )
+    }
+
+    fn collection(&self) -> Element<'_, Message> {
+        let owned = self.owned_printings().into_iter().fold(
+            Column::new().spacing(6),
+            |rows, (set, p, copy)| {
+                rows.push(
+                    button(
+                        row![
+                            column![
+                                text(if copy.language == p.lang {
+                                    p.display_name()
+                                } else {
+                                    &p.name
+                                })
+                                .size(17),
+                                text(self.printing_caption(set, p, &copy.language)).size(13),
+                            ]
+                            .spacing(3)
+                            .width(Length::Fill),
+                            text(self.l.t(&copy.finish)).size(14),
+                            text(self.count(copy.quantity)).size(14)
+                        ]
+                        .spacing(14)
+                        .align_y(Alignment::Center),
+                    )
+                    .style(button::secondary)
+                    .width(Length::Fill)
+                    .padding([8, 12])
+                    .on_press(Message::InspectCollection(p.set.clone(), p.id.clone())),
+                )
+            },
+        );
+        column![
+            row![
+                text(self.l.t("collection")).size(38),
+                space().width(Length::Fill),
+                self.action("add-cards", Message::View(View::FindCard)),
+            ]
+            .align_y(Alignment::Center),
+            scrollable(owned).height(Length::Fill),
         ]
-        .push_maybe(self.loading.then(|| text(self.l.t("loading-set")).size(14)))
         .spacing(15)
-        .max_width(530);
-        container(a).center(Length::Fill).into()
+        .height(Length::Fill)
+        .into()
     }
 
     fn album_filters(&self, c: &Catalog, result_count: usize) -> Element<'_, Message> {
@@ -1076,9 +1318,11 @@ impl App {
             .collect();
         let mut controls = Row::new().spacing(10).align_y(Alignment::Center);
         if options.is_empty() && types.is_empty() {
-            controls = controls
-                .push(text(self.l.t("filter-refresh-help")).size(14))
-                .push(self.refresh_details_button());
+            if self.album_complete() {
+                controls = controls
+                    .push(text(self.l.t("filter-refresh-help")).size(14))
+                    .push(self.refresh_details_button());
+            }
         } else {
             if !options.is_empty() {
                 let choice = |r: Option<Rarity>| Choice {
@@ -1289,16 +1533,26 @@ impl App {
     }
 
     fn album(&self, c: &Catalog) -> Element<'_, Message> {
-        let (n, total) = (self.owned_by_number.len(), c.numbers("en").len());
+        let complete = self.album_complete();
+        let (n, total) = album::set_progress(c, &self.owned_by_number);
         let hero = row![
             column![
                 text(self.l.t("local-album")).size(12),
-                text(c.name.clone()).size(37),
+                text(if c.name.is_empty() {
+                    c.code.to_ascii_uppercase()
+                } else {
+                    c.name.clone()
+                })
+                .size(37),
                 row![
-                    text(self.fmt(
-                        "progress",
-                        &[("owned", n.to_string()), ("total", total.to_string())]
-                    ))
+                    text(if complete {
+                        self.fmt(
+                            "progress",
+                            &[("owned", n.to_string()), ("total", total.to_string())],
+                        )
+                    } else {
+                        self.l.t("partial-set")
+                    })
                     .size(14),
                     text(self.copies_total()).size(14),
                 ]
@@ -1308,10 +1562,20 @@ impl App {
             ]
             .spacing(4),
             space().width(Length::Fill),
-            column![
-                self.action("add-cards", Message::View(View::Draft)),
-                self.quiet("receive-android", Message::View(View::Pair))
-            ]
+            column![if complete {
+                self.action("add-cards", Message::View(View::Draft))
+            } else {
+                self.action("add-cards", Message::View(View::FindCard))
+            }]
+            .push_maybe(complete.then(|| self.quiet("receive-android", Message::View(View::Pair))))
+            .push_maybe((!complete).then(|| {
+                button(text(self.l.t(if self.loading {
+                    "loading-set"
+                } else {
+                    "load-full-set"
+                })))
+                .on_press_maybe((!self.loading).then_some(Message::LoadFullSet))
+            }))
             .spacing(5)
             .align_x(Alignment::End)
         ]
@@ -1323,6 +1587,7 @@ impl App {
             ("missing", Filter::Missing),
         ]
         .into_iter()
+        .filter(|(_, scope)| complete || *scope == Filter::Owned)
         .fold(Row::new().spacing(4), |r, (key, f)| {
             let b = self.action(key, Message::Filter(f));
             r.push(if self.filters.scope == f {
@@ -1355,6 +1620,8 @@ impl App {
                     .size(24),
                     text(self.l.t(if self.filters.active() {
                         "filter-empty-body"
+                    } else if !complete {
+                        "empty-partial-set-body"
                     } else {
                         "empty-library-body"
                     }))
@@ -1377,17 +1644,17 @@ impl App {
             .height(Length::Fill)
             .into()
         };
-        column![
-            hero,
-            progress_bar(0.0..=(total.max(1) as f32), n as f32).girth(3)
-        ]
-        .push_maybe((self.summary.copies > 0).then(|| self.collection_breakdown()))
-        .push(toolbar)
-        .push(controls)
-        .push(gallery)
-        .spacing(15)
-        .height(Length::Fill)
-        .into()
+        column![hero]
+            .push_maybe(
+                complete.then(|| progress_bar(0.0..=(total.max(1) as f32), n as f32).girth(3)),
+            )
+            .push_maybe((self.summary.copies > 0).then(|| self.collection_breakdown()))
+            .push(toolbar)
+            .push(controls)
+            .push(gallery)
+            .spacing(15)
+            .height(Length::Fill)
+            .into()
     }
 
     fn art_view(&self, p: &Printing, height: f32) -> Element<'_, Message> {
@@ -1398,7 +1665,11 @@ impl App {
                 .content_fit(iced::ContentFit::Contain)
                 .into()
         } else {
-            container(text(self.fmt("card-number", &[("number", p.number.clone())])).size(27))
+            let label = p.collector_number().map_or_else(
+                || self.l.t("no-card-art"),
+                |n| self.fmt("card-number", &[("number", n.to_owned())]),
+            );
+            container(text(label).size(27))
                 .style(container::rounded_box)
                 .height(height)
                 .width(Length::Fill)
@@ -1414,7 +1685,9 @@ impl App {
             self.art_view(p, 210.0),
             text(p.display_name().to_owned()).size(15),
             text(if n == 0 {
-                self.fmt("card-number", &[("number", p.number.clone())])
+                p.collector_number()
+                    .map(|n| self.fmt("card-number", &[("number", n.to_owned())]))
+                    .unwrap_or_default()
             } else {
                 self.count(n)
             })
@@ -1430,9 +1703,15 @@ impl App {
     }
 
     fn panel<'a>(&'a self, key: &str, body: Element<'a, Message>) -> Element<'a, Message> {
+        let back = match self.view {
+            View::Details => self.detail_back,
+            View::Manual => self.manual_back,
+            View::Draft | View::Pair => View::Album,
+            _ => View::Collection,
+        };
         column![
             row![
-                self.quiet("back", Message::View(View::Album)),
+                self.quiet("back", Message::View(back)),
                 text(self.l.t(key)).size(28)
             ]
             .spacing(10)
@@ -1482,6 +1761,13 @@ impl App {
             .collect()
     }
 
+    fn draft_caption(&self, p: &Printing) -> String {
+        p.collector_number().map_or_else(
+            || p.display_name().to_owned(),
+            |number| format!("{number} · {}", p.display_name()),
+        )
+    }
+
     fn draft(&self) -> Element<'_, Message> {
         if self.draft_discard {
             return self.panel(
@@ -1522,7 +1808,7 @@ impl App {
             .take(6)
             .fold(Column::new().spacing(4), |c, p| {
                 c.push(
-                    button(text(format!("{}  ·  {}", p.number, p.display_name())).size(14))
+                    button(text(self.draft_caption(p)).size(14))
                         .on_press(Message::Choose(p.id.clone()))
                         .style(button::secondary)
                         .padding([6, 9]),
@@ -1545,9 +1831,7 @@ impl App {
                 c.push(
                     container(
                         row![
-                            text(format!("{} · {}", card.number, card.display_name()))
-                                .size(14)
-                                .width(Length::Fill),
+                            text(self.draft_caption(card)).size(14).width(Length::Fill),
                             text_input(&self.l.t("language"), &e.language)
                                 .on_input(move |value| Message::DraftLanguage(i, value))
                                 .width(95),
@@ -1626,7 +1910,7 @@ impl App {
                     "price-off"
                 })),
             ]
-            .push_maybe(self.catalog.as_ref().map(|_| {
+            .push_maybe(self.album_complete().then(|| {
                 column![
                     text(self.l.t("card-data")).size(22),
                     text(self.l.t("oracle-settings")).size(14),
@@ -1771,9 +2055,12 @@ impl App {
         .spacing(4);
         let details = column![
             text(p.display_name().to_owned()).size(30),
-            text(self.fmt("card-number", &[("number", p.number.clone())])),
-            text(self.l.language(&p.lang)),
+            text(self.printing_caption(&c.name, p, &p.lang)),
         ]
+        .push_maybe(
+            p.is_manual()
+                .then(|| text(self.l.t("manual-card-details")).size(13)),
+        )
         .push_maybe(
             (p.rarity.is_some()
                 || !p.card_types.is_empty()
@@ -1797,7 +2084,9 @@ impl App {
             )
         });
         let mut right = copies_view
-            .push(faction_editor)
+            .push_maybe(
+                (!c.code.is_empty() && p.collector_number().is_some()).then_some(faction_editor),
+            )
             .spacing(8)
             .width(Length::Fill);
         if self.prices_on || !self.prices.is_empty() {
@@ -1882,6 +2171,142 @@ fn make_qr(pairing: &receive::Pairing) -> Option<image::Handle> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_card_can_be_added_manually_without_a_set_or_catalog() -> anyhow::Result<()> {
+        use card_search::ManualAction as Edit;
+        use sleeveleaf::catalog::ManualFinish;
+
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("collection.sqlite3");
+        let images = dir.path().join("images");
+        let (mut app, _) = App::open_at(db_path.clone(), images.clone(), true);
+        let _ = app.view();
+        let _ = app.update(Message::View(View::Manual));
+        assert_eq!(app.view, View::Manual);
+        assert_eq!(app.manual_back, View::Collection);
+        let _ = app.view();
+        let _ = app.update(Message::Manual(Edit::Name("Papierlaterne".into())));
+        let _ = app.update(Message::Manual(Edit::Save));
+        assert!(app.copies.is_empty()); // Language must not be guessed from the name.
+        let _ = app.update(Message::Manual(Edit::Language("de".into())));
+        let _ = app.update(Message::Manual(Edit::Finish(ManualFinish::Foil)));
+        let _ = app.update(Message::Manual(Edit::Quantity("2".into())));
+        let _ = app.update(Message::Manual(Edit::Save));
+        assert_eq!(app.view, View::Collection);
+        assert_eq!(app.notice, Some("printing-saved"));
+
+        let (mut app, _) = App::open_at(db_path, images, true);
+        let owned = app.owned_printings();
+        let [(_, p, copy)] = owned.as_slice() else {
+            anyhow::bail!("one card expected")
+        };
+        assert_eq!(p.display_name(), "Papierlaterne");
+        assert_eq!(p.collector_number(), None);
+        assert!(p.set.is_empty() && p.is_manual());
+        assert!(p.image.is_none() && p.oracle_text.is_none() && p.marketplace_id.is_none());
+        assert_eq!(
+            (&*copy.language, &*copy.finish, copy.quantity),
+            ("de", "foil", 2)
+        );
+        let id = p.id.clone();
+        let _ = app.update(Message::InspectCollection(String::new(), id));
+        assert_eq!(app.view, View::Details);
+        let _ = app.view();
+        Ok(())
+    }
+
+    #[test]
+    fn first_card_search_builds_one_collection_without_preselecting_a_set() -> anyhow::Result<()> {
+        use card_search::Action;
+        use sources::{CardMatch, PrintingPage};
+
+        let tmp = tempfile::tempdir()?;
+        let db_path = tmp.path().join("collection.sqlite3");
+        let images = tmp.path().join("images");
+        let (mut app, _) = App::open_at(db_path.clone(), images.clone(), true);
+        assert_eq!(app.view, View::Collection);
+        assert!(app.owned_printings().is_empty());
+        assert!(app.sets.is_empty());
+        let _ = app.view();
+
+        for (code, lang, name, translated) in [
+            ("wood", "de", "Paper Lantern", Some("Papierlaterne")),
+            ("moon", "en", "Paper Sail", None),
+        ] {
+            let id = format!("{code}-1");
+            let card = CardMatch {
+                set_name: format!("Set {code}"),
+                printing: Printing {
+                    id: id.clone(),
+                    set: code.into(),
+                    number: "1".into(),
+                    name: name.into(),
+                    printed_name: translated.map(str::to_owned),
+                    lang: lang.into(),
+                    finishes: vec!["foil".into()],
+                    image: None,
+                    marketplace_id: None,
+                    rarity: None,
+                    card_types: vec![],
+                    colors: None,
+                    factions: vec![],
+                    oracle_text: None,
+                },
+            };
+            let query = translated.unwrap_or(name).to_owned();
+            let _ = app.update(Message::Card(Action::Query(query.clone())));
+            let _ = app.update(Message::Card(Action::Search));
+            let _ = app.update(Message::Card(Action::Results(
+                query,
+                1,
+                Ok(PrintingPage {
+                    cards: vec![card],
+                    has_more: false,
+                }),
+            )));
+            let _ = app.view();
+            let _ = app.update(Message::Card(Action::Select(id)));
+            let _ = app.view();
+            if code == "wood" {
+                let _ = app.update(Message::Card(Action::Quantity(true)));
+            }
+            let _ = app.update(Message::Card(Action::Save));
+            assert_eq!(app.view, View::Collection);
+            assert_eq!(app.notice, Some("printing-saved"));
+            if code == "wood" {
+                let _ = app.update(Message::View(View::FindCard));
+            }
+        }
+
+        let (mut app, _) = App::open_at(db_path, images, true);
+        let saved: Vec<_> = app
+            .owned_printings()
+            .into_iter()
+            .map(|(_, p, copy)| {
+                (
+                    p.set.as_str(),
+                    p.number.as_str(),
+                    copy.language.as_str(),
+                    copy.finish.as_str(),
+                    copy.quantity,
+                )
+            })
+            .collect();
+        assert_eq!(
+            saved,
+            [
+                ("wood", "1", "de", "foil", 2),
+                ("moon", "1", "en", "foil", 1)
+            ]
+        );
+        assert!(app.sets.iter().all(|set| !set.complete));
+        let _ = app.update(Message::InspectCollection("moon".into(), "moon-1".into()));
+        assert_eq!(app.view, View::Details);
+        assert_eq!(app.detail_back, View::Collection);
+        let _ = app.view();
+        Ok(())
+    }
 
     #[test]
     fn open_album_picks_up_external_adds_without_overwriting_them() -> anyhow::Result<()> {

@@ -1,6 +1,7 @@
 use crate::{
     album::{self, ColorFilter, FactionFilter, Filters, Scope, TypeFilter},
-    catalog::{Batch, Catalog, Entry, Printing, Rarity, normalize},
+    catalog::{Batch, Catalog, Entry, ManualCard, Printing, Rarity, normalize},
+    sources::{self, CardMatch},
     store::{MAX_BATCH, Receipt, Store},
 };
 use anyhow::{Context, Result, ensure};
@@ -22,6 +23,8 @@ const NO_SET: &str = "No set loaded. Load a set in Sleeveleaf first.";
 #[derive(Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct SearchCards {
+    /// Optional cached set code. Omit to use the original set or the first cached set.
+    set: Option<String>,
     /// Collector number, English name, or any available printed name.
     query: String,
     scope: Scope,
@@ -42,6 +45,7 @@ struct SearchCards {
 impl Default for SearchCards {
     fn default() -> Self {
         Self {
+            set: None,
             query: String::new(),
             scope: Scope::All,
             rarity: None,
@@ -53,6 +57,43 @@ impl Default for SearchCards {
             limit: 20,
         }
     }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FindPrintings {
+    /// Plain card name, not a Scryfall query.
+    #[schemars(length(min = 2, max = 160))]
+    name: String,
+    /// Page to fetch when the previous page reports more printings.
+    #[serde(default = "first_page")]
+    #[schemars(range(min = 1))]
+    page: u32,
+}
+
+fn first_page() -> u32 {
+    1
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AddPrinting {
+    /// New UUID for adding this row. Reuse it with unchanged input on retry.
+    batch_id: Uuid,
+    /// Set code from find_printings.
+    set: String,
+    /// Printing ID, actual copy language, finish, and quantity.
+    entry: Entry,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AddManualCards {
+    /// Reuse this UUID with unchanged entries to retry without adding duplicates.
+    batch_id: Uuid,
+    /// Reviewed cards. A batch can include cards from different sets.
+    #[schemars(length(min = 1, max = MAX_BATCH))]
+    entries: Vec<ManualCard>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -90,11 +131,69 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Search Sleeveleaf's loaded set, or list it with an empty query. Combine ownership scope, rarity, type, color and faction. Returns one row per collector number, with available printing IDs and owned copies.",
+        description = "Search a cached set, or list it with an empty query. Combine ownership scope, rarity, type, color and faction. Returns one row per collector number, with available printing IDs and owned copies.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
         self.with_store(false, move |db| search(db, input)).await
+    }
+
+    #[tool(
+        description = "Look up physical card printings by name on Scryfall, without selecting a set or changing the collection. Pick a printing using its set, collector number, and language.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn find_printings(&self, Parameters(input): Parameters<FindPrintings>) -> CallToolResult {
+        match sources::find_printings(&input.name, input.page).await {
+            Ok(result) => CallToolResult::structured(json!({
+                "page": input.page,
+                "has_more": result.has_more,
+                "printings": result.cards.into_iter().map(|card| {
+                    let p = card.printing;
+                    json!({
+                        "printing_id": p.id, "set": p.set, "set_name": card.set_name,
+                        "collector_number": p.number, "name": p.name, "printed_name": p.printed_name,
+                        "language": p.lang, "finishes": p.finishes,
+                    })
+                }).collect::<Vec<_>>(),
+            })),
+            Err(error) => tool_error(error),
+        }
+    }
+
+    #[tool(
+        description = "Add a reviewed paper printing to the collection without having to load its set. Looks up uncached printing IDs on Scryfall, then atomically saves the printing and quantity. Reuse the same batch ID on retry.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn add_printing(&self, Parameters(input): Parameters<AddPrinting>) -> CallToolResult {
+        match self.add_reviewed_printing(input).await {
+            Ok(output) => CallToolResult::structured(output),
+            Err(error) => tool_error(error),
+        }
+    }
+
+    #[tool(
+        description = "Add reviewed paper cards to the local collection offline. No Scryfall ID or loaded set is required. All entries across sets are saved together, or none is saved.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn add_manual_cards(
+        &self,
+        Parameters(input): Parameters<AddManualCards>,
+    ) -> CallToolResult {
+        self.with_writable_collection(move |db| {
+            let receipt = db.add_manual_cards(input.batch_id, &input.entries)?;
+            Ok(receipt_json(input.batch_id, receipt))
+        })
+        .await
     }
 
     #[tool(
@@ -108,22 +207,85 @@ impl Mcp {
     )]
     async fn add_cards(&self, Parameters(input): Parameters<AddCards>) -> CallToolResult {
         self.with_store(true, move |db| {
-            let catalog = loaded_catalog(db)?;
+            let catalog = set_catalog(db, Some(&input.set))?;
             let batch = Batch {
                 id: input.batch_id,
                 set: input.set,
                 entries: input.entries,
             };
             let receipt = db.apply_album_batch(&catalog, batch)?;
-            Ok(json!({
-                "batch_id": input.batch_id,
-                "status": match receipt {
-                    Receipt::Added => "added",
-                    Receipt::Duplicate => "duplicate",
-                },
-            }))
+            Ok(receipt_json(input.batch_id, receipt))
         })
         .await
+    }
+
+    async fn add_reviewed_printing(&self, input: AddPrinting) -> Result<Value> {
+        let path = self.db.clone();
+        let code = input.set.trim().to_ascii_lowercase();
+        ensure!(!code.is_empty(), "set code required");
+        let id = input.entry.printing_id.clone();
+        let cached = tokio::task::spawn_blocking(move || -> Result<Option<CardMatch>> {
+            if !path.try_exists()? {
+                return Ok(None);
+            }
+            let db = Store::open_existing(&path, false)?;
+            Ok(db.set_catalog(&code)?.and_then(|set| {
+                set.catalog
+                    .printing(&id)
+                    .cloned()
+                    .map(|printing| CardMatch {
+                        set_name: set.catalog.name,
+                        printing,
+                    })
+            }))
+        })
+        .await??;
+        let card = match cached {
+            Some(card) => card,
+            None => {
+                sources::find_printing(
+                    input
+                        .entry
+                        .printing_id
+                        .parse()
+                        .context("invalid printing ID")?,
+                )
+                .await?
+            }
+        };
+        ensure!(
+            card.printing.set.eq_ignore_ascii_case(input.set.trim()),
+            "wrong set for printing"
+        );
+        self.write_collection(move |db| {
+            let receipt = db.add_printing(&card, input.batch_id, input.entry)?;
+            Ok(receipt_json(input.batch_id, receipt))
+        })
+        .await
+    }
+
+    async fn write_collection(
+        &self,
+        operation: impl FnOnce(&mut Store) -> Result<Value> + Send + 'static,
+    ) -> Result<Value> {
+        let path = self.db.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            operation(&mut Store::open(&path)?)
+        })
+        .await?
+    }
+
+    async fn with_writable_collection(
+        &self,
+        operation: impl FnOnce(&mut Store) -> Result<Value> + Send + 'static,
+    ) -> CallToolResult {
+        match self.write_collection(operation).await {
+            Ok(value) => CallToolResult::structured(value),
+            Err(error) => tool_error(error),
+        }
     }
 
     async fn with_store(
@@ -139,13 +301,30 @@ impl Mcp {
         .await;
         match result {
             Ok(Ok(value)) => CallToolResult::structured(value),
-            Ok(Err(error)) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
+            Ok(Err(error)) => tool_error(error),
             Err(_) => CallToolResult::error(vec![ContentBlock::text("Collection task failed")]),
         }
     }
 }
 
+fn receipt_json(id: Uuid, receipt: Receipt) -> Value {
+    json!({
+        "batch_id": id,
+        "status": match receipt {
+            Receipt::Added => "added",
+            Receipt::Duplicate => "duplicate",
+        },
+    })
+}
+
+fn tool_error(error: anyhow::Error) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))])
+}
+
 pub fn run(db: PathBuf) -> Result<()> {
+    if db.try_exists()? {
+        Store::open(&db)?;
+    }
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -159,8 +338,11 @@ pub fn run(db: PathBuf) -> Result<()> {
         })
 }
 
-fn loaded_catalog(db: &Store) -> Result<Catalog> {
-    db.catalog()?.context(NO_SET)
+fn set_catalog(db: &Store, code: Option<&str>) -> Result<Catalog> {
+    match code {
+        Some(code) => db.set_catalog(code)?.map(|set| set.catalog).context(NO_SET),
+        None => db.catalog()?.context(NO_SET),
+    }
 }
 
 fn search(db: &Store, input: SearchCards) -> Result<Value> {
@@ -179,7 +361,7 @@ fn search(db: &Store, input: SearchCards) -> Result<Value> {
         color: input.color,
         faction,
     };
-    let catalog = loaded_catalog(db)?;
+    let catalog = set_catalog(db, input.set.as_deref())?;
     let copies = db.copies()?;
     let overrides = db.faction_labels(&catalog.code)?;
     let owned = album::owned_by_number(&catalog, &copies);
@@ -207,6 +389,7 @@ fn search(db: &Store, input: SearchCards) -> Result<Value> {
                 .map(|p| {
                     json!({
                         "printing_id": p.id,
+                        "manual": p.is_manual(),
                         "language": p.lang,
                         "printed_name": p.printed_name,
                         "finishes": p.finishes,
@@ -214,7 +397,7 @@ fn search(db: &Store, input: SearchCards) -> Result<Value> {
                 })
                 .collect();
             json!({
-                "collector_number": p.number,
+                "collector_number": p.collector_number(),
                 "name": p.name,
                 "rarity": p.rarity,
                 "card_types": p.card_types,
@@ -382,6 +565,125 @@ mod tests {
                 unassigned["structuredContent"]["cards"][0]["collector_number"],
                 "122"
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn protocol_initializes_an_offline_collection_with_an_atomic_multi_set_batch() -> Result<()> {
+        protocol(async |mut client, path| {
+            assert!(!path.exists());
+            let mut rows = json!({
+                "batch_id": Uuid::new_v4(),
+                "entries": [
+                    {"name":"Paper Lantern", "set":"DEMO", "set_name":"Demo Box", "collector_number":"47a",
+                     "language":"de", "finish":"foil", "quantity":2},
+                    {"name":"Moon Castle", "set":"moon", "language":"en", "finish":"nonfoil", "quantity":0},
+                    {"name":"Unmarked Card", "collector_number":"47a", "language":"Ancient Greek", "finish":"etched", "quantity":1},
+                    {"name":"Another Unmarked Card", "collector_number":"47a", "language":"en", "finish":"nonfoil", "quantity":1},
+                ]
+            });
+            let listing = client.request("tools/list", json!({})).await?;
+            assert!(
+                listing["tools"]
+                    .as_array()
+                    .context("missing tools")?
+                    .iter()
+                    .any(|tool| {
+                        tool["name"] == "add_manual_cards"
+                            && tool["annotations"]["openWorldHint"] == false
+                            && tool["annotations"]["idempotentHint"] == true
+                    })
+            );
+            let invalid = client.call("add_manual_cards", rows.clone()).await?;
+            assert_eq!(invalid["isError"], true);
+            let db = Store::open(&path)?;
+            assert!(db.copies()?.is_empty() && db.sets()?.is_empty());
+            rows["entries"][1]["quantity"] = json!(3);
+            let accepted = client.call("add_manual_cards", rows.clone()).await?;
+            assert_eq!(
+                accepted["structuredContent"]["status"], "added",
+                "{accepted}"
+            );
+            let repeat = client.call("add_manual_cards", rows.clone()).await?;
+            assert_eq!(repeat["structuredContent"]["status"], "duplicate");
+            let stored = client
+                .call("search_cards", json!({"set":"demo", "scope":"owned"}))
+                .await?;
+            let card = &stored["structuredContent"]["cards"][0];
+            assert_eq!(card["collector_number"], "47a");
+            assert_eq!(card["owned_quantity"], 2);
+            assert_eq!(card["printings"][0]["manual"], true);
+            let stored = client
+                .call("search_cards", json!({"set":"moon", "scope":"owned"}))
+                .await?;
+            assert_eq!(stored["structuredContent"]["cards"][0]["owned_quantity"], 3);
+            assert!(stored["structuredContent"]["cards"][0]["collector_number"].is_null());
+            let unknown = client
+                .call(
+                    "search_cards",
+                    json!({"set":"", "scope":"owned", "query":"47a"}),
+                )
+                .await?;
+            assert_eq!(unknown["structuredContent"]["total"], 2);
+            assert_eq!(
+                unknown["structuredContent"]["cards"][0]["collector_number"],
+                "47a"
+            );
+            rows["entries"][0]["quantity"] = json!(8);
+            let conflict = client.call("add_manual_cards", rows).await?;
+            assert_eq!(conflict["isError"], true);
+            assert_eq!(db.copies()?.len(), 4);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn protocol_adds_a_reviewed_printing_without_loading_its_full_set() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut db = Store::open(&path)?;
+            let legacy = fixture::catalog();
+            db.save_catalog(&legacy)?;
+            let mut printing = legacy.printing("de-47a").context("fixture")?.clone();
+            printing.set = "new".into();
+            printing.id = "de-new".into();
+            let card = CardMatch {
+                printing,
+                set_name: "New Set".into(),
+            };
+            db.add_printing(
+                &card,
+                Uuid::new_v4(),
+                Entry {
+                    printing_id: "de-new".into(),
+                    language: "de".into(),
+                    finish: "foil".into(),
+                    quantity: 1,
+                },
+            )?;
+            let invalid_search = client.call("find_printings", json!({"name": "a"})).await?;
+            assert_eq!(invalid_search["isError"], true);
+            let reviewed = json!({
+                "batch_id": Uuid::new_v4(),
+                "set": "new",
+                "entry": {"printing_id": "de-new", "language": "Ancient Greek", "finish": "foil", "quantity": 2},
+            });
+            let added = client.call("add_printing", reviewed.clone()).await?;
+            assert_eq!(added["structuredContent"]["status"], "added", "{added}");
+            let repeated = client.call("add_printing", reviewed).await?;
+            assert_eq!(repeated["structuredContent"]["status"], "duplicate");
+            let selected = client
+                .call("search_cards", json!({"set": "new", "scope": "owned"}))
+                .await?;
+            assert_eq!(
+                selected["structuredContent"]["cards"][0]["owned_quantity"],
+                3
+            );
+            assert!(!db.set_catalog("new")?.context("partial set")?.complete);
+            let original = client
+                .call("search_cards", json!({"scope": "owned"}))
+                .await?;
+            assert_eq!(original["structuredContent"]["total"], 0);
             Ok(())
         })
     }

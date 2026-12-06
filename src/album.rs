@@ -116,7 +116,7 @@ impl Filters {
             let scope_matches = match self.scope {
                 Scope::Owned => has,
                 Scope::All => true,
-                Scope::Missing => !has,
+                Scope::Missing => !has && !p.is_manual(),
             };
             scope_matches
                 && matching
@@ -128,6 +128,15 @@ impl Filters {
                 && faction_matches
         })
     }
+}
+
+pub fn set_progress(catalog: &Catalog, owned: &HashMap<String, u32>) -> (usize, usize) {
+    let official = catalog.numbers_where("en", |p| !p.is_manual());
+    let count = official
+        .iter()
+        .filter(|p| owned.contains_key(&p.number))
+        .count();
+    (count, official.len())
 }
 
 pub fn owned_by_number(catalog: &Catalog, entries: &[Entry]) -> HashMap<String, u32> {

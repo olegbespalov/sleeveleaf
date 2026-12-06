@@ -5,10 +5,13 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+const SCRYFALL_CARDS: &str = "https://api.scryfall.com/cards";
 const SCRYFALL: &str = "https://api.scryfall.com/cards/search";
 const CARDMARKET: &str =
     "https://downloads.s3.cardmarket.com/productCatalog/priceGuide/price_guide_1.json";
 const MAX_PAGES: usize = 80;
+static SCRYFALL_REQUEST: tokio::sync::Mutex<Option<tokio::time::Instant>> =
+    tokio::sync::Mutex::const_new(None);
 
 fn client() -> Result<Client> {
     Ok(Client::builder()
@@ -41,6 +44,26 @@ async fn read_bounded(mut response: reqwest::Response, cap: usize) -> Result<Vec
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
+}
+
+async fn request_scryfall(client: &Client, url: Url) -> Result<reqwest::Response> {
+    {
+        let mut last_request = SCRYFALL_REQUEST.lock().await;
+        if let Some(last) = *last_request {
+            tokio::time::sleep_until(last + Duration::from_millis(125)).await;
+        }
+        *last_request = Some(tokio::time::Instant::now());
+    }
+    let response = client
+        .get(url)
+        .header("Accept", "application/json")
+        .send()
+        .await?;
+    ensure!(
+        trusted(response.url(), "api.scryfall.com"),
+        "unexpected printing source"
+    );
+    Ok(response)
 }
 
 #[derive(Deserialize)]
@@ -87,7 +110,59 @@ struct Face {
     watermark: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct CardMatch {
+    pub set_name: String,
+    pub printing: Printing,
+}
+
+#[derive(Clone, Debug)]
+pub struct PrintingPage {
+    pub cards: Vec<CardMatch>,
+    pub has_more: bool,
+}
+
 impl Card {
+    fn paper_printing(self) -> Option<CardMatch> {
+        if !self.games.iter().any(|g| g == "paper") || self.finishes.is_empty() {
+            return None;
+        }
+        let oracle_text = self.english_oracle();
+        let colors = self.card_colors();
+        let factions = self.factions();
+        let card_types = CardType::from_type_lines(
+            self.type_line.as_deref().into_iter().chain(
+                self.card_faces
+                    .iter()
+                    .filter_map(|f| f.type_line.as_deref()),
+            ),
+        );
+        let image = self
+            .image_uris
+            .or_else(|| self.card_faces.into_iter().find_map(|f| f.image_uris))
+            .and_then(|i| i.normal)
+            .filter(|s| Url::parse(s).is_ok_and(|u| trusted(&u, "cards.scryfall.io")));
+        Some(CardMatch {
+            set_name: self.set_name,
+            printing: Printing {
+                id: self.id,
+                set: self.set,
+                number: self.collector_number,
+                name: self.name,
+                printed_name: self.printed_name,
+                lang: self.lang,
+                finishes: self.finishes,
+                image,
+                marketplace_id: self.cardmarket_id,
+                rarity: self.rarity.as_deref().and_then(Rarity::from_scryfall),
+                card_types,
+                colors,
+                factions,
+                oracle_text,
+            },
+        })
+    }
+
     fn english_oracle(&self) -> Option<Vec<OracleSection>> {
         // Canonical Oracle wording is separate from the localized printed text.
         // Prefer complete per-face text so split cards and Adventures keep
@@ -203,6 +278,65 @@ fn watermark_faction(mark: &str) -> Option<&'static str> {
     })
 }
 
+fn printing_search_url(name: &str, page: u32) -> Result<Url> {
+    let name = name.replace(['"', '\\'], " ");
+    let name = name.trim();
+    ensure!(
+        (2..=160).contains(&name.chars().count()) && page > 0,
+        "invalid card search"
+    );
+    let mut url = Url::parse(SCRYFALL)?;
+    url.query_pairs_mut()
+        .append_pair("q", &format!("\"{name}\" game:paper lang:any"))
+        .append_pair("unique", "prints")
+        .append_pair("include_multilingual", "true")
+        .append_pair("include_variations", "true")
+        .append_pair("page", &page.to_string());
+    Ok(url)
+}
+
+pub async fn find_printings(name: &str, page: u32) -> Result<PrintingPage> {
+    let url = printing_search_url(name, page)?;
+    let response = request_scryfall(&client()?, url).await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(PrintingPage {
+            cards: vec![],
+            has_more: false,
+        });
+    }
+    let result: SearchPage =
+        serde_json::from_slice(&read_bounded(response.error_for_status()?, 8_000_000).await?)?;
+    let mut ids = HashSet::new();
+    let mut cards: Vec<_> = result
+        .data
+        .into_iter()
+        .filter_map(Card::paper_printing)
+        .filter(|c| ids.insert(c.printing.id.clone()))
+        .collect();
+    let query = crate::catalog::normalize(name);
+    cards.sort_by_key(|c| {
+        let p = &c.printing;
+        let exact = [p.display_name(), p.name.as_str()]
+            .into_iter()
+            .any(|title| crate::catalog::normalize(title) == query);
+        (!exact, p.lang != "en")
+    });
+    Ok(PrintingPage {
+        cards,
+        has_more: result.has_more,
+    })
+}
+
+pub async fn find_printing(id: uuid::Uuid) -> Result<CardMatch> {
+    let url = Url::parse(&format!("{SCRYFALL_CARDS}/{id}"))?;
+    let response = request_scryfall(&client()?, url)
+        .await?
+        .error_for_status()?;
+    let card: Card = serde_json::from_slice(&read_bounded(response, 100_000).await?)?;
+    ensure!(card.id == id.to_string(), "unexpected printing ID");
+    card.paper_printing().context("not a paper printing")
+}
+
 pub async fn fetch_catalog(input: String) -> Result<Catalog> {
     let code = input.trim().to_ascii_lowercase();
     ensure!(
@@ -228,52 +362,14 @@ pub async fn fetch_catalog(input: String) -> Result<Catalog> {
             trusted(&url, "api.scryfall.com") && url.path() == "/cards/search",
             "invalid catalog page"
         );
-        let response = req
-            .get(url.clone())
-            .header("Accept", "application/json")
-            .send()
-            .await?
-            .error_for_status()?;
-        ensure!(
-            trusted(response.url(), "api.scryfall.com"),
-            "unexpected catalog source"
-        );
+        let response = request_scryfall(&req, url).await?.error_for_status()?;
         let result: SearchPage = serde_json::from_slice(&read_bounded(response, 8_000_000).await?)?;
-        for c in result.data {
-            if c.set != code || !c.games.iter().any(|g| g == "paper") || !ids.insert(c.id.clone()) {
+        for card in result.data.into_iter().filter_map(Card::paper_printing) {
+            if card.printing.set != code || !ids.insert(card.printing.id.clone()) {
                 continue;
             }
-            let oracle_text = c.english_oracle();
-            let colors = c.card_colors();
-            let factions = c.factions();
-            name.get_or_insert(c.set_name);
-            let card_types = CardType::from_type_lines(
-                c.type_line
-                    .as_deref()
-                    .into_iter()
-                    .chain(c.card_faces.iter().filter_map(|f| f.type_line.as_deref())),
-            );
-            let image = c
-                .image_uris
-                .or_else(|| c.card_faces.into_iter().find_map(|f| f.image_uris))
-                .and_then(|i| i.normal)
-                .filter(|s| Url::parse(s).is_ok_and(|u| trusted(&u, "cards.scryfall.io")));
-            printings.push(Printing {
-                id: c.id,
-                set: c.set,
-                number: c.collector_number,
-                name: c.name,
-                printed_name: c.printed_name,
-                lang: c.lang,
-                finishes: c.finishes,
-                image,
-                marketplace_id: c.cardmarket_id,
-                rarity: c.rarity.as_deref().and_then(Rarity::from_scryfall),
-                card_types,
-                colors,
-                factions,
-                oracle_text,
-            });
+            name.get_or_insert(card.set_name);
+            printings.push(card.printing);
         }
         if !result.has_more {
             let name = name.context("no paper printings for this set")?;
@@ -449,6 +545,44 @@ fn parse_guide(bytes: &[u8], ids: &HashSet<u64>) -> Result<PriceSnapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_card_search_uses_plain_name_and_lists_physical_localizations() -> Result<()> {
+        let query = printing_search_url(" Papierlaterne ", 2)?;
+        let pairs: HashMap<_, _> = query.query_pairs().collect();
+        assert_eq!(
+            pairs.get("q").map(|v| v.as_ref()),
+            Some("\"Papierlaterne\" game:paper lang:any")
+        );
+        assert_eq!(pairs.get("unique").map(|v| v.as_ref()), Some("prints"));
+        assert_eq!(
+            pairs.get("include_multilingual").map(|v| v.as_ref()),
+            Some("true")
+        );
+        assert_eq!(pairs.get("page").map(|v| v.as_ref()), Some("2"));
+        assert!(printing_search_url(" ", 1).is_err());
+        assert!(printing_search_url("Papierlaterne", 0).is_err());
+
+        let mut data = serde_json::json!({
+            "id": "test", "set": "demo", "set_name": "Set Name", "name": "Paper Lantern",
+            "printed_name": "Papierlaterne", "collector_number": "1", "lang": "de",
+            "games": ["paper"], "finishes": ["foil"]
+        });
+        let card = serde_json::from_value::<Card>(data.clone())?
+            .paper_printing()
+            .context("paper card")?;
+        assert_eq!(card.printing.display_name(), "Papierlaterne");
+        assert_eq!(card.set_name, "Set Name");
+        assert_eq!(card.printing.finishes, ["foil"]);
+        data["games"] = serde_json::json!(["arena"]);
+        assert!(
+            serde_json::from_value::<Card>(data)?
+                .paper_printing()
+                .is_none()
+        );
+        Ok(())
+    }
+
     #[test]
     fn oracle_uses_english_wording_and_keeps_face_order_and_line_breaks() -> Result<()> {
         let mut data = serde_json::json!({

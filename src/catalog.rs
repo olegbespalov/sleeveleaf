@@ -155,6 +155,46 @@ pub struct Entry {
     pub quantity: u32,
 }
 
+/// A reviewed paper copy when a catalog printing ID is not available.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ManualCard {
+    /// Name as entered. It may be the name printed on the card.
+    pub name: String,
+    /// Set code when known, without any requirement to have loaded the set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collector_number: Option<String>,
+    pub language: String,
+    pub finish: ManualFinish,
+    #[schemars(range(min = 1))]
+    pub quantity: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ManualFinish {
+    #[default]
+    Nonfoil,
+    Foil,
+    Etched,
+}
+
+impl ManualFinish {
+    pub const ALL: [Self; 3] = [Self::Nonfoil, Self::Foil, Self::Etched];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Nonfoil => "nonfoil",
+            Self::Foil => "foil",
+            Self::Etched => "etched",
+        }
+    }
+}
+
 /// The album's owned copies, independently of gallery filters or set progress.
 #[derive(Debug, Default)]
 pub struct CollectionSummary {
@@ -233,7 +273,7 @@ pub fn language_key(s: &str) -> Option<String> {
     (!v.is_empty() && v.chars().count() <= 64 && !v.chars().any(char::is_control)).then_some(v)
 }
 
-fn number_key(s: &str) -> String {
+pub(crate) fn number_key(s: &str) -> String {
     let n = normalize(s);
     let n = n.trim_start_matches('#');
     let digits = n.bytes().take_while(u8::is_ascii_digit).count();
@@ -252,6 +292,21 @@ pub fn number_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 impl Printing {
+    pub(crate) const MANUAL_PREFIX: &str = "manual:";
+
+    pub fn is_manual(&self) -> bool {
+        self.id.starts_with(Self::MANUAL_PREFIX)
+    }
+
+    pub fn collector_number(&self) -> Option<&str> {
+        // A distinct internal key keeps unnumbered local cards apart in album
+        // grouping without making up a number that appears on the card.
+        if self.number.starts_with(Self::MANUAL_PREFIX) {
+            return self.number.split_once('|').map(|(_, printed)| printed);
+        }
+        (!self.number.is_empty()).then_some(self.number.as_str())
+    }
+
     pub fn display_name(&self) -> &str {
         self.printed_name.as_deref().unwrap_or(&self.name)
     }
@@ -262,7 +317,10 @@ impl Printing {
         }
         let name = normalize(&self.name);
         let printed = normalize(self.display_name());
-        if number_key(&self.number) == number_key(query) {
+        if self
+            .collector_number()
+            .is_some_and(|number| number_key(number) == number_key(query))
+        {
             Some(Match::ExactNumber)
         } else if name == query || printed == query {
             Some(Match::ExactName)

@@ -1,5 +1,8 @@
-use crate::catalog::{Batch, Catalog, Entry, language_key};
-use anyhow::{Context, Result, bail, ensure};
+use crate::{
+    catalog::{Batch, Catalog, Entry, ManualCard, Printing, language_key, normalize, number_key},
+    sources::CardMatch,
+};
+use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -18,12 +21,20 @@ pub enum Receipt {
 
 pub struct Store(Connection);
 
+#[derive(Clone, Debug)]
+pub struct SavedSet {
+    pub catalog: Catalog,
+    pub complete: bool,
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let c = Self::connect(path, OpenFlags::default())?;
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS catalog(slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS set_catalogs(
+                 code TEXT PRIMARY KEY, body TEXT NOT NULL, complete INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS inventory(
                  printing_id TEXT NOT NULL, language TEXT NOT NULL, finish TEXT NOT NULL,
                  quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 1000000),
@@ -76,13 +87,332 @@ impl Store {
         Ok(())
     }
 
-    pub fn catalog(&self) -> Result<Option<Catalog>> {
-        let raw: Option<String> = self
-            .0
+    fn legacy_catalog(conn: &Connection) -> Result<Option<Catalog>> {
+        let raw: Option<String> = conn
             .query_row("SELECT body FROM catalog WHERE slot=1", [], |r| r.get(0))
             .optional()?;
         raw.map(|s| serde_json::from_str(&s).context("invalid stored catalog"))
             .transpose()
+    }
+
+    pub fn catalog(&self) -> Result<Option<Catalog>> {
+        if let Some(legacy) = Self::legacy_catalog(&self.0)? {
+            return Ok(Self::cached_set(&self.0, &legacy.code)?
+                .map(|set| set.catalog)
+                .or(Some(legacy)));
+        }
+        let body: Option<String> = self
+            .0
+            .query_row(
+                "SELECT body FROM set_catalogs ORDER BY code = '', code LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        body.map(|raw| serde_json::from_str(&raw).context("invalid stored catalog"))
+            .transpose()
+    }
+
+    fn cached_set(conn: &Connection, code: &str) -> Result<Option<SavedSet>> {
+        let row: Option<(String, bool)> = conn
+            .query_row(
+                "SELECT body, complete FROM set_catalogs WHERE code=?",
+                [code],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(body, complete)| {
+            Ok(SavedSet {
+                catalog: serde_json::from_str(&body)?,
+                complete,
+            })
+        })
+        .transpose()
+    }
+
+    fn read_set(conn: &Connection, code: &str) -> Result<Option<SavedSet>> {
+        if let Some(set) = Self::cached_set(conn, code)? {
+            return Ok(Some(set));
+        }
+        Ok(Self::legacy_catalog(conn)?
+            .filter(|legacy| legacy.code == code)
+            .map(|catalog| SavedSet {
+                catalog,
+                complete: true,
+            }))
+    }
+
+    pub fn set_catalog(&self, code: &str) -> Result<Option<SavedSet>> {
+        Self::read_set(&self.0, code)
+    }
+
+    pub fn sets(&self) -> Result<Vec<SavedSet>> {
+        let mut query = self
+            .0
+            .prepare("SELECT body, complete FROM set_catalogs ORDER BY code")?;
+        let mut sets = Vec::new();
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            sets.push(SavedSet {
+                catalog: serde_json::from_str(&row.get::<_, String>(0)?)?,
+                complete: row.get(1)?,
+            });
+        }
+        // Keep the original table as a read fallback. Upgrading an existing
+        // collection does not rewrite it or change its inventory or receipts.
+        if let Some(catalog) = Self::legacy_catalog(&self.0)?
+            && !sets.iter().any(|set| set.catalog.code == catalog.code)
+        {
+            sets.push(SavedSet {
+                catalog,
+                complete: true,
+            });
+        }
+        sets.sort_by(|a, b| {
+            a.catalog
+                .name
+                .cmp(&b.catalog.name)
+                .then(a.catalog.code.cmp(&b.catalog.code))
+        });
+        Ok(sets)
+    }
+
+    fn write_set(conn: &Connection, catalog: &Catalog, complete: bool) -> Result<()> {
+        conn.execute(
+            "INSERT INTO set_catalogs VALUES(?,?,?) ON CONFLICT(code)
+             DO UPDATE SET body=excluded.body, complete=excluded.complete",
+            params![catalog.code, serde_json::to_string(catalog)?, complete],
+        )?;
+        Ok(())
+    }
+
+    pub fn cache_full_set(&mut self, mut fetched: Catalog) -> Result<()> {
+        ensure!(!fetched.printings.is_empty(), "empty catalog");
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(previous) = Self::read_set(&tx, &fetched.code)? {
+            let existing: HashSet<_> = fetched.printings.iter().map(|p| p.id.clone()).collect();
+            fetched.printings.extend(
+                previous
+                    .catalog
+                    .printings
+                    .into_iter()
+                    .filter(|old| !existing.contains(&old.id)),
+            );
+        }
+        Self::write_set(&tx, &fetched, true)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn add_printing(
+        &mut self,
+        card: &CardMatch,
+        id: uuid::Uuid,
+        entry: Entry,
+    ) -> Result<Receipt> {
+        let p = &card.printing;
+        ensure!(
+            p.id == entry.printing_id && p.finishes.contains(&entry.finish),
+            "invalid printing or finish"
+        );
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut set = Self::read_set(&tx, &p.set)?.unwrap_or_else(|| SavedSet {
+            catalog: Catalog {
+                code: p.set.clone(),
+                name: card.set_name.clone(),
+                printings: vec![],
+            },
+            complete: false,
+        });
+        let missing = set.catalog.printing(&p.id).is_none();
+        let add_set_name = set.catalog.name.is_empty() && !card.set_name.is_empty();
+        if add_set_name {
+            set.catalog.name.clone_from(&card.set_name);
+        }
+        if missing {
+            set.catalog.printings.push(p.clone());
+        }
+        let batch = Batch {
+            id,
+            set: p.set.clone(),
+            entries: vec![entry],
+        };
+        let receipt = Self::write_batch(&tx, &set.catalog, &batch)?;
+        if missing || add_set_name {
+            Self::write_set(&tx, &set.catalog, set.complete)?;
+        }
+        tx.commit()?;
+        Ok(receipt)
+    }
+
+    pub fn add_manual_cards(&mut self, id: uuid::Uuid, rows: &[ManualCard]) -> Result<Receipt> {
+        ensure!((1..=MAX_BATCH).contains(&rows.len()), "invalid batch");
+        let id = id.to_string();
+        let hash = Sha256::digest(serde_json::to_vec(&("manual-cards", rows))?);
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if Self::has_receipt(&tx, &id, &hash)? {
+            return Ok(Receipt::Duplicate);
+        }
+        let mut sets = HashMap::new();
+        for (index, row) in rows.iter().enumerate() {
+            let prepared = Self::prepare_manual_card(row)
+                .with_context(|| format!("manual row {}", index + 1))?;
+            let (mut printing, mut entry, set_name) = prepared;
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                sets.entry(printing.set.clone())
+            {
+                let saved = Self::read_set(&tx, &printing.set)?.unwrap_or_else(|| SavedSet {
+                    catalog: Catalog {
+                        code: printing.set.clone(),
+                        name: String::new(),
+                        printings: vec![],
+                    },
+                    complete: false,
+                });
+                slot.insert(saved);
+            }
+            let saved = sets
+                .get_mut(&printing.set)
+                .context("could not load local set")?;
+            if saved.catalog.name.is_empty()
+                && let Some(name) = set_name
+            {
+                saved.catalog.name = name;
+            }
+            // Reuse a cached printing only when the name, collector number,
+            // language, and finish match one known printing of this set.
+            if !printing.set.is_empty()
+                && let Some(number) = printing.collector_number()
+            {
+                let mut matching = saved.catalog.printings.iter().filter(|old| {
+                    !old.is_manual()
+                        && old.lang == entry.language
+                        && old.finishes.contains(&entry.finish)
+                        && old
+                            .collector_number()
+                            .is_some_and(|s| number_key(s) == number_key(number))
+                        && [old.name.as_str(), old.display_name()]
+                            .into_iter()
+                            .any(|title| normalize(title) == normalize(&printing.name))
+                });
+                if let Some(known) = matching.next()
+                    && matching.next().is_none()
+                {
+                    entry.printing_id.clone_from(&known.id);
+                }
+            }
+            if entry.printing_id == printing.id {
+                if let Some(known) = saved
+                    .catalog
+                    .printings
+                    .iter_mut()
+                    .find(|p| p.id == printing.id)
+                {
+                    if !known.finishes.contains(&entry.finish) {
+                        known.finishes.push(entry.finish.clone());
+                    }
+                } else {
+                    printing.finishes.push(entry.finish.clone());
+                    saved.catalog.printings.push(printing);
+                }
+            }
+            Self::write_entry(&tx, &entry)?;
+        }
+        for saved in sets.values() {
+            Self::write_set(&tx, &saved.catalog, saved.complete)?;
+        }
+        Self::record_receipt(&tx, &id, &hash)?;
+        tx.commit()?;
+        Ok(Receipt::Added)
+    }
+
+    fn prepare_manual_card(row: &ManualCard) -> Result<(Printing, Entry, Option<String>)> {
+        let field = |value: &str, max| -> Result<String> {
+            let value = value.trim();
+            ensure!(
+                value.chars().count() <= max && !value.chars().any(char::is_control),
+                "invalid text field"
+            );
+            Ok(value.to_owned())
+        };
+        let name = field(&row.name, 160).context("invalid card name")?;
+        ensure!(!name.is_empty(), "card name required");
+        let set = row.set.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+        ensure!(
+            set.is_empty()
+                || ((2..=8).contains(&set.len()) && set.bytes().all(|b| b.is_ascii_alphanumeric())),
+            "invalid set code"
+        );
+        let set_name = row
+            .set_name
+            .as_deref()
+            .map(|name| field(name, 160))
+            .transpose()?
+            .filter(|s| !s.is_empty());
+        ensure!(
+            set_name.is_none() || !set.is_empty(),
+            "set name requires a set code"
+        );
+        let number = field(
+            row.collector_number
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .trim_start_matches('#'),
+            64,
+        )
+        .context("invalid collector number")?;
+        ensure!(
+            !number.starts_with(Printing::MANUAL_PREFIX),
+            "invalid collector number"
+        );
+        let language = language_key(&row.language).context("invalid language")?;
+        ensure!(
+            (1..=MAX_QUANTITY).contains(&row.quantity),
+            "invalid quantity"
+        );
+        let identity =
+            serde_json::to_vec(&(&set, number_key(&number), normalize(&name), &language))?;
+        let id = format!("{}{:x}", Printing::MANUAL_PREFIX, Sha256::digest(identity));
+        let number = if number.is_empty() {
+            id.clone()
+        } else if set.is_empty() {
+            format!("{id}|{number}")
+        } else {
+            number
+        };
+        let entry = Entry {
+            printing_id: id.clone(),
+            language: language.clone(),
+            finish: row.finish.key().to_owned(),
+            quantity: row.quantity,
+        };
+        Ok((
+            Printing {
+                id,
+                set,
+                number,
+                name,
+                printed_name: None,
+                lang: language,
+                finishes: vec![],
+                image: None,
+                marketplace_id: None,
+                rarity: None,
+                card_types: vec![],
+                colors: None,
+                factions: vec![],
+                oracle_text: None,
+            },
+            entry,
+            set_name,
+        ))
     }
 
     pub fn save_catalog(&self, catalog: &Catalog) -> Result<()> {
@@ -94,9 +424,14 @@ impl Store {
         Ok(())
     }
 
-    pub fn refresh_card_details(&self, fetched: &Catalog) -> Result<Catalog> {
-        let mut cached = self.catalog()?.context("no loaded catalog")?;
-        ensure!(cached.code == fetched.code, "wrong set for refresh");
+    pub fn refresh_card_details(&mut self, fetched: &Catalog) -> Result<Catalog> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let SavedSet {
+            catalog: mut cached,
+            complete,
+        } = Self::read_set(&tx, &fetched.code)?.context("no loaded catalog")?;
         let by_id: HashMap<_, _> = fetched.printings.iter().map(|p| (&p.id, p)).collect();
         let mut found = false;
         // Only enrich the already stored printings, so this cannot remove a
@@ -129,10 +464,8 @@ impl Store {
             found,
             "fetched catalog did not contain details for cached printings"
         );
-        self.0.execute(
-            "UPDATE catalog SET body=? WHERE slot=1",
-            [serde_json::to_string(&cached)?],
-        )?;
+        Self::write_set(&tx, &cached, complete)?;
+        tx.commit()?;
         Ok(cached)
     }
 
@@ -247,6 +580,19 @@ impl Store {
     }
 
     pub fn apply(&mut self, catalog: &Catalog, batch: &Batch) -> Result<Receipt> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let receipt = Self::write_batch(&tx, catalog, batch)?;
+        tx.commit()?;
+        Ok(receipt)
+    }
+
+    fn write_batch(
+        tx: &rusqlite::Transaction<'_>,
+        catalog: &Catalog,
+        batch: &Batch,
+    ) -> Result<Receipt> {
         ensure!(
             batch.set == catalog.code
                 && !batch.entries.is_empty()
@@ -256,16 +602,7 @@ impl Store {
         let raw = serde_json::to_vec(batch)?;
         let hash = Sha256::digest(raw);
         let id = batch.id.to_string();
-        let tx = self
-            .0
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let prior: Option<Vec<u8>> = tx
-            .query_row("SELECT hash FROM receipts WHERE id=?", [&id], |r| r.get(0))
-            .optional()?;
-        if let Some(prior) = prior {
-            if prior.as_slice() != hash.as_slice() {
-                bail!("batch identifier already used");
-            }
+        if Self::has_receipt(tx, &id, &hash)? {
             return Ok(Receipt::Duplicate);
         }
         for item in &batch.entries {
@@ -273,23 +610,40 @@ impl Store {
                 .printing(&item.printing_id)
                 .context("unknown printing")?;
             ensure!(p.finishes.contains(&item.finish), "finish not available");
-            let language = language_key(&item.language).context("invalid language")?;
-            ensure!(
-                (1..=MAX_QUANTITY).contains(&item.quantity),
-                "invalid quantity"
-            );
-            tx.execute(
-                "INSERT INTO inventory VALUES(?,?,?,?) ON CONFLICT(printing_id,language,finish)
-                 DO UPDATE SET quantity=inventory.quantity+excluded.quantity",
-                params![item.printing_id, language, item.finish, item.quantity],
-            )?;
+            Self::write_entry(tx, item)?;
         }
-        tx.execute(
-            "INSERT INTO receipts VALUES(?,?)",
-            params![id, hash.as_slice()],
-        )?;
-        tx.commit()?;
+        Self::record_receipt(tx, &id, &hash)?;
         Ok(Receipt::Added)
+    }
+
+    fn has_receipt(conn: &Connection, id: &str, hash: &[u8]) -> Result<bool> {
+        let prior: Option<Vec<u8>> = conn
+            .query_row("SELECT hash FROM receipts WHERE id=?", [id], |r| r.get(0))
+            .optional()?;
+        if let Some(prior) = prior {
+            ensure!(prior == hash, "batch identifier already used");
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn record_receipt(conn: &Connection, id: &str, hash: &[u8]) -> Result<()> {
+        conn.execute("INSERT INTO receipts VALUES(?,?)", params![id, hash])?;
+        Ok(())
+    }
+
+    fn write_entry(conn: &Connection, item: &Entry) -> Result<()> {
+        let language = language_key(&item.language).context("invalid language")?;
+        ensure!(
+            (1..=MAX_QUANTITY).contains(&item.quantity),
+            "invalid quantity"
+        );
+        conn.execute(
+            "INSERT INTO inventory VALUES(?,?,?,?) ON CONFLICT(printing_id,language,finish)
+             DO UPDATE SET quantity=inventory.quantity+excluded.quantity",
+            params![item.printing_id, language, item.finish, item.quantity],
+        )?;
+        Ok(())
     }
 
     pub fn reserve_price_sync(&mut self, now: i64) -> Result<bool> {
@@ -346,17 +700,126 @@ impl Store {
 }
 
 pub fn progress(catalog: &Catalog, entries: &[Entry]) -> (usize, usize) {
-    let numbers: HashSet<_> = entries
-        .iter()
-        .filter_map(|e| catalog.printing(&e.printing_id).map(|p| &p.number))
-        .collect();
-    (numbers.len(), catalog.numbers("en").len())
+    crate::album::set_progress(catalog, &crate::album::owned_by_number(catalog, entries))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::catalog::fixture::catalog;
+
+    #[test]
+    fn manual_add_reuses_exact_cached_printing_and_keeps_unconfirmed_numbers_out_of_progress()
+    -> Result<()> {
+        use crate::catalog::ManualFinish;
+
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(&dir.path().join("collection.sqlite3"))?;
+        let official = catalog();
+        let cached = official.printing("de-47a").context("fixture")?;
+        store.save_catalog(&official)?;
+        let reviewed = ManualCard {
+            name: cached.display_name().into(),
+            set: Some(official.code.clone()),
+            collector_number: Some("#047a".into()),
+            language: cached.lang.clone(),
+            finish: ManualFinish::Foil,
+            quantity: 1,
+            ..ManualCard::default()
+        };
+        let unconfirmed = ManualCard {
+            name: "Out of Catalog".into(),
+            collector_number: Some("999".into()),
+            ..reviewed.clone()
+        };
+        store.add_manual_cards(uuid::Uuid::new_v4(), &[reviewed, unconfirmed.clone()])?;
+        store.add_manual_cards(
+            uuid::Uuid::new_v4(),
+            &[ManualCard {
+                finish: ManualFinish::Etched,
+                ..unconfirmed
+            }],
+        )?;
+        let current = store.catalog()?.context("local catalog")?;
+        let copies = store.copies()?;
+        assert!(copies.iter().any(|entry| entry.printing_id == cached.id));
+        let manual: Vec<_> = current.printings.iter().filter(|p| p.is_manual()).collect();
+        let [printing] = manual.as_slice() else {
+            anyhow::bail!("one manual printing expected")
+        };
+        assert_eq!(printing.finishes, ["foil", "etched"]);
+        assert_eq!(progress(&current, &copies), (1, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn adding_another_set_keeps_legacy_copies_and_upgrading_the_cache_keeps_new_copies()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        let legacy = catalog();
+        store.save_catalog(&legacy)?;
+        let owned = Entry {
+            printing_id: "en-47a".into(),
+            language: "en".into(),
+            finish: "nonfoil".into(),
+            quantity: 3,
+        };
+        let legacy_batch = Batch {
+            id: uuid::Uuid::new_v4(),
+            set: legacy.code.clone(),
+            entries: vec![owned.clone()],
+        };
+        store.apply(&legacy, &legacy_batch)?;
+        let mut p = legacy.printing("de-47a").context("fixture")?.clone();
+        p.set = "new".into();
+        p.id = "new-de".into();
+        let card = CardMatch {
+            printing: p,
+            set_name: "New Set".into(),
+        };
+        let mut entry = Entry {
+            printing_id: card.printing.id.clone(),
+            language: "de".into(),
+            finish: "foil".into(),
+            quantity: 0,
+        };
+        let batch_id = uuid::Uuid::new_v4();
+        assert!(store.add_printing(&card, batch_id, entry.clone()).is_err());
+        assert!(store.set_catalog("new")?.is_none());
+        assert_eq!(store.copies()?, std::slice::from_ref(&owned));
+        entry.quantity = 2;
+        assert_eq!(
+            store.add_printing(&card, batch_id, entry.clone())?,
+            Receipt::Added
+        );
+        assert!(!store.set_catalog("new")?.context("partial set")?.complete);
+        let mut fetched_printing = card.printing.clone();
+        fetched_printing.id = "new-en".into();
+        fetched_printing.lang = "en".into();
+        store.cache_full_set(Catalog {
+            code: "new".into(),
+            name: card.set_name.clone(),
+            printings: vec![fetched_printing],
+        })?;
+        let mut reopened = Store::open(&path)?;
+        let complete = reopened.set_catalog("new")?.context("complete set")?;
+        assert!(complete.complete);
+        assert!(complete.catalog.printing("new-de").is_some());
+        assert!(complete.catalog.printing("new-en").is_some());
+        assert_eq!(reopened.catalog()?, Some(legacy.clone()));
+        assert_eq!(reopened.apply(&legacy, &legacy_batch)?, Receipt::Duplicate);
+        assert_eq!(
+            reopened.add_printing(&card, batch_id, entry.clone())?,
+            Receipt::Duplicate
+        );
+        let inventory = reopened.copies()?;
+        assert_eq!(inventory.len(), 2);
+        assert!(inventory.contains(&owned));
+        assert!(inventory.contains(&entry));
+        Ok(())
+    }
 
     #[test]
     fn legacy_catalog_refresh_keeps_inventory_receipts_and_unmatched_printings() -> Result<()> {

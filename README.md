@@ -1,6 +1,6 @@
 # Sleeveleaf
 
-A quiet, local album for one Magic set. Sleeveleaf keeps your paper collection on
+A quiet, local collection for paper Magic cards. Sleeveleaf keeps your cards on
 your computer and uses Android as a camera and outbox, not as a second catalog.
 There are no accounts, cloud sync, or background services.
 
@@ -15,9 +15,22 @@ On Windows use an MSVC Rust toolchain. On macOS install Xcode Command Line Tools
 On Linux a working Wayland or X11 desktop is required. The album follows the
 system light or dark theme.
 
-1. Enter a set code (for example, **DSK**). The initial load needs Internet
-   access and can take several seconds for sets with many localizations.
-2. Browse **Owned**, **All**, or **Missing**. Set progress counts distinct
+1. On the first screen, search by card name. Pick the printing by set,
+   collector number, and language, review the language, finish and quantity,
+   then choose **Add to collection**. Searching for new printings requires
+   Internet access. The **Collection** screen keeps purchases and pulls
+   together regardless of set. Use **Add cards** to look up another printing.
+   Choose **Add manually** on either add screen to save a card offline.
+   Enter the name, actual language, finish and quantity. The set code and
+   collector number can be left blank when unknown. Sleeveleaf uses an
+   unambiguous exact match in the existing catalog when it has one. Otherwise
+   the card keeps its entered details without importing artwork, Oracle text
+   or prices. Loading a set later preserves these copies without guessing at
+   a catalog match.
+2. Open **Sets** to see a set separately, or enter a set code (for example,
+   **DSK**) to explore a set you have not added. **Load full set** downloads
+   the full catalog for a set that only has saved printings so far.
+   In a complete set, browse **Owned**, **All**, or **Missing**. Set progress counts distinct
    collector numbers, not language copies or finishes. The summary beside
    progress counts owned copies by type and rarity regardless of filters.
    Hover over a summary icon to see its category.
@@ -27,7 +40,7 @@ system light or dark theme.
    colors rather than Commander color identity. Set progress remains unchanged.
    If a set was saved before filters were added, use **Refresh card details**
    once while online. This updates metadata without replacing the collection.
-3. In **Add cards**, choose the language and finish once, then enter a printed
+3. In a fully loaded set's **Add cards**, choose the language and finish once, then enter a printed
    title or collector number. Review the rows and choose **Save batch**.
    Manually selected languages keep the chosen reference printing and are
    stored on the owned copy.
@@ -42,32 +55,53 @@ set for offline reading. Use **Refresh card details** in Settings to fill an
 older catalog or update the cached wording. Oracle text is not part of the
 Android sync index and must not be included in the repository or builds.
 
-The database and image cache follow per-user system directories. After a set
-is loaded, the collection remains editable offline. Card images already cached
-can be viewed without a connection.
+The database and image cache follow per-user system directories. Saved copies
+remain editable offline. Use a fully loaded set to add batches offline.
+Individual cards can also be added offline with **Add manually**. Card images
+already cached can be viewed without a connection.
 
 ### Work with agents over MCP
 
-Load a set in the desktop app first, then build with `cargo build --locked`.
+Build with `cargo build --locked`.
 In your MCP client, register the absolute path to the `sleeveleaf` executable
 (`target/debug/sleeveleaf`, or `target/debug/sleeveleaf.exe` on Windows) as a
 [stdio server](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio)
 with the single argument `--mcp`. The client launches it on
 demand under the same user account as the desktop app. It uses the same local
-database, works offline and needs no running window or network listener. An
+database and needs no running window or network listener. An
 already open desktop window picks up newly added copies automatically.
 
+- **`find_printings`** looks up a plain card `name` on Scryfall without
+  requiring a set or changing the collection. Pick a printing using its
+  `set`, collector number, language, and supported finishes. If `has_more`
+  is true, pass the next `page`. This tool requires a connection.
+- **`add_printing`** saves one reviewed printing and its copies without
+  loading a full set. Pass `set`, a new UUID as `batch_id`, and an `entry`
+  with `printing_id`, actual `language`, `finish` and `quantity`. An
+  uncached printing ID is verified on Scryfall. Retry with the same batch
+  ID and input to avoid adding copies twice.
+- **`add_manual_cards`** saves an offline batch of reviewed cards, including
+  across multiple sets. It can start a new collection and makes no network
+  requests. Pass a new UUID as `batch_id` and an `entries` array with
+  `name`, actual `language`, `finish` (`nonfoil`, `foil`, or `etched`),
+  and `quantity`. Each row can include `set` (set code), `set_name` (when a
+  code is supplied), and `collector_number`. Omit unknown fields instead of
+  guessing. The entire batch succeeds or none is added. Reusing the same
+  UUID and entries does not add copies twice.
 - **`search_cards`** returns one row per collector number, available printings,
-  their languages and finishes, and the matching owned copies. With no
-  arguments it lists the set. Combine `query` (collector number, English name,
+  their languages and finishes, and the matching owned copies. Pass a cached
+  `set` (otherwise the original set or first cached set is used). In a
+  partially cached set, results cover saved printings only. Combine `query` (collector number, English name,
   or printed name), `scope` (`all`, `owned`, `missing`), `rarity`,
   `card_type`, `color`, and `faction` (exact name, case-insensitive) or
   `no_faction`. Use `next_offset` as `offset` to fetch the next page. The
   default page size is 20 and the maximum is 100. Results omit art, prices,
   and Oracle text.
+  Use `set: ""` to search manual cards with no set code. Unknown collector
+  numbers are returned as `null`.
   For example, `{"scope":"missing","color":"blue","card_type":"instant_or_sorcery"}`
   lists missing blue instants or sorceries.
-- **`add_cards`** writes a batch to the collection. Pass the `set` and
+- **`add_cards`** writes a batch from a cached set to the collection. Pass the `set` and
   `printing_id` values from search, a new UUID as `batch_id`, and an
   `entries` array with `printing_id`, `language`, `finish`, and `quantity`
   for each row. Use the actual language of the owned copy, even if it is not
@@ -94,10 +128,11 @@ Android SDK Platform 36 and Build Tools 36.0.0:
     cd android
     ./gradlew ktlintCheck lintDebug assembleDebug testDebugUnitTest
 
-1. On the computer, open **Receive from Android**, select the private LAN
+1. On the computer, open a fully loaded set, choose **Receive from Android**, then select the private LAN
    address if the computer has more than one, and start receiving.
-2. On Android, scan the pairing QR. This copies a small index for the current
-   set, without card art or prices. It does not expose the desktop inventory.
+2. On Android, scan the pairing QR. This copies a small reference index for the
+   current set, without card art, prices, or manually entered printings. It
+   does not expose the desktop inventory.
 3. Photograph and review cards one at a time. The scanner reads the collector
    number, and uses the title as a second signal for English and German.
    Labels and finishes are editable. A card photograph is only held in memory
