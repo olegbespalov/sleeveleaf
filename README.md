@@ -30,9 +30,11 @@ system light or dark theme.
    The collection uses the same gallery, search, and card filters as a set
    album. Choose **Any set** to limit the gallery to one set or to cards with
    no set recorded. Each tile groups copies of a collector number and finish
-   within its set. Foil and etched finishes have their own icons. Foil also has
-   an iridescent outline that animates while you hover over the gallery artwork
-   and continuously while card details are open. Newest additions appear first,
+   within its set. Foil and etched finishes have their own icons. Rare cards
+   have a gold glow and Uncommon cards have a silver glow. Foil copies keep
+   an iridescent sweep even on those metallic outlines. The glow animates
+   while you hover over the gallery artwork and continuously while card
+   details are open. Newest additions appear first,
    including when you add another copy of that finish.
    Older copies with no recorded date appear last.
    Choose **Add manually** on either add screen to save a card offline.

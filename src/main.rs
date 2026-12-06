@@ -1,6 +1,6 @@
 mod brand;
+mod card_rim;
 mod card_search;
-mod foil;
 mod summary_icons;
 
 use fluent_bundle::FluentArgs;
@@ -2153,10 +2153,10 @@ impl App {
         p: &Printing,
         height: f32,
         finish: &str,
-        motion: foil::Motion,
+        motion: card_rim::Motion,
     ) -> Element<'_, Message> {
         let art = self.art.get(&p.id);
-        foil::frame(finish, motion, height, art, |height| {
+        card_rim::frame(p.rarity, finish, motion, height, art, |height| {
             if let Some(image) = art {
                 iced::widget::image(image.clone())
                     .height(height)
@@ -2200,7 +2200,7 @@ impl App {
             title = title.push(self.badge(badge, label));
         }
         let view = column![
-            self.art_view(p, 210.0, finish, foil::Motion::Hover),
+            self.art_view(p, 210.0, finish, card_rim::Motion::Hover),
             title,
             text(if reference_art && p.image.is_some() {
                 self.fmt("tile-reference-copies", &[("copies", self.count(n))])
@@ -3000,18 +3000,19 @@ impl App {
             .push_maybe(self.detail_faction_editor(c, p))
             .spacing(8)
             .width(Length::Fill);
-        let art = column![self.art_view(p, 370.0, &self.detail_finish, foil::Motion::Continuous)]
-            .push_maybe(self.art_credit(p))
-            .push_maybe(show_image_language.then(|| {
-                text(self.fmt(
-                    "representative-image",
-                    &[("language", self.l.language(&p.lang))],
-                ))
-                .size(12)
-            }))
-            .spacing(7)
-            .width(270)
-            .align_x(Alignment::Center);
+        let art =
+            column![self.art_view(p, 370.0, &self.detail_finish, card_rim::Motion::Continuous)]
+                .push_maybe(self.art_credit(p))
+                .push_maybe(show_image_language.then(|| {
+                    text(self.fmt(
+                        "representative-image",
+                        &[("language", self.l.language(&p.lang))],
+                    ))
+                    .size(12)
+                }))
+                .spacing(7)
+                .width(270)
+                .align_x(Alignment::Center);
         let mut details = stack![row![art, right].spacing(24)];
         if matches!(self.detail_panel, DetailPanel::Actions) {
             details =

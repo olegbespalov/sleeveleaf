@@ -6,6 +6,7 @@ use iced::{
     widget::{Stack, canvas, container, image::Handle},
     window,
 };
+use sleeveleaf::catalog::Rarity;
 use std::{cell::Cell, f32::consts::TAU, time::Duration};
 
 const GUTTER: f32 = 6.0;
@@ -18,23 +19,53 @@ pub enum Motion {
     Continuous,
 }
 
-/// Keep the artwork and the iridescent frame on separate layers. The canvas
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    Iridescent,
+    Gold,
+    Silver,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RimColors {
+    base: Tone,
+    sweep: Tone,
+}
+
+impl RimColors {
+    fn for_card(rarity: Option<Rarity>, finish: &str) -> Option<Self> {
+        let metal = match rarity {
+            Some(Rarity::Rare) => Some(Tone::Gold),
+            Some(Rarity::Uncommon) => Some(Tone::Silver),
+            _ => None,
+        };
+        let foil = (finish == "foil").then_some(Tone::Iridescent);
+        Some(Self {
+            base: metal.or(foil)?,
+            sweep: foil.or(metal)?,
+        })
+    }
+}
+
+/// Keep the artwork and the glow on separate layers. The canvas
 /// never changes the image or handles clicks.
 pub fn frame<'a, Message: 'a>(
+    rarity: Option<Rarity>,
     finish: &str,
     motion: Motion,
     height: f32,
     image: Option<&Handle>,
     art: impl FnOnce(f32) -> Element<'a, Message>,
 ) -> Element<'a, Message> {
-    if finish != "foil" {
+    let Some(colors) = RimColors::for_card(rarity, finish) else {
         return art(height);
-    }
+    };
 
     Stack::new()
         .push(container(art(height - 2.0 * GUTTER)).padding(GUTTER))
         .push_under(
             canvas(Rim {
+                colors,
                 motion,
                 image: image.cloned(),
             })
@@ -45,6 +76,7 @@ pub fn frame<'a, Message: 'a>(
 }
 
 struct Rim {
+    colors: RimColors,
     motion: Motion,
     image: Option<Handle>,
 }
@@ -53,7 +85,7 @@ struct Rim {
 struct State {
     animation: Animation,
     base: canvas::Cache,
-    base_key: Cell<Option<(Rectangle, bool)>>,
+    base_key: Cell<Option<(Rectangle, bool, Tone)>>,
 }
 
 #[derive(Default)]
@@ -122,16 +154,30 @@ impl<Message> canvas::Program<Message> for Rim {
             return vec![];
         };
         let dark = theme.palette().background.r < 0.45;
-        let key = Some((outline, dark));
+        let key = Some((outline, dark, self.colors.base));
         if state.base_key.replace(key) != key {
             state.base.clear();
         }
         let base = state.base.draw(renderer, bounds.size(), |frame| {
-            draw_rim(frame, outline, dark, 0.92, 0.64, false);
+            draw_rim(
+                frame,
+                outline,
+                palette(self.colors.base, dark),
+                0.92,
+                0.64,
+                false,
+            );
         });
         if let Some(sweep) = state.animation.sweep {
             let mut frame = canvas::Frame::new(renderer, bounds.size());
-            draw_rim(&mut frame, outline, dark, sweep.angle, sweep.opacity, true);
+            draw_rim(
+                &mut frame,
+                outline,
+                palette(self.colors.sweep, dark),
+                sweep.angle,
+                sweep.opacity,
+                true,
+            );
             vec![base, frame.into_geometry()]
         } else {
             vec![base]
@@ -158,10 +204,57 @@ fn outline(bounds: Size, image: Option<Size<u32>>) -> Option<Rectangle> {
     })
 }
 
+fn palette(tone: Tone, dark: bool) -> [(u8, u8, u8); 5] {
+    match (tone, dark) {
+        (Tone::Iridescent, true) => [
+            (99, 222, 243),
+            (134, 139, 255),
+            (234, 134, 235),
+            (255, 181, 178),
+            (142, 235, 213),
+        ],
+        (Tone::Iridescent, false) => [
+            (2, 134, 170),
+            (95, 92, 213),
+            (173, 76, 195),
+            (209, 99, 134),
+            (0, 149, 129),
+        ],
+        (Tone::Gold, true) => [
+            (230, 160, 53),
+            (248, 198, 93),
+            (255, 237, 167),
+            (255, 216, 112),
+            (229, 171, 56),
+        ],
+        (Tone::Gold, false) => [
+            (164, 107, 21),
+            (191, 131, 30),
+            (208, 154, 42),
+            (193, 139, 34),
+            (157, 104, 20),
+        ],
+        (Tone::Silver, true) => [
+            (164, 183, 197),
+            (192, 209, 221),
+            (237, 244, 249),
+            (213, 227, 236),
+            (168, 186, 200),
+        ],
+        (Tone::Silver, false) => [
+            (97, 113, 127),
+            (115, 132, 145),
+            (141, 156, 169),
+            (122, 138, 152),
+            (92, 109, 124),
+        ],
+    }
+}
+
 fn draw_rim(
     frame: &mut canvas::Frame,
     outline: Rectangle,
-    dark: bool,
+    colors: [(u8, u8, u8); 5],
     angle: f32,
     opacity: f32,
     sweeping: bool,
@@ -172,23 +265,6 @@ fn draw_rim(
     let center = outline.center();
     let start = Point::new(center.x - extent * cos, center.y - extent * sin);
     let end = Point::new(center.x + extent * cos, center.y + extent * sin);
-    let colors = if dark {
-        [
-            (99, 222, 243),
-            (134, 139, 255),
-            (234, 134, 235),
-            (255, 181, 178),
-            (142, 235, 213),
-        ]
-    } else {
-        [
-            (2, 134, 170),
-            (95, 92, 213),
-            (173, 76, 195),
-            (209, 99, 134),
-            (0, 149, 129),
-        ]
-    };
     let stops = if sweeping {
         [0.0, 0.12, 1.0, 0.75, 0.0]
     } else {
@@ -224,10 +300,41 @@ mod tests {
     #[test]
     fn only_foil_gets_the_iridescent_frame() {
         for (finish, art_height) in [("nonfoil", 210.0), ("foil", 198.0), ("etched", 210.0)] {
-            let _ = frame::<()>(finish, Motion::Hover, 210.0, None, |height| {
+            let _ = frame::<()>(None, finish, Motion::Hover, 210.0, None, |height| {
                 assert_eq!(height, art_height);
                 iced::widget::space().height(height).into()
             });
+        }
+    }
+
+    #[test]
+    fn rare_and_uncommon_get_metallic_rims_and_keep_the_foil_sweep() {
+        for (rarity, metal) in [(Rarity::Rare, Tone::Gold), (Rarity::Uncommon, Tone::Silver)] {
+            for (finish, sweep) in [
+                ("nonfoil", metal),
+                ("etched", metal),
+                ("foil", Tone::Iridescent),
+            ] {
+                assert_eq!(
+                    RimColors::for_card(Some(rarity), finish),
+                    Some(RimColors { base: metal, sweep })
+                );
+            }
+        }
+        for rarity in [
+            Rarity::Common,
+            Rarity::Mythic,
+            Rarity::Special,
+            Rarity::Bonus,
+        ] {
+            assert_eq!(RimColors::for_card(Some(rarity), "nonfoil"), None);
+            assert_eq!(
+                RimColors::for_card(Some(rarity), "foil"),
+                Some(RimColors {
+                    base: Tone::Iridescent,
+                    sweep: Tone::Iridescent,
+                })
+            );
         }
     }
 
