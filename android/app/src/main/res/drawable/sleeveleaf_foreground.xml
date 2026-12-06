@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from assets/brand/sleeveleaf.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.73" android:scaleY="0.73" android:translateX="18.96" android:translateY="18.96">
+        <path android:fillColor="#689A84" android:pathData="M24 18 H47 L43 23 H36 C29 23 23 29 23 36 V67 C19 66 16 62 16 58 V26 C16 22 20 18 24 18 Z"/>
+        <path android:fillColor="#F5E9CE" android:pathData="M36 28 H43 C39 35 38 41 39 47 L35 53 C32 57 33 62 37 65 C41 68 46 66 49 62 L53 57 C60 57 66 54 71 51 V70 C71 75 67 79 62 79 H36 C31 79 27 75 27 70 V37 C27 32 31 28 36 28 Z"/>
+        <path android:fillColor="#A8DBAF" android:pathData="M44 47 C41 31 55 19 77 17 C79 17 80 18 80 20 C79 40 67 53 51 52 C48 54 45 58 43 61 C42 63 40 63 39 62 C37 61 37 59 38 57 C45 47 53 39 63 33 C64 32 63 31 62 31 C55 34 49 40 44 47 Z"/>
+    </group>
+</vector>

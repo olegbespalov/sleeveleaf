@@ -1,5 +1,7 @@
 # Sleeveleaf
 
+<img src="assets/brand/sleeveleaf.svg" alt="Sleeveleaf logo" width="80" height="80">
+
 A quiet, local collection for paper Magic cards. Sleeveleaf keeps your cards on
 your computer and uses Android as a camera and outbox, not as a second catalog.
 There are no accounts, cloud sync, or background services.
@@ -69,6 +71,21 @@ The database and image cache follow per-user system directories. Saved copies
 remain editable offline. Use a fully loaded set to add batches offline.
 Individual cards can also be added offline with **Add manually**. Card images
 already cached can be viewed without a connection.
+
+### Application icon
+
+The original [SVG](assets/brand/sleeveleaf.svg) is the source for the desktop
+[PNG](assets/brand/sleeveleaf.png), the scanner header, and the Android adaptive
+launcher icon. After changing the SVG, run `python3 scripts/generate-brand-assets.py`
+with ImageMagick installed. Normal builds use the checked-in assets.
+
+For a Linux installation, put the `sleeveleaf` executable on the desktop
+session's PATH, install
+`packaging/linux/io.sleeveleaf.Sleeveleaf.desktop` in the XDG data directory's
+`applications/` folder, and install the SVG as
+`icons/hicolor/scalable/apps/io.sleeveleaf.Sleeveleaf.svg` under that same
+data directory. The desktop entry supplies the launcher and dock icon on
+Wayland.
 
 ### Work with agents over MCP
 
@@ -193,7 +210,7 @@ Run the Android checks from `android/` using the Gradle wrapper:
 
 Use `cargo fmt` and `./gradlew ktlintFormat` to fix formatting. The same checks
 run in CI and fail on warnings from Clippy, the Kotlin compiler, and Android
-Lint. Android dependency-update and app-icon suggestions remain informational.
+Lint. Android dependency-update suggestions remain informational.
 Clippy adds rules for panic-prone code, potentially lossy casts, and discarded
 futures without enabling blanket `pedantic` rules. Tests can use direct fixture
 access and fail-fast assertions. Keep any necessary lint suppression local and

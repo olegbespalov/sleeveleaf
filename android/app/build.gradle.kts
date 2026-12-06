@@ -22,9 +22,8 @@ android {
     bundle { language { enableSplit = false } }
     lint {
         warningsAsErrors = true
-        // Upgrade suggestions vary over time and icon artwork is a separate task.
-        informational +=
-            setOf("AndroidGradlePluginVersion", "GradleDependency", "NewerVersionAvailable", "MissingApplicationIcon")
+        // Upgrade suggestions vary over time.
+        informational += setOf("AndroidGradlePluginVersion", "GradleDependency", "NewerVersionAvailable")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

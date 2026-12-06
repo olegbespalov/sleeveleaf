@@ -1,3 +1,4 @@
+mod brand;
 mod card_search;
 mod summary_icons;
 
@@ -60,7 +61,7 @@ fn main() -> anyhow::Result<()> {
     iced::application(App::open, App::update, App::view)
         .title("Sleeveleaf")
         .theme(App::theme)
-        .window_size(iced::Size::new(1080.0, 770.0))
+        .window(brand::window_settings()?)
         .subscription(App::subscriptions)
         .run()?;
     Ok(())
@@ -1252,7 +1253,9 @@ impl App {
             return self.refresh_review_view(review);
         }
         let header = row![
-            text(self.l.t("app-name")).size(24),
+            row![brand::header_logo(), text(self.l.t("app-name")).size(24)]
+                .spacing(9)
+                .align_y(Alignment::Center),
             space().width(Length::Fill),
             self.quiet("collection", Message::View(View::Collection)),
             self.quiet("sets", Message::View(View::Sets)),

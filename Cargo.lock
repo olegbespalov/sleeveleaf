@@ -4555,6 +4555,7 @@ dependencies = [
  "fluent-bundle",
  "iced",
  "if-addrs",
+ "image",
  "qrcode",
  "rcgen",
  "reqwest",

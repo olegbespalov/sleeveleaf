@@ -7,6 +7,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -15,6 +17,7 @@ import java.util.Locale
 import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -23,6 +26,16 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class DeviceTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun launcherUsesTheAdaptiveBrandIcon() {
+        val info = context.applicationInfo
+        assertEquals(R.mipmap.ic_launcher, info.icon)
+        val icon = info.loadIcon(context.packageManager)
+        assertTrue(icon is AdaptiveIconDrawable)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            assertNotNull((icon as AdaptiveIconDrawable).monochrome)
+        }
+    }
 
     @Test fun englishResourcesOnGermanAndJapaneseSystems() {
         for (locale in listOf(Locale.GERMAN, Locale.JAPANESE)) {

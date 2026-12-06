@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Sleeveleaf
+Comment=Local collection for paper Magic cards
+Exec=sleeveleaf
+Icon=io.sleeveleaf.Sleeveleaf
+Terminal=false
+Categories=Game;CardGame;
+StartupWMClass=io.sleeveleaf.Sleeveleaf
