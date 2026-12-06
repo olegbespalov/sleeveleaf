@@ -160,12 +160,66 @@ impl Filters {
 }
 
 pub fn set_progress(catalog: &Catalog, owned: &HashMap<String, u32>) -> (usize, usize) {
-    let official = catalog.numbers_where("en", |p| !p.is_manual());
-    let count = official
+    official_set_progress(catalog, |number| owned.contains_key(number))
+}
+
+fn official_set_progress(catalog: &Catalog, owns: impl Fn(&str) -> bool) -> (usize, usize) {
+    let official: HashSet<_> = catalog
+        .printings
         .iter()
-        .filter(|p| owned.contains_key(&p.number))
-        .count();
+        .filter(|p| !p.is_manual())
+        .map(|p| p.number.as_str())
+        .collect();
+    let count = official.iter().filter(|number| owns(number)).count();
     (count, official.len())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetCoverage {
+    Known { owned: usize, total: usize },
+    Unknown { owned: usize },
+}
+
+impl SetCoverage {
+    pub fn from_catalog(
+        catalog: &Catalog,
+        complete: bool,
+        set_numbers: Option<&HashSet<String>>,
+        owned_ids: &HashSet<&str>,
+    ) -> Self {
+        let owned_numbers: HashSet<_> = catalog
+            .printings
+            .iter()
+            .filter(|p| owned_ids.contains(p.id.as_str()))
+            .map(|p| p.number.as_str())
+            .collect();
+        let (owned, total) = if complete {
+            official_set_progress(catalog, |number| owned_numbers.contains(number))
+        } else if let Some(set_numbers) = set_numbers {
+            (
+                owned_numbers
+                    .iter()
+                    .filter(|number| set_numbers.contains(**number))
+                    .count(),
+                set_numbers.len(),
+            )
+        } else {
+            (0, 0)
+        };
+        if total > 0 {
+            return Self::Known { owned, total };
+        }
+        Self::Unknown {
+            owned: owned_numbers.len(),
+        }
+    }
+
+    pub fn fraction(self) -> Option<(usize, usize)> {
+        match self {
+            Self::Known { owned, total } => Some((owned, total)),
+            Self::Unknown { .. } => None,
+        }
+    }
 }
 
 pub fn owned_by_number<'a>(

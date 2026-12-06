@@ -208,8 +208,8 @@ pub async fn fetch_cached_details(catalog: Catalog) -> Result<Catalog> {
 }
 
 #[derive(Deserialize)]
-struct SearchPage {
-    data: Vec<Card>,
+struct SearchPage<T = Card> {
+    data: Vec<T>,
     has_more: bool,
     next_page: Option<String>,
 }
@@ -286,7 +286,7 @@ pub struct PrintingPage {
 
 impl Card {
     fn paper_printing(self) -> Option<CardMatch> {
-        if !self.games.iter().any(|g| g == "paper") || self.finishes.is_empty() {
+        if !is_paper_printing(&self.games, &self.finishes) {
             return None;
         }
         let oracle_text = self.english_oracle();
@@ -686,6 +686,10 @@ fn valid_set_code(code: &str) -> bool {
     (2..=8).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+fn is_paper_printing(games: &[String], finishes: &[String]) -> bool {
+    !finishes.is_empty() && games.iter().any(|game| game == "paper")
+}
+
 fn date_year(date: &str) -> Option<u16> {
     let [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = date.as_bytes() else {
         return None;
@@ -737,10 +741,12 @@ async fn fetch_set_year_with(client: &Client, code: &str) -> Result<Option<u16>>
     Ok(parse_set_year(&bytes, code))
 }
 
-pub async fn fetch_catalog(input: String) -> Result<Catalog> {
-    let code = input.trim().to_ascii_lowercase();
-    ensure!(valid_set_code(&code), "invalid set code");
-    let req = client()?;
+async fn visit_set_printings<T: serde::de::DeserializeOwned>(
+    client: &Client,
+    code: &str,
+    mut visit: impl FnMut(T),
+) -> Result<()> {
+    ensure!(valid_set_code(code), "invalid set code");
     let mut url = Url::parse(SCRYFALL)?;
     url.query_pairs_mut()
         .append_pair("q", &format!("e:{code} game:paper lang:any"))
@@ -748,9 +754,6 @@ pub async fn fetch_catalog(input: String) -> Result<Catalog> {
         .append_pair("include_multilingual", "true")
         .append_pair("include_variations", "true")
         .append_pair("order", "set");
-    let mut ids = HashSet::new();
-    let mut printings = Vec::new();
-    let mut name = None;
     for page in 0..MAX_PAGES {
         if page > 0 {
             tokio::time::sleep(Duration::from_millis(650)).await;
@@ -759,30 +762,83 @@ pub async fn fetch_catalog(input: String) -> Result<Catalog> {
             trusted(&url, "api.scryfall.com") && url.path() == "/cards/search",
             "invalid catalog page"
         );
-        let response = request_scryfall(&req, url).await?.error_for_status()?;
-        let result: SearchPage = serde_json::from_slice(&read_bounded(response, 8_000_000).await?)?;
-        for card in result.data.into_iter().filter_map(Card::paper_printing) {
-            if card.printing.set != code || !ids.insert(card.printing.id.clone()) {
-                continue;
-            }
-            name.get_or_insert(card.set_name);
-            printings.push(card.printing);
-        }
+        let response = request_scryfall(client, url).await?.error_for_status()?;
+        let result: SearchPage<T> =
+            serde_json::from_slice(&read_bounded(response, 8_000_000).await?)?;
+        result.data.into_iter().for_each(&mut visit);
         if !result.has_more {
-            let name = name.context("no paper printings for this set")?;
-            resolve_market_ids(&mut printings);
-            fill_missing_oracle_text(&mut printings);
-            let release_year = fetch_set_year(&code).await;
-            return Ok(Catalog {
-                code,
-                name,
-                release_year,
-                printings,
-            });
+            return Ok(());
         }
         url = Url::parse(&result.next_page.context("incomplete catalog")?)?;
     }
     anyhow::bail!("catalog exceeds page limit")
+}
+
+pub async fn fetch_catalog(input: String) -> Result<Catalog> {
+    let code = input.trim().to_ascii_lowercase();
+    let req = client()?;
+    let mut ids = HashSet::new();
+    let mut printings = Vec::new();
+    let mut name = None;
+    visit_set_printings(&req, &code, |card: Card| {
+        if let Some(card) = card.paper_printing()
+            && card.printing.set == code
+            && ids.insert(card.printing.id.clone())
+        {
+            name.get_or_insert(card.set_name);
+            printings.push(card.printing);
+        }
+    })
+    .await?;
+    let name = name.context("no paper printings for this set")?;
+    resolve_market_ids(&mut printings);
+    fill_missing_oracle_text(&mut printings);
+    Ok(Catalog {
+        release_year: fetch_set_year(&code).await,
+        code,
+        name,
+        printings,
+    })
+}
+
+#[derive(Deserialize)]
+struct SetNumberRow {
+    set: String,
+    collector_number: String,
+    games: Vec<String>,
+    finishes: Vec<String>,
+}
+
+impl SetNumberRow {
+    fn paper_number(self, code: &str) -> Option<String> {
+        (self.set == code
+            && !self.collector_number.is_empty()
+            && is_paper_printing(&self.games, &self.finishes))
+        .then_some(self.collector_number)
+    }
+}
+
+/// Read the same physical set as batch entry, retaining only collector numbers.
+/// A failed or truncated pagination pass must never become a denominator.
+pub async fn fetch_set_numbers(code: &str) -> Result<HashSet<String>> {
+    if !valid_set_code(code) {
+        return Ok(HashSet::new());
+    }
+    let mut numbers = HashSet::new();
+    let result = visit_set_printings(&client()?, code, |row: SetNumberRow| {
+        numbers.extend(row.paper_number(code));
+    })
+    .await;
+    if numbers.is_empty()
+        && result.as_ref().is_err_and(|e| {
+            e.downcast_ref::<reqwest::Error>()
+                .is_some_and(|e| e.status() == Some(reqwest::StatusCode::NOT_FOUND))
+        })
+    {
+        return Ok(numbers);
+    }
+    result?;
+    Ok(numbers)
 }
 
 fn resolve_market_ids(printings: &mut [Printing]) {
@@ -983,6 +1039,24 @@ fn parse_guide(bytes: &[u8]) -> Result<PriceSnapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_number_metadata_counts_paper_collector_numbers_not_printing_rows() -> Result<()> {
+        let rows: Vec<SetNumberRow> = serde_json::from_value(serde_json::json!([
+            {"set":"demo", "collector_number":"12", "games":["paper"], "finishes":["nonfoil"], "lang":"en"},
+            {"set":"demo", "collector_number":"12", "games":["paper"], "finishes":["foil"], "lang":"de"},
+            {"set":"demo", "collector_number":"12a", "games":["paper", "mtgo"], "finishes":["etched"]},
+            {"set":"demo", "collector_number":"13", "games":["arena"], "finishes":["nonfoil"]},
+            {"set":"demo", "collector_number":"14", "games":["paper"], "finishes":[]},
+            {"set":"other", "collector_number":"15", "games":["paper"], "finishes":["nonfoil"]}
+        ]))?;
+        let numbers: HashSet<_> = rows
+            .into_iter()
+            .filter_map(|row| row.paper_number("demo"))
+            .collect();
+        assert_eq!(numbers, ["12".to_owned(), "12a".to_owned()].into());
+        Ok(())
+    }
 
     #[test]
     fn partial_refresh_requests_unique_cached_ids_and_only_missing_english_references() -> Result<()>

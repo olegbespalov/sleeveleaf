@@ -63,11 +63,16 @@ desktop preference detected at startup.
    a catalog match.
 2. Open **Sets** to see the cards you own in a set. Both the collection and
    set galleries show only owned cards, with a separate entry for each owned
-   finish. To prepare a set for offline batch entry or Android scanning, enter
-   its code (for example, **DSK**) and choose **Open set**. This caches the
-   full reference catalog without adding any copies to your collection.
-   When a full catalog is available, set progress counts distinct collector
-   numbers, not language copies or finishes. The collection and set summaries
+   finish. The set list shows the release year when known and sorts by name,
+   year or completion, with unknown values last. The list and the set album
+   show the same completion percentage. Progress counts distinct paper
+   collector numbers, not language copies or finishes. Sleeveleaf fetches
+   missing collector-number metadata in the background and saves it for offline
+   use. Until the set size is known, it shows the owned count without guessing
+   a percentage. To prepare a set for offline batch entry or Android scanning,
+   enter its code (for example, **DSK**) and choose **Open set**. This caches
+   the full reference catalog without adding any copies.
+   The collection and set summaries
    show unique cards (one per set and collector number), all copies, and
    foil copies (including Etched). Their breakdowns count owned copies by
    type, rarity, tokens, color, and actual owned language regardless of filters.

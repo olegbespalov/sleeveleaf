@@ -215,6 +215,7 @@ impl Store {
              CREATE TABLE IF NOT EXISTS catalog(slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS set_catalogs(
                  code TEXT PRIMARY KEY, body TEXT NOT NULL, complete INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS set_numbers(code TEXT PRIMARY KEY, body TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS inventory(
                  printing_id TEXT NOT NULL, language TEXT NOT NULL, finish TEXT NOT NULL,
                  quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 1000000),
@@ -380,6 +381,34 @@ impl Store {
                 .then(a.catalog.code.cmp(&b.catalog.code))
         });
         Ok(sets)
+    }
+
+    pub fn set_numbers(&self) -> Result<HashMap<String, HashSet<String>>> {
+        let mut query = self.0.prepare("SELECT code, body FROM set_numbers")?;
+        let mut rows = query.query([])?;
+        let mut sets = HashMap::new();
+        while let Some(row) = rows.next()? {
+            sets.insert(
+                row.get(0)?,
+                serde_json::from_str(&row.get::<_, String>(1)?)?,
+            );
+        }
+        Ok(sets)
+    }
+
+    pub fn save_set_numbers(&self, code: &str, numbers: &HashSet<String>) -> Result<bool> {
+        if numbers.is_empty() {
+            return Ok(false);
+        }
+        let mut numbers: Vec<_> = numbers.iter().collect();
+        numbers.sort_unstable();
+        Ok(self.0.execute(
+            "INSERT INTO set_numbers(code, body)
+             SELECT ?1, ?2 WHERE EXISTS(
+                 SELECT 1 FROM set_catalogs WHERE code=?1 AND complete=0
+             ) ON CONFLICT(code) DO NOTHING",
+            params![code, serde_json::to_string(&numbers)?],
+        )? > 0)
     }
 
     fn write_set(conn: &Connection, catalog: &Catalog, complete: bool) -> Result<()> {
