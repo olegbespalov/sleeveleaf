@@ -9,7 +9,8 @@ pub enum Badge {
     Spell,
     Rarity(Rarity),
     Color(Option<CardColor>),
-    Foil,
+    AnyFilter,
+    Multicolor,
     Etched,
     Unknown,
     Refresh,
@@ -17,21 +18,14 @@ pub enum Badge {
     Moon,
 }
 
-const CARD_COLORS: [CardColor; 5] = [
-    CardColor::White,
-    CardColor::Blue,
-    CardColor::Black,
-    CardColor::Red,
-    CardColor::Green,
-];
-
 fn extra_badges() -> impl Iterator<Item = Badge> {
-    CARD_COLORS
+    CardColor::ALL
         .into_iter()
         .map(|color| Badge::Color(Some(color)))
         .chain([
             Badge::Color(None),
-            Badge::Foil,
+            Badge::AnyFilter,
+            Badge::Multicolor,
             Badge::Etched,
             Badge::Spell,
             Badge::Refresh,
@@ -310,22 +304,39 @@ fn raster(badge: Badge, dark: bool) -> Pixmap {
             ]],
         ),
         Badge::Rarity(rarity) => draw_rarity(&mut icon, rarity, dark),
-        Badge::Color(color) => draw_color(&mut icon, ink, color),
-        Badge::Foil | Badge::Etched => {
+        Badge::Color(color) => draw_color(&mut icon, color),
+        Badge::AnyFilter => {
+            oval(&mut icon, [189, 199, 193], 8., 8., 7.5, 7.5);
+            oval(&mut icon, [33, 37, 34], 8., 8., 4.7, 4.7);
+            oval(&mut icon, [189, 199, 193], 8., 8., 3., 3.);
+        }
+        Badge::Multicolor => {
+            oval(&mut icon, [241, 210, 135], 8., 8., 7.5, 7.5);
+            fill(
+                &mut icon,
+                [48, 36, 20],
+                &[
+                    (8., 2.8),
+                    (9.5, 6.5),
+                    (13.2, 8.),
+                    (9.5, 9.5),
+                    (8., 13.2),
+                    (6.5, 9.5),
+                    (2.8, 8.),
+                    (6.5, 6.5),
+                ],
+            );
+        }
+        Badge::Etched => {
             stroke(
                 &mut icon,
                 ink,
-                &[&[(10., 4.), (3., 4.), (3., 14.), (11., 14.), (11., 8.)]],
+                &[
+                    &[(10., 4.), (3., 4.), (3., 14.), (11., 14.), (11., 8.)],
+                    &[(6., 8.), (12., 2.)],
+                    &[(7.5, 10.5), (14.5, 3.5)],
+                ],
             );
-            if badge == Badge::Foil {
-                sparkle(&mut icon, ink, 11., 5., 4.5);
-            } else {
-                stroke(
-                    &mut icon,
-                    ink,
-                    &[&[(6., 8.), (12., 2.)], &[(7.5, 10.5), (14.5, 3.5)]],
-                );
-            }
         }
         Badge::Refresh => stroke(
             &mut icon,
@@ -402,90 +413,95 @@ fn raster(badge: Badge, dark: bool) -> Pixmap {
     icon
 }
 
-fn draw_color(icon: &mut Pixmap, ink: Ink, color: Option<CardColor>) {
+// Sleeveleaf's own silhouettes, drawn for legibility at toolbar size.
+fn draw_color(icon: &mut Pixmap, color: Option<CardColor>) {
+    let (disc, ink) = match color {
+        Some(CardColor::White) => ([250, 239, 196], [53, 42, 23]),
+        Some(CardColor::Blue) => ([167, 213, 241], [20, 45, 70]),
+        Some(CardColor::Black) => ([201, 188, 207], [42, 26, 47]),
+        Some(CardColor::Red) => ([247, 158, 125], [68, 23, 18]),
+        Some(CardColor::Green) => ([172, 217, 171], [21, 54, 35]),
+        None => ([210, 214, 218], [45, 49, 56]),
+    };
+    oval(icon, disc, 8., 8., 7.5, 7.5);
+    let mut path = PathBuilder::new();
     match color {
         Some(CardColor::White) => {
-            oval(icon, ink, 8., 8., 3., 3.);
-            stroke(
-                icon,
-                ink,
-                &[
-                    &[(8., 1.4), (8., 2.8)],
-                    &[(8., 13.2), (8., 14.6)],
-                    &[(1.4, 8.), (2.8, 8.)],
-                    &[(13.2, 8.), (14.6, 8.)],
-                    &[(3.3, 3.3), (4.2, 4.2)],
-                    &[(11.8, 11.8), (12.7, 12.7)],
-                    &[(3.3, 12.7), (4.2, 11.8)],
-                    &[(11.8, 4.2), (12.7, 3.3)],
-                ],
-            );
+            oval(icon, ink, 8., 8., 2.8, 2.8);
+            for ray in 0_u8..8 {
+                let (y, x) = (f32::from(ray) * std::f32::consts::FRAC_PI_4).sin_cos();
+                fill(
+                    icon,
+                    ink,
+                    &[
+                        (8. + 3.4 * x - 0.8 * y, 8. + 3.4 * y + 0.8 * x),
+                        (8. + 5.7 * x, 8. + 5.7 * y),
+                        (8. + 3.4 * x + 0.8 * y, 8. + 3.4 * y - 0.8 * x),
+                    ],
+                );
+            }
         }
         Some(CardColor::Blue) => {
-            fill(icon, ink, &[(8., 1.5), (4., 7.8), (12., 7.8)]);
-            oval(icon, ink, 8., 9.5, 4.5, 4.7);
+            path.move_to(8.7, 2.7);
+            path.cubic_to(8.9, 5.4, 12.2, 7.8, 12.2, 10.);
+            path.cubic_to(12.2, 14.8, 3.8, 14.8, 3.8, 10.);
+            path.cubic_to(3.8, 7.4, 6.8, 5.6, 8.7, 2.7);
+            path.close();
         }
         Some(CardColor::Black) => {
-            stroke(
-                icon,
-                ink,
-                &[&[
-                    (3., 9.),
-                    (2.6, 6.),
-                    (4.5, 3.3),
-                    (8., 2.4),
-                    (11.5, 3.3),
-                    (13.4, 6.),
-                    (13., 9.),
-                    (10.6, 10.8),
-                    (10.6, 13.),
-                    (5.4, 13.),
-                    (5.4, 10.8),
-                    (3., 9.),
-                ]],
-            );
-            oval(icon, ink, 5.7, 7.5, 1.15, 1.15);
-            oval(icon, ink, 10.3, 7.5, 1.15, 1.15);
+            path.move_to(5.7, 12.7);
+            path.line_to(5.3, 10.7);
+            path.cubic_to(1.7, 9.9, 2.8, 3.5, 8., 3.5);
+            path.cubic_to(13.2, 3.5, 14.3, 9.9, 10.7, 10.7);
+            path.line_to(10.3, 12.7);
+            path.close();
         }
-        Some(CardColor::Red) => fill(
-            icon,
-            ink,
-            &[
-                (8., 1.5),
-                (11., 5.2),
-                (10.4, 7.3),
-                (12.7, 6.3),
-                (13.4, 10.2),
-                (11., 13.4),
-                (8., 14.5),
-                (4.7, 13.4),
-                (2.8, 10.4),
-                (3.8, 7.2),
-                (5.5, 8.2),
-                (6., 4.7),
-            ],
-        ),
+        Some(CardColor::Red) => {
+            path.move_to(12.9, 3.7);
+            path.cubic_to(11.4, 6., 13.6, 9.2, 12.1, 11.6);
+            path.cubic_to(10.3, 14.4, 5.4, 14.4, 3.8, 11.8);
+            path.cubic_to(2.4, 9.6, 3.8, 7.3, 6., 6.6);
+            path.cubic_to(5.4, 7.7, 5.5, 8.7, 6.2, 9.2);
+            path.cubic_to(5.9, 6., 8.8, 5.5, 8.9, 2.5);
+            path.cubic_to(10.6, 3.6, 10.9, 5., 10.2, 6.8);
+            path.cubic_to(11.1, 6., 11.4, 4.5, 12.9, 3.7);
+            path.close();
+        }
         Some(CardColor::Green) => {
-            stroke(icon, ink, &[&[(8., 9.), (8., 14.)]]);
-            fill(
-                icon,
-                ink,
-                &[
-                    (8., 1.5),
-                    (3., 7.5),
-                    (5.4, 7.5),
-                    (2.6, 11.),
-                    (13.4, 11.),
-                    (10.6, 7.5),
-                    (13., 7.5),
-                ],
-            );
+            path.move_to(6.7, 13.1);
+            path.line_to(7., 10.8);
+            path.cubic_to(2.6, 12.2, 2.1, 8.3, 4.6, 7.3);
+            path.cubic_to(3.9, 5.4, 5.5, 4.3, 6.8, 4.6);
+            path.cubic_to(7.7, 1.7, 11.1, 3.1, 10.9, 5.3);
+            path.cubic_to(13.5, 5.5, 14., 9.3, 11.6, 10.3);
+            path.cubic_to(10.7, 10.8, 9.8, 10.9, 9., 10.7);
+            path.line_to(9.4, 13.1);
+            path.close();
         }
-        None => stroke(
-            icon,
-            ink,
-            &[&[(8., 2.), (13., 8.), (8., 14.), (3., 8.), (8., 2.)]],
-        ),
+        None => fill(icon, ink, &[(8., 2.8), (12.2, 8.), (8., 13.2), (3.8, 8.)]),
+    }
+    if let Some(path) = path.finish() {
+        icon.fill_path(&path, &paint(ink), FillRule::Winding, scale(), None);
+    }
+    match color {
+        Some(CardColor::Blue) => oval(icon, disc, 6.2, 10.2, 0.75, 1.15),
+        Some(CardColor::Black) => {
+            oval(icon, disc, 5.7, 8.2, 1.15, 1.05);
+            oval(icon, disc, 10.3, 8.2, 1.15, 1.05);
+            fill(icon, disc, &[(8., 9.1), (8.6, 10.7), (7.4, 10.7)]);
+        }
+        Some(CardColor::Red) => {
+            let mut curl = PathBuilder::new();
+            curl.move_to(9.8, 8.);
+            curl.cubic_to(8.8, 9.7, 9.9, 10.5, 9.2, 11.5);
+            curl.cubic_to(8.6, 12.4, 6.6, 12.1, 6.8, 11.);
+            curl.cubic_to(6.9, 9.5, 8.8, 9.6, 9.8, 8.);
+            curl.close();
+            if let Some(path) = curl.finish() {
+                icon.fill_path(&path, &paint(disc), FillRule::Winding, scale(), None);
+            }
+        }
+        _ => {}
     }
 }
 

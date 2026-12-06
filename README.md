@@ -32,8 +32,17 @@ desktop preference detected at startup.
    The collection uses the same gallery, search, and card filters as a set
    album. Choose **Any set** to limit the gallery to one set or to cards with
    no set recorded. Each tile groups copies of a collector number and finish
-   within its set. Foil and etched finishes have their own icons. Rare cards
-   have a gold outline and Uncommon cards have a silver outline. In light
+   within its set. The copy count appears in the upper-left corner of the
+   image. Rounded tabs beside the art show rarity, types, and Etched.
+   The header above the art puts the card's name on the left and its saved
+   mana symbols on the right, with separate costs for each face. Below the
+   art, collection tiles show the set name and its release year. On the next
+   line, both galleries show the saved Cardmarket Trend per copy for the
+   selected finish when available. Hover over the price to see the date.
+   A set album shows the set's year in its heading.
+   Foil is shown by the iridescent outline
+   and labeled in card details. Rare cards have a gold outline and Uncommon
+   cards have a silver outline. In light
    mode the outlines are static, with a fixed iridescent tint for Foil. In
    dark mode they glow, and Foil copies have an iridescent sweep even on
    metallic outlines. These dark-mode accents animate while you hover over
@@ -57,10 +66,13 @@ desktop preference detected at startup.
    its code (for example, **DSK**) and choose **Open set**. This caches the
    full reference catalog without adding any copies to your collection.
    When a full catalog is available, set progress counts distinct collector
-   numbers, not language copies or finishes. The summary beside
-   progress counts owned copies by type and rarity regardless of filters.
-   Hover over a summary icon to see its category.
-   A multi-type card counts toward each of its types.
+   numbers, not language copies or finishes. The collection and set summaries
+   show unique cards (one per set and collector number), all copies, and
+   foil copies (including Etched). Their breakdowns count owned copies by
+   type, rarity, and color regardless of filters. Hover over a summary icon
+   to see its category. A multi-type card counts toward each of its types.
+   A multicolor card counts only under Multicolor, and cards with no saved
+   color metadata are counted separately from colorless cards.
    Combine rarity, type, color and faction with search. A card matches the types on either face.
    Single-color choices include multicolor cards of that color, and use card
    colors rather than Commander color identity. Set progress remains unchanged.
@@ -87,8 +99,8 @@ Card details include the printing's **artist credits** (by face when supplied),
 language of the owned printing. The year and artist sit beneath the image.
 Click an artist to browse their cards in the current set album or across
 the whole collection. Clear the artist chip to return to an unfiltered artist
-view, or refine it with the other filters. These details are cached on the desktop for
-offline reading. Use the refresh icon on a card to update only that printing,
+view, or refine it with the other filters. These details and the gallery mana
+costs are cached on the desktop. Use the refresh icon on a card to update only that printing,
 or the icon in **Settings → Card data** to refresh the saved printings of the
 current set. Refresh fills missing details immediately and asks before
 replacing a saved value that differs. It does not change owned copies or
@@ -96,7 +108,10 @@ custom faction labels. Unknown artist credits and release years stay unset.
 For a partially loaded set, refresh requests only cached printings and any
 matching English references in batches. Adding a batch from a loaded set,
 including an Android import, does not request card metadata from Scryfall.
-These details are not part of the Android sync index.
+Refresh card data to fill missing mana costs for existing printings. The set
+year comes from the set's own Scryfall record, not from individual printings.
+For a saved set without a year, opening its album or refreshing card data
+can fill the year while online. These details are not part of the Android sync index.
 
 The database and image cache follow per-user system directories. Saved copies
 remain editable offline. Use a fully loaded set to add batches offline.
@@ -199,7 +214,12 @@ collection. The tools do not remove copies or change settings.
 `find_printings` and `search_cards` include `artists` (a list of credits
 with `name` and, when available, `face`) and `release_year` for each
 printing. Unknown credits are `[]` and an unknown release year is `null`.
-Release year is metadata only.
+Both tools also return `mana_costs` per printing, an ordered array of
+Scryfall mana notation for each face. An empty string represents a face
+without a mana cost. `"{0}"` is an explicit zero cost and `null` means the
+metadata has not been saved or supplied.
+`search_cards` also returns a cached `set_release_year` or `null` beside
+the set name. The set and printing years are separate metadata.
 
 ### Optional prices
 

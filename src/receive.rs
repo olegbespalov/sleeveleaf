@@ -186,6 +186,7 @@ async fn catalog_index(
 ) -> Result<Json<Catalog>, StatusCode> {
     authorize(&state, &headers)?;
     let mut index = state.catalog.as_ref().clone();
+    index.release_year = None;
     for p in &mut index.printings {
         p.image = None;
         p.marketplace_id = None;
@@ -194,6 +195,7 @@ async fn catalog_index(
         p.colors = None;
         p.factions.clear();
         p.oracle_text = None;
+        p.mana_costs = None;
         p.artists.clear();
         p.release_year = None;
     }
@@ -298,7 +300,9 @@ mod tests {
             .block_on(async {
                 let tmp = tempfile::tempdir()?;
                 let db = tmp.path().join("receive.sqlite3");
-                let example = fixture::catalog();
+                let mut example = fixture::catalog();
+                example.release_year = Some(1996);
+                example.printings[0].mana_costs = Some(vec!["{X}".into()]);
                 Store::open(&db)?.save_catalog(&example)?;
                 let (session, cert) = start_inner(Ipv4Addr::LOCALHOST, example, db.clone()).await?;
                 let client = reqwest::Client::builder()
@@ -318,6 +322,7 @@ mod tests {
                     .error_for_status()?
                     .json()
                     .await?;
+                assert_eq!(found.release_year, None);
                 assert!(found.printings.iter().all(|p| p.image.is_none()
                     && p.marketplace_id.is_none()
                     && p.rarity.is_none()
@@ -325,6 +330,7 @@ mod tests {
                     && p.colors.is_none()
                     && p.factions.is_empty()
                     && p.oracle_text.is_none()
+                    && p.mana_costs.is_none()
                     && p.artists.is_empty()
                     && p.release_year.is_none()));
                 let posted = Batch {

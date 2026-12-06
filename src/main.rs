@@ -1,3 +1,4 @@
+mod badge_picker;
 mod brand;
 mod card_rim;
 mod card_search;
@@ -39,6 +40,7 @@ const QUERY_ID: &str = "batch-query";
 const NOTE_ID: &str = "card-note";
 const FACTION_ID: &str = "card-faction";
 const GALLERY_ID: &str = "card-gallery";
+const TILE_ART_HEIGHT: f32 = 210.0;
 const FILTER_SIZE: u32 = 13;
 const FILTER_PADDING: [u16; 2] = [5, 8];
 const APPEARANCE_SETTING: &str = "appearance";
@@ -100,14 +102,6 @@ fn color_label(color: CardColor) -> &'static str {
     }
 }
 
-fn finish_badge(finish: &str) -> Option<(Badge, &'static str)> {
-    match finish {
-        "foil" => Some((Badge::Foil, "foil")),
-        "etched" => Some((Badge::Etched, "etched")),
-        _ => None,
-    }
-}
-
 fn printing_badges(p: &Printing) -> impl Iterator<Item = (Badge, &'static str)> + '_ {
     let colors = p.colors.as_deref().into_iter().flat_map(|colors| {
         colors
@@ -133,20 +127,34 @@ fn printing_badges(p: &Printing) -> impl Iterator<Item = (Badge, &'static str)> 
         .chain(colors)
 }
 
-fn type_filter_label(filter: TypeFilter) -> &'static str {
+fn finish_badges(p: &Printing, finish: &str) -> impl Iterator<Item = (Badge, &'static str)> {
+    printing_badges(p).chain((finish == "etched").then_some((Badge::Etched, "etched")))
+}
+
+fn gallery_badges(p: &Printing, finish: &str) -> impl Iterator<Item = (Badge, &'static str)> {
+    finish_badges(p, finish).filter(|(badge, _)| !matches!(badge, Badge::Color(_)))
+}
+
+fn rarity_filter_badge(rarity: Option<Rarity>) -> (Badge, &'static str) {
+    rarity.map_or((Badge::AnyFilter, "filter-any-rarity"), |r| {
+        (Badge::Rarity(r), rarity_label(r))
+    })
+}
+
+fn type_filter_badge(filter: TypeFilter) -> (Badge, &'static str) {
     match filter {
-        TypeFilter::Any => "filter-any-type",
-        TypeFilter::InstantOrSorcery => "filter-instant-or-sorcery",
-        TypeFilter::Exact(t) => type_label(t),
+        TypeFilter::Any => (Badge::AnyFilter, "filter-any-type"),
+        TypeFilter::InstantOrSorcery => (Badge::Spell, "filter-instant-or-sorcery"),
+        TypeFilter::Exact(t) => (Badge::Type(t), type_label(t)),
     }
 }
 
-fn color_filter_label(filter: ColorFilter) -> &'static str {
+fn color_filter_badge(filter: ColorFilter) -> (Badge, &'static str) {
     match filter {
-        ColorFilter::Any => "filter-any-color",
-        ColorFilter::Includes(color) => color_label(color),
-        ColorFilter::Multicolor => "color-multicolor",
-        ColorFilter::Colorless => "color-colorless",
+        ColorFilter::Any => (Badge::AnyFilter, "filter-any-color"),
+        ColorFilter::Includes(color) => (Badge::Color(Some(color)), color_label(color)),
+        ColorFilter::Multicolor => (Badge::Multicolor, "color-multicolor"),
+        ColorFilter::Colorless => (Badge::Color(None), "color-colorless"),
     }
 }
 
@@ -241,45 +249,6 @@ fn filter_picker<'a, K: Clone + Eq + 'a>(
         .padding(FILTER_PADDING)
 }
 
-fn rarity_glyph(rarity: Option<Rarity>) -> &'static str {
-    match rarity {
-        None | Some(Rarity::Common) => "◇",
-        Some(Rarity::Uncommon) => "◈",
-        Some(Rarity::Rare) => "◆",
-        Some(Rarity::Mythic) => "✦",
-        Some(Rarity::Special) => "✧",
-        Some(Rarity::Bonus) => "✚",
-    }
-}
-
-fn type_glyph(mode: TypeFilter) -> &'static str {
-    match mode {
-        TypeFilter::Any => "▦",
-        TypeFilter::InstantOrSorcery | TypeFilter::Exact(CardType::Instant) => "ϟ",
-        TypeFilter::Exact(CardType::Sorcery) => "✦",
-        TypeFilter::Exact(CardType::Creature) => "♞",
-        TypeFilter::Exact(CardType::Artifact) => "⬡",
-        TypeFilter::Exact(CardType::Enchantment) => "✧",
-        TypeFilter::Exact(CardType::Land) => "△",
-        TypeFilter::Exact(CardType::Planeswalker) => "♜",
-        TypeFilter::Exact(CardType::Battle) => "⚔",
-        TypeFilter::Exact(_) => "▤",
-    }
-}
-
-fn color_glyph(mode: ColorFilter) -> &'static str {
-    match mode {
-        ColorFilter::Any => "◉",
-        ColorFilter::Includes(CardColor::White) => "☀",
-        ColorFilter::Includes(CardColor::Blue) => "💧",
-        ColorFilter::Includes(CardColor::Black) => "☠",
-        ColorFilter::Includes(CardColor::Red) => "♨",
-        ColorFilter::Includes(CardColor::Green) => "♣",
-        ColorFilter::Multicolor => "◈",
-        ColorFilter::Colorless => "◇",
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Appearance {
     #[default]
@@ -336,6 +305,7 @@ enum Message {
     Loaded(Result<Catalog, String>),
     RefreshCardDetails(Option<uuid::Uuid>),
     CardDetailsRefreshed(Result<Catalog, String>),
+    SetYearFetched(String, Option<u16>),
     KeepSavedDetails,
     ReplaceSavedDetails,
     Search(String),
@@ -698,9 +668,13 @@ impl App {
     }
 
     fn count(&self, n: u32) -> String {
+        self.format_count("copy-count", n)
+    }
+
+    fn format_count(&self, key: &str, n: impl Into<u64>) -> String {
         let mut args = FluentArgs::new();
-        args.set("count", n);
-        self.l.format("copy-count", Some(&args))
+        args.set("count", n.into());
+        self.l.format(key, Some(&args))
     }
 
     fn album_cards(&self) -> Vec<FinishCard<'_>> {
@@ -991,6 +965,25 @@ impl App {
         )
     }
 
+    fn fetch_missing_set_year(&self, code: &str) -> Task<Message> {
+        if self
+            .sets
+            .iter()
+            .any(|set| set.catalog.code == code && set.catalog.release_year.is_none())
+        {
+            let code = code.to_owned();
+            Task::perform(
+                async move {
+                    let year = sources::fetch_set_year(&code).await;
+                    (code, year)
+                },
+                |(code, year)| Message::SetYearFetched(code, year),
+            )
+        } else {
+            Task::none()
+        }
+    }
+
     fn finish_refresh(
         &mut self,
         fetched: Catalog,
@@ -1064,7 +1057,17 @@ impl App {
                 if !self.loading && self.select_set(&code) {
                     self.view = View::Album;
                     self.notice = None;
-                    return self.load_art();
+                    return Task::batch([self.fetch_missing_set_year(&code), self.load_art()]);
+                }
+            }
+            Message::SetYearFetched(code, year) => {
+                if let Some(year) = year
+                    && self
+                        .db
+                        .as_mut()
+                        .is_some_and(|db| db.fill_set_year(&code, year).unwrap_or_default())
+                {
+                    self.reload_inventory();
                 }
             }
             Message::Loaded(result) => {
@@ -1102,6 +1105,7 @@ impl App {
                 }
                 self.loading = true;
                 self.notice = Some("filter-refreshing");
+                let year_missing = catalog.release_year.is_none();
                 return match printing_id {
                     None if !self.album_complete() => {
                         let cached = catalog.clone();
@@ -1120,9 +1124,15 @@ impl App {
                             let card = sources::find_printing(id)
                                 .await
                                 .map_err(|e| e.to_string())?;
+                            let release_year = if year_missing {
+                                sources::fetch_set_year(&card.printing.set).await
+                            } else {
+                                None
+                            };
                             Ok(Catalog {
                                 code: card.printing.set.clone(),
                                 name: card.set_name,
+                                release_year,
                                 printings: vec![card.printing],
                             })
                         },
@@ -1924,6 +1934,17 @@ impl App {
         }
     }
 
+    fn set_label_with_year(&self, c: &Catalog) -> String {
+        let name = self.set_label(c);
+        match c.release_year {
+            Some(year) => self.fmt(
+                "set-name-year",
+                &[("name", name), ("year", year.to_string())],
+            ),
+            None => name,
+        }
+    }
+
     fn gallery_filters<'a>(
         &'a self,
         catalogs: impl Iterator<Item = &'a Catalog> + Clone,
@@ -1964,63 +1985,39 @@ impl App {
             }
         } else {
             if !options.is_empty() {
-                let choice = |r: Option<Rarity>| {
-                    Choice::with_icon(
-                        r,
-                        self.l.t(r.map_or("filter-any-rarity", rarity_label)),
-                        rarity_glyph(r),
-                    )
-                };
-                let choices: Vec<_> = std::iter::once(None)
-                    .chain(options.into_iter().map(Some))
-                    .map(choice)
-                    .collect();
-                controls = controls.push(filter_picker(
-                    choices,
-                    Some(choice(filters.rarity)),
+                controls = controls.push(self.badge_filter(
+                    std::iter::once(None).chain(options.into_iter().map(Some)),
+                    filters.rarity,
+                    rarity_filter_badge,
                     Message::Rarity,
                 ));
             }
             if !types.is_empty() {
-                let choice = |t: TypeFilter| {
-                    Choice::with_icon(t, self.l.t(type_filter_label(t)), type_glyph(t))
-                };
                 let spells =
                     types.contains(&CardType::Instant) || types.contains(&CardType::Sorcery);
-                let choices: Vec<_> = std::iter::once(TypeFilter::Any)
-                    .chain(spells.then_some(TypeFilter::InstantOrSorcery))
-                    .chain(types.into_iter().map(TypeFilter::Exact))
-                    .map(choice)
-                    .collect();
-                controls = controls.push(filter_picker(
-                    choices,
-                    Some(choice(filters.card_type)),
-                    Message::CardType,
-                ));
+                controls = controls.push(
+                    self.badge_filter(
+                        std::iter::once(TypeFilter::Any)
+                            .chain(spells.then_some(TypeFilter::InstantOrSorcery))
+                            .chain(types.into_iter().map(TypeFilter::Exact)),
+                        filters.card_type,
+                        type_filter_badge,
+                        Message::CardType,
+                    ),
+                );
             }
         }
         if printings().any(|p| p.colors.is_some()) {
-            let choice = |mode: ColorFilter| {
-                Choice::with_icon(mode, self.l.t(color_filter_label(mode)), color_glyph(mode))
-            };
-            let options = [
-                ColorFilter::Any,
-                ColorFilter::Includes(CardColor::White),
-                ColorFilter::Includes(CardColor::Blue),
-                ColorFilter::Includes(CardColor::Black),
-                ColorFilter::Includes(CardColor::Red),
-                ColorFilter::Includes(CardColor::Green),
-                ColorFilter::Multicolor,
-                ColorFilter::Colorless,
-            ]
-            .into_iter()
-            .map(choice)
-            .collect::<Vec<_>>();
-            controls = controls.push(filter_picker(
-                options,
-                Some(choice(filters.color)),
-                Message::CardColor,
-            ));
+            controls = controls.push(
+                self.badge_filter(
+                    std::iter::once(ColorFilter::Any)
+                        .chain(CardColor::ALL.map(ColorFilter::Includes))
+                        .chain([ColorFilter::Multicolor, ColorFilter::Colorless]),
+                    filters.color,
+                    color_filter_badge,
+                    Message::CardColor,
+                ),
+            );
         }
         let mut labels = BTreeMap::<String, &str>::new();
         let empty = HashMap::new();
@@ -2091,6 +2088,25 @@ impl App {
             .into()
     }
 
+    fn badge_filter<K: Copy + Eq>(
+        &self,
+        choices: impl IntoIterator<Item = K>,
+        selected: K,
+        describe: impl Fn(K) -> (Badge, &'static str),
+        select: impl Fn(Choice<K>) -> Message,
+    ) -> Element<'static, Message> {
+        badge_picker::picker(
+            choices,
+            selected,
+            |key| {
+                let (badge, label) = describe(key);
+                (self.l.t(label), badge)
+            },
+            select,
+            &self.summary_icons,
+        )
+    }
+
     fn gallery_sort_picker(&self) -> FilterPicker<'_, GallerySort> {
         let collection = self.view == View::Collection;
         let choice = |key| {
@@ -2127,11 +2143,14 @@ impl App {
             CardType::Artifact,
             CardType::Land,
         ];
-        let type_bucket = |t| (Badge::Type(t), type_label(t), summary.of_type(t));
+        let type_bucket = |t| {
+            let (badge, label) = type_filter_badge(TypeFilter::Exact(t));
+            (badge, label, summary.of_type(t))
+        };
         let types = [
             type_bucket(CardType::Creature),
             (
-                Badge::Spell,
+                type_filter_badge(TypeFilter::InstantOrSorcery).0,
                 "summary-spells",
                 summary.instants_or_sorceries,
             ),
@@ -2155,15 +2174,35 @@ impl App {
         let rarities = RARITIES
             .into_iter()
             .filter(|r| !matches!(r, Rarity::Special | Rarity::Bonus) || summary.of_rarity(*r) > 0)
-            .map(|r| (Badge::Rarity(r), rarity_label(r), summary.of_rarity(r)))
+            .map(|r| {
+                let (badge, label) = rarity_filter_badge(Some(r));
+                (badge, label, summary.of_rarity(r))
+            })
             .chain((summary.unknown_rarity > 0).then_some((
                 Badge::Unknown,
                 "summary-unknown-rarity",
                 summary.unknown_rarity,
             )));
+        let color_bucket = |filter, copies| {
+            let (badge, label) = color_filter_badge(filter);
+            (badge, label, copies)
+        };
+        let colors = CardColor::ALL
+            .into_iter()
+            .map(|color| color_bucket(ColorFilter::Includes(color), summary.of_color(color)))
+            .chain([
+                color_bucket(ColorFilter::Multicolor, summary.multicolor),
+                color_bucket(ColorFilter::Colorless, summary.colorless),
+            ])
+            .chain((summary.unknown_color > 0).then_some((
+                Badge::Unknown,
+                "summary-unknown-color",
+                summary.unknown_color,
+            )));
         row![
             self.summary_group("summary-by-type", types),
             self.summary_group("summary-by-rarity", rarities),
+            self.summary_group("summary-by-color", colors),
         ]
         .spacing(22)
         .wrap()
@@ -2211,9 +2250,15 @@ impl App {
     }
 
     fn summary_total(&self, summary: &CollectionSummary) -> String {
-        let mut args = FluentArgs::new();
-        args.set("count", summary.copies);
-        self.l.format("summary-copy-total", Some(&args))
+        self.format_count("summary-copy-total", summary.copies)
+    }
+
+    fn summary_counts(&self, summary: &CollectionSummary) -> [String; 3] {
+        [
+            self.format_count("summary-unique-total", summary.unique_cards),
+            self.summary_total(summary),
+            self.format_count("summary-foil-total", summary.foils),
+        ]
     }
 
     fn summary_facts(
@@ -2222,11 +2267,10 @@ impl App {
         summary: &CollectionSummary,
         value: Option<String>,
     ) -> Element<'_, Message> {
-        let facts = [lead, Some(self.summary_total(summary)), value];
         Row::with_children(
-            facts
-                .into_iter()
-                .flatten()
+            lead.into_iter()
+                .chain(self.summary_counts(summary))
+                .chain(value)
                 .map(|fact| text(fact).size(14).into()),
         )
         .spacing(14)
@@ -2297,14 +2341,10 @@ impl App {
         let hero = row![
             column![
                 text(self.l.t("local-album")).size(12),
-                text(if c.name.is_empty() {
-                    c.code.to_ascii_uppercase()
-                } else {
-                    c.name.clone()
-                })
-                .font(brand::TITLE_FONT)
-                .shaping(text::Shaping::Advanced)
-                .size(37),
+                text(self.set_label_with_year(c))
+                    .font(brand::TITLE_FONT)
+                    .shaping(text::Shaping::Advanced)
+                    .size(37),
                 self.summary_facts(Some(progress), &self.summary, value),
             ]
             .spacing(4),
@@ -2380,7 +2420,7 @@ impl App {
             let gallery = grid(cells.take(page))
                 .fluid(218)
                 .spacing(15)
-                .height(iced::widget::grid::Sizing::AspectRatio(0.65));
+                .height(iced::widget::grid::Sizing::AspectRatio(0.58));
             scrollable(
                 column![gallery]
                     .push_maybe((count > page).then(|| self.action("more", Message::More)))
@@ -2398,14 +2438,15 @@ impl App {
         height: f32,
         finish: &str,
         motion: card_rim::Motion,
+        quantity: Option<u32>,
     ) -> Element<'_, Message> {
         let art = self.art.get(&p.id);
         let motion = motion.in_theme(self.appearance.dark(self.system_dark));
         card_rim::frame(p.rarity, finish, motion, height, art, |height| {
-            if let Some(image) = art {
+            let artwork: Element<'_, Message> = if let Some(image) = art {
+                // Shrink the stack to the contained image, not its full viewport.
                 iced::widget::image(image.clone())
-                    .height(height)
-                    .width(Length::Fill)
+                    .expand(true)
                     .content_fit(iced::ContentFit::Contain)
                     .into()
             } else {
@@ -2416,12 +2457,52 @@ impl App {
                 container(text(label).size(27))
                     .style(container::rounded_box)
                     .height(height)
-                    .width(Length::Fill)
+                    .width(height * 0.72)
                     .center_x(Length::Fill)
                     .align_y(Alignment::Center)
                     .into()
-            }
+            };
+            let layers = stack![artwork];
+            let layers = if let Some(n) = quantity {
+                layers.push(container(self.copy_badge(n)).padding(4))
+            } else {
+                layers
+            };
+            container(layers).center_y(height).into()
         })
+    }
+
+    fn copy_badge(&self, quantity: u32) -> Element<'_, Message> {
+        tooltip(
+            container(
+                text(self.format_count("tile-copy-quantity", quantity))
+                    .font(brand::TITLE_FONT)
+                    .size(19)
+                    .line_height(1.0),
+            )
+            .padding([5, 9])
+            .style(|theme: &Theme| {
+                let palette = theme.extended_palette();
+                let accent = palette.primary.base;
+                container::Style {
+                    text_color: Some(accent.text),
+                    background: Some(accent.color.into()),
+                    border: iced::Border {
+                        color: palette.background.base.color,
+                        width: 1.0,
+                        radius: 16.0.into(),
+                    },
+                    ..Default::default()
+                }
+            }),
+            text(self.count(quantity)).size(13),
+            tooltip::Position::Bottom,
+        )
+        .gap(5)
+        .padding(7)
+        .delay(Duration::from_millis(220))
+        .style(container::bordered_box)
+        .into()
     }
 
     fn tile<'a>(&'a self, card: FinishCard<'a>, collection: bool) -> Element<'a, Message> {
@@ -2434,24 +2515,59 @@ impl App {
             reference_art,
             ..
         } = card;
-        let mut title = row![text(name).size(15)]
-            .spacing(6)
-            .align_y(Alignment::Center);
-        if let Some((badge, label)) = finish_badge(finish) {
-            title = title.push(self.badge(badge, label));
-        }
-        let view = column![
-            self.art_view(p, 210.0, finish, card_rim::Motion::Hover),
-            title,
-            text(if reference_art && p.image.is_some() {
-                self.fmt("tile-reference-copies", &[("copies", self.count(n))])
-            } else {
-                self.count(n)
-            })
-            .size(12)
+        let mut heading = row![
+            text(name)
+                .font(brand::TITLE_FONT)
+                .size(16)
+                .line_height(1.15)
+                .width(Length::Fill)
         ]
-        .push_maybe(collection.then(|| text(self.set_label(catalog)).size(12)))
-        .spacing(7);
+        .spacing(6)
+        .width(Length::Fill);
+        if let Some(cost) = self.tile_mana_cost(p) {
+            heading = heading.push(container(cost).max_width(78).padding(iced::padding::top(2)));
+        }
+        let heading = container(row![space().height(37), heading])
+            .padding([5, 7])
+            .width(Length::Fill)
+            .style(|theme| {
+                let mut style = container::rounded_box(theme);
+                style.border.radius = 6.0.into();
+                style
+            });
+        let art = self.art_view(p, TILE_ART_HEIGHT, finish, card_rim::Motion::Hover, Some(n));
+        let tabs: Vec<_> = gallery_badges(p, finish).collect();
+        let art_with_tabs = if tabs.is_empty() {
+            art
+        } else {
+            let count = u16::try_from(tabs.len()).unwrap_or(u16::MAX);
+            let height = ((TILE_ART_HEIGHT - 8.0) / f32::from(count) - 2.0).clamp(10.0, 19.0);
+            let rail = Column::with_children(
+                tabs.into_iter()
+                    .map(|(badge, label)| self.tile_tab(badge, label, height)),
+            )
+            .spacing(2)
+            .padding(iced::padding::top(8));
+            row![container(art).max_width(166), rail].spacing(3).into()
+        };
+        let reference_art = reference_art && p.image.is_some();
+        let quote = p
+            .marketplace_id
+            .and_then(|id| self.prices.quote(id, finish));
+        let captions = Column::new()
+            .push_maybe(collection.then(|| text(self.set_label_with_year(catalog)).size(12)))
+            .push_maybe(quote.map(|(cents, date)| self.tile_price(cents, date)))
+            .push_maybe(reference_art.then(|| text(self.l.t("tile-reference-art")).size(12)))
+            .spacing(2);
+        // Fit the art after laying out the heading and captions so a narrow
+        // tile with a wrapped name cannot hide the price or artwork label.
+        let art_with_tabs = container(art_with_tabs)
+            .center_x(Length::Fill)
+            .height(Length::Fill)
+            .max_height(TILE_ART_HEIGHT);
+        let view = column![heading, art_with_tabs]
+            .push_maybe((collection || quote.is_some() || reference_art).then_some(captions))
+            .spacing(5);
         button(view)
             .width(Length::Fill)
             .padding(10)
@@ -2462,6 +2578,125 @@ impl App {
                 Message::Inspect(p.id.clone(), finish.into())
             })
             .into()
+    }
+
+    fn tile_price(&self, cents: i64, date: &str) -> Element<'_, Message> {
+        let price = self.price_label(cents);
+        tooltip(
+            text(self.fmt("tile-price", &[("price", price)])).size(11),
+            text(self.fmt("price-trend-date", &[("date", date.to_owned())])).size(12),
+            tooltip::Position::Bottom,
+        )
+        .gap(5)
+        .padding(7)
+        .delay(Duration::from_millis(220))
+        .style(container::bordered_box)
+        .into()
+    }
+
+    fn tile_tab(&self, badge: Badge, label: &str, height: f32) -> Element<'_, Message> {
+        let side = (height - 3.0).min(14.0);
+        let glyph = image(self.summary_icons.get(badge))
+            .width(side)
+            .height(side);
+        tooltip(
+            container(glyph)
+                .center_x(23)
+                .center_y(height)
+                .style(|theme: &Theme| {
+                    let palette = theme.extended_palette();
+                    container::Style {
+                        background: Some(palette.background.weak.color.into()),
+                        border: iced::Border {
+                            color: palette.background.strong.color,
+                            width: 1.0,
+                            radius: iced::border::left(3).right(8),
+                        },
+                        ..Default::default()
+                    }
+                }),
+            text(self.l.t(label)).size(13),
+            tooltip::Position::Right,
+        )
+        .gap(5)
+        .padding(7)
+        .delay(Duration::from_millis(220))
+        .style(container::bordered_box)
+        .into()
+    }
+
+    fn tile_mana_cost<'a>(&'a self, p: &'a Printing) -> Option<Element<'a, Message>> {
+        let costs: Vec<_> = p
+            .mana_costs
+            .as_ref()?
+            .iter()
+            .map(|cost| cost.trim())
+            .filter(|cost| !cost.is_empty())
+            .collect();
+        if costs.is_empty() {
+            return None;
+        }
+        let rows = costs.iter().enumerate().map(|(i, &cost)| {
+            let mut chips = Row::new().align_y(Alignment::Center).spacing(2);
+            if i > 0 {
+                chips = chips.push(text("//").size(11));
+            }
+            for symbol in cost
+                .strip_prefix('{')
+                .and_then(|cost| cost.strip_suffix('}'))
+                .unwrap_or(cost)
+                .split("}{")
+            {
+                if let Some(badge) = CardColor::from_scryfall(symbol)
+                    .map(|color| Badge::Color(Some(color)))
+                    .or_else(|| (symbol == "C").then_some(Badge::Color(None)))
+                {
+                    chips = chips.push(image(self.summary_icons.get(badge)).width(14).height(14));
+                } else {
+                    chips = chips.push(
+                        container(
+                            text(symbol)
+                                .font(brand::TITLE_FONT)
+                                .size(11)
+                                .line_height(1.0),
+                        )
+                        .width(if symbol.len() == 1 {
+                            Length::Fixed(14.0)
+                        } else {
+                            Length::Shrink
+                        })
+                        .height(14)
+                        .padding([0, 3])
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .style(mana_chip),
+                    );
+                }
+            }
+            chips
+                .wrap()
+                .align_x(iced::alignment::Horizontal::Right)
+                .into()
+        });
+        Some(
+            tooltip(
+                Column::with_children(rows)
+                    .align_x(Alignment::End)
+                    .spacing(2),
+                column![
+                    text(self.l.t("detail-mana-cost"))
+                        .font(brand::TITLE_FONT)
+                        .size(13),
+                    text(costs.join(" // ")).size(13),
+                ],
+                tooltip::Position::Bottom,
+            )
+            .gap(5)
+            .padding(7)
+            .delay(Duration::from_millis(220))
+            .style(container::bordered_box)
+            .into(),
+        )
     }
 
     fn badge(&self, badge: Badge, label: &str) -> Element<'_, Message> {
@@ -2718,6 +2953,13 @@ impl App {
                     .collect::<Vec<_>>()
                     .join("\n\n"),
             },
+            DetailField::ManaCosts => p.mana_costs.as_ref().map_or_else(String::new, |costs| {
+                if costs.iter().all(String::is_empty) {
+                    self.l.t("detail-no-mana-cost")
+                } else {
+                    costs.join(" // ")
+                }
+            }),
             DetailField::Rarity => p
                 .rarity
                 .map_or_else(String::new, |r| self.l.t(rarity_label(r))),
@@ -2760,6 +3002,7 @@ impl App {
                     DetailField::Artists => "detail-artists",
                     DetailField::ReleaseYear => "detail-release-year",
                     DetailField::OracleText => "detail-oracle-text",
+                    DetailField::ManaCosts => "detail-mana-cost",
                     DetailField::Rarity => "detail-rarity",
                     DetailField::Colors => "detail-colors",
                     DetailField::Factions => "detail-factions",
@@ -2987,10 +3230,14 @@ impl App {
             && p.finishes.contains(&self.detail_finish)
     }
 
-    fn trend_quote_view(&self, cents: i64, date: &str) -> Element<'_, Message> {
+    fn price_label(&self, cents: i64) -> String {
         let amount = format!("{}.{:02}", cents / 100, cents % 100);
+        self.fmt("price-eur", &[("amount", amount)])
+    }
+
+    fn trend_quote_view(&self, cents: i64, date: &str) -> Element<'_, Message> {
         column![
-            text(self.fmt("price-eur", &[("amount", amount)])).size(23),
+            text(self.price_label(cents)).size(23),
             text(self.fmt("price-trend-date", &[("date", date.into())])).size(11),
         ]
         .spacing(2)
@@ -3175,21 +3422,25 @@ impl App {
             .into_iter()
             .flatten()
             .copied();
-        let badges = printing_badges(p)
-            .chain(finish_badge(&self.detail_finish))
-            .map(|(badge, label)| self.badge(badge, label));
-        let tags = factions.fold(
-            Row::with_children(badges)
-                .spacing(6)
-                .align_y(Alignment::Center),
-            |row, label| {
-                row.push(
-                    container(text(label.to_owned()).size(13))
-                        .padding([4, 8])
-                        .style(container::rounded_box),
-                )
-            },
-        );
+        let badges =
+            finish_badges(p, &self.detail_finish).map(|(badge, label)| self.badge(badge, label));
+        let mut tags = Row::with_children(badges)
+            .spacing(6)
+            .align_y(Alignment::Center);
+        if self.detail_finish == "foil" {
+            tags = tags.push(
+                container(text(self.l.t("foil")).size(13))
+                    .padding([4, 8])
+                    .style(container::rounded_box),
+            );
+        }
+        let tags = factions.fold(tags, |row, label| {
+            row.push(
+                container(text(label.to_owned()).size(13))
+                    .padding([4, 8])
+                    .style(container::rounded_box),
+            )
+        });
         let name = if reference_art {
             &p.name
         } else {
@@ -3232,7 +3483,7 @@ impl App {
             (p.rarity.is_some()
                 || !p.card_types.is_empty()
                 || p.colors.is_some()
-                || finish_badge(&self.detail_finish).is_some()
+                || matches!(self.detail_finish.as_str(), "foil" | "etched")
                 || by_number.contains_key(p.number.as_str()))
             .then(|| tags.wrap()),
         )
@@ -3258,19 +3509,24 @@ impl App {
             .push_maybe(self.detail_faction_editor(c, p))
             .spacing(8)
             .width(Length::Fill);
-        let art =
-            column![self.art_view(p, 370.0, &self.detail_finish, card_rim::Motion::Continuous)]
-                .push_maybe(self.art_credit(p))
-                .push_maybe(show_image_language.then(|| {
-                    text(self.fmt(
-                        "representative-image",
-                        &[("language", self.l.language(&p.lang))],
-                    ))
-                    .size(12)
-                }))
-                .spacing(7)
-                .width(270)
-                .align_x(Alignment::Center);
+        let art = column![self.art_view(
+            p,
+            370.0,
+            &self.detail_finish,
+            card_rim::Motion::Continuous,
+            None
+        )]
+        .push_maybe(self.art_credit(p))
+        .push_maybe(show_image_language.then(|| {
+            text(self.fmt(
+                "representative-image",
+                &[("language", self.l.language(&p.lang))],
+            ))
+            .size(12)
+        }))
+        .spacing(7)
+        .width(270)
+        .align_x(Alignment::Center);
         let mut details = stack![row![art, right].spacing(24)];
         if matches!(self.detail_panel, DetailPanel::Actions) {
             details =
@@ -3301,6 +3557,16 @@ fn unix_seconds() -> i64 {
 
 fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::from_rgb8(r, g, b)
+}
+
+fn mana_chip(theme: &Theme) -> container::Style {
+    let accent = theme.extended_palette().background.strong;
+    container::Style {
+        text_color: Some(accent.text),
+        background: Some(accent.color.into()),
+        border: iced::border::rounded(7),
+        ..Default::default()
+    }
 }
 
 fn card_surface(theme: &Theme, status: button::Status) -> button::Style {
@@ -3354,7 +3620,331 @@ fn make_qr(pairing: &receive::Pairing) -> Option<image::Handle> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::{
+        Rectangle,
+        advanced::widget::{Id, Operation},
+    };
     use sleeveleaf::sources::PriceSnapshot;
+
+    #[derive(Default)]
+    struct VisibleText(HashMap<String, Rectangle>);
+
+    impl Operation for VisibleText {
+        fn traverse(&mut self, traverse: &mut dyn FnMut(&mut dyn Operation)) {
+            traverse(self);
+        }
+
+        fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+            self.0.insert(text.to_owned(), bounds);
+        }
+    }
+
+    #[test]
+    fn gallery_copy_count_stays_in_the_artwork_corner() -> anyhow::Result<()> {
+        use iced::advanced::{
+            Shell, clipboard,
+            layout::{Layout, Limits},
+            renderer::Headless,
+            widget::Tree,
+        };
+        use iced::{Event, Size, mouse};
+
+        let tmp = tempfile::tempdir()?;
+        let (mut app, _) = App::open_at(tmp.path().join("copies.db"), tmp.path().join("art"), true);
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "lamp", "set": "demo", "number": "1", "name": "Paper Lantern",
+                 "lang": "en", "finishes": ["nonfoil", "foil"],
+                 "image": "https://cards.scryfall.io/example.jpg"}
+            ]
+        }))?;
+        let printing = catalog
+            .printing("lamp")
+            .ok_or_else(|| anyhow::anyhow!("lamp"))?;
+        app.art.insert(
+            "lamp".into(),
+            image::Handle::from_rgba(80, 120, vec![255; 80 * 120 * 4]),
+        );
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .ok_or_else(|| anyhow::anyhow!("no headless renderer"))?;
+
+        for (finish, quantity, width, reference_art, collection) in [
+            ("nonfoil", 1, 220.0, false, false),
+            ("foil", 12, 340.0, true, true),
+        ] {
+            let mut tile = app.tile(
+                FinishCard {
+                    catalog: &catalog,
+                    printing,
+                    finish,
+                    quantity,
+                    last_added_at: None,
+                    reference_art,
+                },
+                collection,
+            );
+            let mut tree = Tree::new(tile.as_widget());
+            let widget = tile.as_widget_mut();
+            let node = widget.layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(width, 400.0)),
+            );
+            let mut visible = VisibleText::default();
+            widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
+
+            let badge = visible
+                .0
+                .get(&quantity.to_string())
+                .ok_or_else(|| anyhow::anyhow!("missing copy badge"))?;
+            let title = visible
+                .0
+                .get("Paper Lantern")
+                .ok_or_else(|| anyhow::anyhow!("missing card title"))?;
+            let art_width = if finish == "foil" { 132.0 } else { 140.0 };
+            let art_left = (width - art_width) / 2.0;
+            assert!((art_left..art_left + 24.0).contains(&badge.x), "{badge:?}");
+            assert!(
+                (10.0..46.0).contains(&(badge.y - (title.y + title.height))),
+                "{badge:?}"
+            );
+            assert!(badge.height >= 19.0, "{badge:?}");
+            assert!(!visible.0.contains_key(&app.count(quantity)));
+            assert_eq!(visible.0.contains_key("Reference art"), reference_art);
+            assert_eq!(visible.0.contains_key("Paper Garden"), collection);
+
+            let mut messages = Vec::new();
+            for event in [
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                widget.update(
+                    &mut tree,
+                    &Event::Mouse(event),
+                    Layout::new(&node),
+                    mouse::Cursor::Available(badge.center()),
+                    &renderer,
+                    &mut clipboard::Null,
+                    &mut Shell::new(&mut messages),
+                    &node.bounds(),
+                );
+            }
+            assert!(match messages.as_slice() {
+                [Message::InspectCollection(set, id, selected)] => {
+                    collection && set == "demo" && id == "lamp" && selected == finish
+                }
+                [Message::Inspect(id, selected)] =>
+                    !collection && id == "lamp" && selected == finish,
+                _ => false,
+            });
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn gallery_title_shows_cost_symbols_only_when_the_card_has_a_cost() -> anyhow::Result<()> {
+        use iced::Size;
+        use iced::advanced::{
+            layout::{Layout, Limits},
+            renderer::Headless,
+            widget::Tree,
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let (app, _) = App::open_at(tmp.path().join("copies.db"), tmp.path().join("art"), true);
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "p", "set": "demo", "number": "1", "name": "Lantern",
+                 "lang": "en", "finishes": ["etched"], "rarity": "rare",
+                 "card_types": ["artifact", "creature"], "colors": ["red", "blue"],
+                 "mana_costs": ["{X}{R}{U/P}", "{0}"]},
+                {"id": "split", "set": "demo", "number": "2",
+                 "name": "Storm Journal // Sudden Discovery",
+                 "lang": "en", "finishes": ["nonfoil"], "rarity": "rare",
+                 "image": "https://cards.scryfall.io/example.jpg",
+                 "mana_costs": ["{X}{R}{U/P}", "{0}"]},
+                {"id": "land", "set": "demo", "number": "3", "name": "Hill",
+                 "lang": "en", "finishes": ["nonfoil"], "card_types": ["land"],
+                 "mana_costs": [""]},
+                {"id": "manual", "set": "demo", "number": "4", "name": "Found Card",
+                 "lang": "en", "finishes": ["nonfoil"]}
+            ]
+        }))?;
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .ok_or_else(|| anyhow::anyhow!("no headless renderer"))?;
+
+        for printing in &catalog.printings {
+            let finish = printing.finishes.first().map_or("nonfoil", String::as_str);
+            let wrap = printing.id == "split";
+            let mut tile = app.tile(
+                FinishCard {
+                    catalog: &catalog,
+                    printing,
+                    finish,
+                    quantity: 3,
+                    last_added_at: None,
+                    reference_art: wrap,
+                },
+                true,
+            );
+            let mut tree = Tree::new(tile.as_widget());
+            let widget = tile.as_widget_mut();
+            let node = widget.layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(194.0, 334.0)),
+            );
+            let mut visible = VisibleText::default();
+            widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
+
+            for symbol in ["X", "U/P", "//", "0"] {
+                let position = visible.0.get(symbol);
+                assert_eq!(position.is_some(), printing.id == "p" || wrap, "{symbol}");
+                if let Some(position) = position {
+                    let name = visible
+                        .0
+                        .get(&printing.name)
+                        .ok_or_else(|| anyhow::anyhow!("missing title"))?;
+                    let art = visible
+                        .0
+                        .get("3")
+                        .ok_or_else(|| anyhow::anyhow!("missing copy badge"))?;
+                    assert!(
+                        position.x > name.x + name.width && position.y < art.y,
+                        "{symbol} at {position:?}"
+                    );
+                }
+            }
+            if wrap {
+                let reference = visible
+                    .0
+                    .get("Reference art")
+                    .ok_or_else(|| anyhow::anyhow!("missing reference label"))?;
+                let set = visible
+                    .0
+                    .get("Paper Garden")
+                    .ok_or_else(|| anyhow::anyhow!("missing set label"))?;
+                assert!(reference.height > 0.0 && set.y < reference.y);
+                assert!(set.height > 0.0 && set.y + set.height <= node.bounds().height);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn gallery_shows_the_saved_unit_price_below_the_set_year_without_color_tabs()
+    -> anyhow::Result<()> {
+        use iced::Size;
+        use iced::advanced::{
+            layout::{Layout, Limits},
+            renderer::Headless,
+            widget::Tree,
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        Store::open(&path)?.save_prices(&PriceSnapshot {
+            date: "2001-02-03".into(),
+            quotes: vec![
+                sources::Quote {
+                    id: 8,
+                    finish: "nonfoil",
+                    cents: 125,
+                },
+                sources::Quote {
+                    id: 8,
+                    finish: "foil",
+                    cents: 299,
+                },
+            ],
+        })?;
+        let (app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "release_year": 1996, "printings": [
+                {"id": "p", "set": "demo", "number": "1", "name": "Lantern",
+                 "lang": "en", "marketplace_id": 8, "rarity": "rare", "release_year": 2001,
+                 "card_types": ["artifact"], "colors": ["red"], "mana_costs": ["{1}{R}"],
+                 "finishes": ["nonfoil", "foil", "etched"]}
+            ]
+        }))?;
+        let printing = catalog
+            .printing("p")
+            .ok_or_else(|| anyhow::anyhow!("missing printing"))?;
+        assert_eq!(
+            gallery_badges(printing, "etched")
+                .map(|(badge, _)| badge)
+                .collect::<Vec<_>>(),
+            [
+                Badge::Rarity(Rarity::Rare),
+                Badge::Type(CardType::Artifact),
+                Badge::Etched
+            ]
+        );
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .ok_or_else(|| anyhow::anyhow!("no headless renderer"))?;
+
+        for (finish, cents) in [
+            ("nonfoil", Some(125)),
+            ("foil", Some(299)),
+            ("etched", None),
+        ] {
+            let mut tile = app.tile(
+                FinishCard {
+                    catalog: &catalog,
+                    printing,
+                    finish,
+                    quantity: 3,
+                    last_added_at: None,
+                    reference_art: false,
+                },
+                true,
+            );
+            let mut tree = Tree::new(tile.as_widget());
+            let widget = tile.as_widget_mut();
+            let node = widget.layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(194.0, 334.0)),
+            );
+            let mut visible = VisibleText::default();
+            widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
+            let name = visible
+                .0
+                .get("Lantern")
+                .ok_or_else(|| anyhow::anyhow!("missing title"))?;
+            let set = visible
+                .0
+                .iter()
+                .find(|(label, _)| {
+                    label.replace(['\u{2068}', '\u{2069}'], "") == "Paper Garden · 1996"
+                })
+                .map(|(_, bounds)| bounds)
+                .ok_or_else(|| anyhow::anyhow!("missing set year"))?;
+            assert!(name.y + 150.0 < set.y);
+            for quoted in [125, 299] {
+                let price = visible
+                    .0
+                    .get(&app.fmt("tile-price", &[("price", app.price_label(quoted))]));
+                assert_eq!(price.is_some(), cents == Some(quoted));
+                if let Some(price) = price {
+                    assert!(price.y >= set.y + set.height && price.height < set.height);
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn gallery_sort_uses_saved_finish_prices_and_keeps_search_and_defaults() -> anyhow::Result<()> {
@@ -3726,6 +4316,7 @@ mod tests {
                     colors: None,
                     factions: vec![],
                     oracle_text: None,
+                    mana_costs: None,
                     artists: vec![],
                     release_year: None,
                 },
@@ -3954,6 +4545,63 @@ mod tests {
     }
 
     #[test]
+    fn collection_and_set_stat_labels_stay_independent_of_gallery_filters() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        for (code, finish, quantity, colors) in [
+            ("demo", "foil", 1, vec!["red"]),
+            ("other", "nonfoil", 2, vec![]),
+        ] {
+            let catalog: Catalog = serde_json::from_value(serde_json::json!({
+                "code": code, "name": code, "printings": [{
+                    "id": code, "set": code, "number": "1", "name": "Paper Card",
+                    "lang": "en", "finishes": [finish], "colors": colors
+                }]
+            }))?;
+            store.cache_full_set(catalog.clone())?;
+            store.apply(
+                &catalog,
+                &Batch {
+                    id: uuid::Uuid::new_v4(),
+                    set: code.into(),
+                    entries: vec![Entry {
+                        printing_id: code.into(),
+                        language: "en".into(),
+                        finish: finish.into(),
+                        quantity,
+                    }],
+                },
+            )?;
+        }
+        let (mut app, _) = App::open_at(path, tmp.path().join("images"), true);
+        let labels = |app: &App, summary: &CollectionSummary| {
+            app.summary_counts(summary)
+                .map(|label| label.replace(['\u{2068}', '\u{2069}'], ""))
+        };
+        let _ = app.update(Message::Search("never matches".into()));
+        assert!(app.collection_cards().is_empty());
+        assert_eq!(
+            labels(&app, &app.collection_summary),
+            ["2 unique cards", "3 copies total", "1 foil"]
+        );
+        assert_eq!(app.collection_summary.colorless, 2);
+        let _ = app.view();
+
+        let _ = app.update(Message::OpenSavedSet("demo".into()));
+        let _ = app.update(Message::Search("never matches".into()));
+        assert!(app.album_cards().is_empty());
+        assert_eq!(
+            labels(&app, &app.summary),
+            ["1 unique card", "1 copy total", "1 foil"]
+        );
+        assert_eq!(app.summary.of_color(CardColor::Red), 1);
+        assert_eq!(app.summary.colorless, 0);
+        let _ = app.view();
+        Ok(())
+    }
+
+    #[test]
     fn collection_gallery_keeps_filters_on_return_from_card_details() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("collection.sqlite3");
@@ -3973,12 +4621,14 @@ mod tests {
             colors: Some(vec![]),
             factions: vec![],
             oracle_text: None,
+            mana_costs: None,
             artists: vec![],
             release_year: None,
         };
         let demo = Catalog {
             code: "demo".into(),
             name: "Paper Garden".into(),
+            release_year: None,
             printings: vec![
                 printing("en-47a", "en", None),
                 printing("de-47a", "de", Some("Papierlaterne")),
@@ -4078,6 +4728,7 @@ mod tests {
         let catalog = Catalog {
             code: "demo".into(),
             name: "Paper Garden".into(),
+            release_year: None,
             printings: vec![Printing {
                 id: "en-1".into(),
                 set: "demo".into(),
@@ -4093,6 +4744,7 @@ mod tests {
                 colors: None,
                 factions: vec![],
                 oracle_text: None,
+                mana_costs: None,
                 artists: vec![],
                 release_year: None,
             }],
@@ -4200,12 +4852,14 @@ mod tests {
             colors: None,
             factions: vec![],
             oracle_text: None,
+            mana_costs: None,
             artists: vec![],
             release_year: None,
         };
         let catalog = Catalog {
             code: "demo".into(),
             name: "Paper Garden".into(),
+            release_year: None,
             printings: vec![
                 make(
                     "en-1",
@@ -4726,12 +5380,14 @@ mod tests {
             colors: None,
             factions: vec![],
             oracle_text: None,
+            mana_costs: None,
             artists: vec![],
             release_year: None,
         };
         Store::open(&path)?.save_catalog(&Catalog {
             code: "demo".into(),
             name: "Paper Garden".into(),
+            release_year: None,
             printings: vec![
                 make("en-47a", "en", "47a"),
                 make("ja-47a", "ja", "47a"),

@@ -47,6 +47,8 @@ card-data-settings = Refresh the details of saved cards in the current set.
 detail-artists = Artist credit
 detail-release-year = Release year
 detail-oracle-text = English Oracle text
+detail-mana-cost = Mana cost
+detail-no-mana-cost = No mana cost
 detail-rarity = Rarity
 detail-colors = Colors
 detail-factions = Catalog factions
@@ -64,7 +66,10 @@ empty-library = Nothing in this view yet.
 empty-collection-body = Use Add cards to save the cards you own.
 filter-any-set = Any set
 filter-no-set = No set recorded
-tile-reference-copies = { $copies } · Reference art
+tile-copy-quantity = { $count }
+tile-price = { $price } / copy
+set-name-year = { $name } · { $year }
+tile-reference-art = Reference art
 search-album = Find a card or collector number
 sort-recent = Recently added
 sort-number = Collector number
@@ -152,19 +157,31 @@ search-draft = Type a name or collector number
 add-cards = Add cards
 receive-android = Receive from Android
 progress = { $owned } of { $total } collector numbers
+summary-unique-total =
+    { $count ->
+        [one] { $count } unique card
+       *[other] { $count } unique cards
+    }
 summary-copy-total =
     { $count ->
         [one] { $count } copy total
        *[other] { $count } copies total
+    }
+summary-foil-total =
+    { $count ->
+        [one] { $count } foil
+       *[other] { $count } foils
     }
 summary-value = Saved estimate { $price }
 summary-value-partial = Saved estimate { $price } · { $priced } of { $total } copies priced
 summary-value-unavailable = No saved prices
 summary-by-type = BY TYPE
 summary-by-rarity = BY RARITY
+summary-by-color = BY COLOR
 summary-spells = Instants & sorceries
 summary-unknown-type = Unknown type
 summary-unknown-rarity = Unknown rarity
+summary-unknown-color = Unknown color
 summary-count = { $count }
 summary-bucket = { $category } · { $count }
 card-number = #{ $number }

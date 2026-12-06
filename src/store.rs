@@ -69,6 +69,7 @@ pub enum DetailField {
     Artists,
     ReleaseYear,
     OracleText,
+    ManaCosts,
     Rarity,
     Colors,
     Factions,
@@ -115,6 +116,7 @@ fn merge_details(
     field!(artists, Artists, is_empty);
     field!(release_year, ReleaseYear, is_none);
     field!(oracle_text, OracleText, is_none);
+    field!(mana_costs, ManaCosts, is_none);
     field!(rarity, Rarity, is_none);
     field!(colors, Colors, is_none);
     field!(factions, Factions, is_empty);
@@ -315,6 +317,7 @@ impl Store {
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(previous) = Self::read_set(&tx, &fetched.code)? {
+            fetched.release_year = previous.catalog.release_year.or(fetched.release_year);
             let existing: HashSet<_> = fetched.printings.iter().map(|p| p.id.clone()).collect();
             fetched.printings.extend(
                 previous
@@ -347,6 +350,7 @@ impl Store {
             catalog: Catalog {
                 code: p.set.clone(),
                 name: card.set_name.clone(),
+                release_year: None,
                 printings: vec![],
             },
             complete: false,
@@ -357,6 +361,10 @@ impl Store {
             set.catalog.name.clone_from(&card.set_name);
         }
         if let Some(cached) = set.catalog.printings.iter_mut().find(|row| row.id == p.id) {
+            if cached.mana_costs.is_none() && p.mana_costs.is_some() {
+                cached.mana_costs.clone_from(&p.mana_costs);
+                changed_printing = true;
+            }
             if cached.marketplace_id.is_none() && p.marketplace_id.is_some() {
                 cached.marketplace_id = p.marketplace_id;
                 changed_printing = true;
@@ -427,6 +435,7 @@ impl Store {
                     catalog: Catalog {
                         code: printing.set.clone(),
                         name: String::new(),
+                        release_year: None,
                         printings: vec![],
                     },
                     complete: false,
@@ -565,6 +574,7 @@ impl Store {
                 colors: None,
                 factions: vec![],
                 oracle_text: None,
+                mana_costs: None,
                 artists: vec![],
                 release_year: None,
             },
@@ -584,6 +594,22 @@ impl Store {
 
     pub fn refresh_card_details(&mut self, fetched: &Catalog) -> Result<DetailRefresh> {
         self.update_card_details(fetched, None)
+    }
+
+    pub fn fill_set_year(&mut self, code: &str, year: u16) -> Result<bool> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let Some(mut set) = Self::read_set(&tx, code)? else {
+            return Ok(false);
+        };
+        if set.catalog.release_year.is_some() {
+            return Ok(false);
+        }
+        set.catalog.release_year = Some(year);
+        Self::write_set(&tx, &set.catalog, set.complete)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn replace_card_details(
@@ -607,8 +633,11 @@ impl Store {
             complete,
         } = Self::read_set(&tx, &fetched.code)?.context("no loaded catalog")?;
         let by_id: HashMap<_, _> = fetched.printings.iter().map(|p| (&p.id, p)).collect();
-        let mut found = false;
-        let mut changed = false;
+        let mut changed = cached.release_year.is_none() && fetched.release_year.is_some();
+        if changed {
+            cached.release_year = fetched.release_year;
+        }
+        let mut found = changed;
         let mut conflicts = Vec::new();
         // Only enrich the already stored printings, so this cannot remove a
         // printing referenced by the user's collection or Android outbox.
@@ -1186,6 +1215,7 @@ mod tests {
         store.cache_full_set(Catalog {
             code: "new".into(),
             name: card.set_name.clone(),
+            release_year: None,
             printings: vec![fetched_printing],
         })?;
         let mut reopened = Store::open(&path)?;
@@ -1268,6 +1298,60 @@ mod tests {
         assert_eq!(reopened.apply(&refreshed, &batch)?, Receipt::Duplicate);
         assert_eq!(reopened.copies()?, batch.entries);
         assert_eq!(progress(&refreshed, &batch.entries), (1, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn set_year_survives_reopen_and_a_reload_without_set_metadata() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        let old = catalog();
+        store.save_catalog(&old)?;
+        assert!(store.fill_set_year(&old.code, 1996)?);
+        assert!(!store.fill_set_year(&old.code, 2001)?);
+        store.cache_full_set(old.clone())?;
+        let reopened = Store::open(&path)?.catalog()?.context("saved set")?;
+        assert_eq!(reopened.release_year, Some(1996));
+        assert_eq!(reopened.printings, old.printings);
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_caches_new_mana_costs_but_reviews_differences() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        let mut imported = catalog();
+        store.save_catalog(&imported)?;
+        imported.printings[0].mana_costs = Some(vec!["{0}".into()]);
+        imported.printings[1].mana_costs = Some(vec![String::new()]);
+        assert!(store.refresh_card_details(&imported)?.conflicts.is_empty());
+
+        let cached = Store::open(&path)?.catalog()?.context("saved costs")?;
+        assert_eq!(
+            cached.printings[0].mana_costs,
+            imported.printings[0].mana_costs
+        );
+        assert_eq!(
+            cached.printings[1].mana_costs,
+            imported.printings[1].mana_costs
+        );
+        imported.printings[0].mana_costs = None;
+        imported.printings[1].mana_costs = Some(vec!["{2}".into()]);
+        let review = store.refresh_card_details(&imported)?;
+        assert_eq!(review.catalog, cached);
+        assert_eq!(review.conflicts.len(), 1);
+        assert_eq!(review.conflicts[0].fields, [DetailField::ManaCosts]);
+        let replaced = store.replace_card_details(&imported, &review.conflicts)?;
+        assert_eq!(
+            replaced.catalog.printings[0].mana_costs,
+            cached.printings[0].mana_costs
+        );
+        assert_eq!(
+            replaced.catalog.printings[1].mana_costs,
+            imported.printings[1].mana_costs
+        );
         Ok(())
     }
 

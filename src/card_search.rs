@@ -392,6 +392,7 @@ impl App {
                     finish: selection.finish.clone(),
                     quantity: selection.quantity,
                 };
+                let set = selection.card.printing.set.clone();
                 if self.db.as_mut().is_some_and(|db| {
                     db.add_printing(&selection.card, uuid::Uuid::new_v4(), entry)
                         .is_ok()
@@ -401,7 +402,11 @@ impl App {
                     if self.reload_inventory() {
                         self.notice = Some("printing-saved");
                     }
-                    return Task::batch([self.load_art(), self.schedule_prices()]);
+                    return Task::batch([
+                        self.load_art(),
+                        self.schedule_prices(),
+                        self.fetch_missing_set_year(&set),
+                    ]);
                 }
                 self.notice = Some("printing-save-error");
             }

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 const SCRYFALL_CARDS: &str = "https://api.scryfall.com/cards";
 const SCRYFALL: &str = "https://api.scryfall.com/cards/search";
+const SCRYFALL_SETS: &str = "https://api.scryfall.com/sets";
 const CARDMARKET: &str =
     "https://downloads.s3.cardmarket.com/productCatalog/priceGuide/price_guide_1.json";
 const MAX_PAGES: usize = 80;
@@ -145,9 +146,15 @@ pub async fn fetch_cached_details(catalog: Catalog) -> Result<Catalog> {
     // supply missing Oracle and price metadata for exact localized matches.
     resolve_market_ids(&mut printings);
     fill_missing_oracle_text(&mut printings);
+    let release_year = if catalog.release_year.is_some() {
+        catalog.release_year
+    } else {
+        fetch_set_year(&catalog.code).await
+    };
     Ok(Catalog {
         code: catalog.code,
         name: catalog.name,
+        release_year,
         printings,
     })
 }
@@ -176,6 +183,7 @@ struct Card {
     colors: Option<Vec<String>>,
     watermark: Option<String>,
     oracle_text: Option<String>,
+    mana_cost: Option<String>,
     artist: Option<String>,
     released_at: Option<String>,
     image_uris: Option<Images>,
@@ -192,6 +200,7 @@ struct Images {
 struct Face {
     name: Option<String>,
     oracle_text: Option<String>,
+    mana_cost: Option<String>,
     artist: Option<String>,
     released_at: Option<String>,
     image_uris: Option<Images>,
@@ -218,6 +227,7 @@ impl Card {
             return None;
         }
         let oracle_text = self.english_oracle();
+        let mana_costs = self.mana_costs();
         let artists = self.artist_credits();
         let release_year = self.release_year();
         let colors = self.card_colors();
@@ -251,10 +261,27 @@ impl Card {
                 colors,
                 factions,
                 oracle_text,
+                mana_costs,
                 artists,
                 release_year,
             },
         })
+    }
+
+    fn mana_costs(&self) -> Option<Vec<String>> {
+        if !self.card_faces.is_empty()
+            && let Some(costs) = self
+                .card_faces
+                .iter()
+                .map(|face| face.mana_cost.as_deref().map(str::trim).map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        {
+            return Some(costs);
+        }
+        self.mana_cost
+            .as_deref()
+            .filter(|cost| self.card_faces.is_empty() || !cost.trim().is_empty())
+            .map(|cost| cost.split("//").map(str::trim).map(str::to_owned).collect())
     }
 
     fn artist_credits(&self) -> Vec<ArtistCredit> {
@@ -283,28 +310,11 @@ impl Card {
     }
 
     fn release_year(&self) -> Option<u16> {
-        fn year(date: &str) -> Option<u16> {
-            let bytes = date.as_bytes();
-            let [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = bytes else {
-                return None;
-            };
-            if ![y1, y2, y3, y4, m1, m2, d1, d2]
-                .into_iter()
-                .all(u8::is_ascii_digit)
-            {
-                return None;
-            }
-            let year: u16 = date.get(..4)?.parse().ok()?;
-            let month: u8 = date.get(5..7)?.parse().ok()?;
-            let day: u8 = date.get(8..)?.parse().ok()?;
-            (year > 0 && (1..=12).contains(&month) && (1..=31).contains(&day)).then_some(year)
-        }
-
-        self.released_at.as_deref().and_then(year).or_else(|| {
+        self.released_at.as_deref().and_then(date_year).or_else(|| {
             let mut years = self
                 .card_faces
                 .iter()
-                .map(|f| f.released_at.as_deref().and_then(year));
+                .map(|f| f.released_at.as_deref().and_then(date_year));
             let first = years.next().flatten()?;
             years.all(|other| other == Some(first)).then_some(first)
         })
@@ -520,12 +530,54 @@ fn matching_marketplace_product(printing: &Printing, english: &Card) -> Option<u
     .flatten()
 }
 
+fn valid_set_code(code: &str) -> bool {
+    (2..=8).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn date_year(date: &str) -> Option<u16> {
+    let [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = date.as_bytes() else {
+        return None;
+    };
+    if ![y1, y2, y3, y4, m1, m2, d1, d2]
+        .into_iter()
+        .all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let year: u16 = date.get(..4)?.parse().ok()?;
+    let month: u8 = date.get(5..7)?.parse().ok()?;
+    let day: u8 = date.get(8..)?.parse().ok()?;
+    (year > 0 && (1..=12).contains(&month) && (1..=31).contains(&day)).then_some(year)
+}
+
+fn parse_set_year(bytes: &[u8], code: &str) -> Option<u16> {
+    #[derive(Deserialize)]
+    struct SetInfo {
+        code: String,
+        released_at: Option<String>,
+    }
+    let info: SetInfo = serde_json::from_slice(bytes).ok()?;
+    (info.code == code).then_some(())?;
+    date_year(info.released_at.as_deref()?)
+}
+
+/// Optional enrichment. A missing set date or failed request must not
+/// block card additions or overwrite metadata already cached offline.
+pub async fn fetch_set_year(code: &str) -> Option<u16> {
+    if !valid_set_code(code) {
+        return None;
+    }
+    let req = client()
+        .ok()?
+        .get(format!("{SCRYFALL_SETS}/{code}"))
+        .timeout(Duration::from_secs(5));
+    let response = send_scryfall(req).await.ok()?.error_for_status().ok()?;
+    parse_set_year(&read_bounded(response, 100_000).await.ok()?, code)
+}
+
 pub async fn fetch_catalog(input: String) -> Result<Catalog> {
     let code = input.trim().to_ascii_lowercase();
-    ensure!(
-        (2..=8).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric()),
-        "invalid set code"
-    );
+    ensure!(valid_set_code(&code), "invalid set code");
     let req = client()?;
     let mut url = Url::parse(SCRYFALL)?;
     url.query_pairs_mut()
@@ -558,9 +610,11 @@ pub async fn fetch_catalog(input: String) -> Result<Catalog> {
             let name = name.context("no paper printings for this set")?;
             resolve_market_ids(&mut printings);
             fill_missing_oracle_text(&mut printings);
+            let release_year = fetch_set_year(&code).await;
             return Ok(Catalog {
                 code,
                 name,
+                release_year,
                 printings,
             });
         }
@@ -867,6 +921,68 @@ mod tests {
                 .paper_printing()
                 .is_none()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn set_year_uses_only_the_matching_sets_release_date() {
+        let data = br#"{"code":"demo","released_at":"1996-07-12"}"#;
+        assert_eq!(parse_set_year(data, "demo"), Some(1996));
+        assert_eq!(parse_set_year(data, "other"), None);
+        assert_eq!(
+            parse_set_year(br#"{"code":"demo","released_at":null}"#, "demo"),
+            None
+        );
+        assert_eq!(
+            parse_set_year(br#"{"code":"demo","released_at":"1996-50-12"}"#, "demo"),
+            None
+        );
+    }
+
+    #[test]
+    fn mana_cost_uses_symbols_in_face_order_and_distinguishes_empty_from_zero() -> Result<()> {
+        let card = serde_json::json!({
+            "id": "test", "set": "demo", "set_name": "Set Name", "name": "Paper Lantern",
+            "collector_number": "1", "lang": "de", "games": ["paper"],
+            "finishes": ["nonfoil"], "colors": ["G"], "cmc": 5
+        });
+        for (fields, expected) in [
+            (serde_json::json!({}), None),
+            (serde_json::json!({"mana_cost": ""}), Some(vec![""])),
+            (serde_json::json!({"mana_cost": "{0}"}), Some(vec!["{0}"])),
+            (
+                serde_json::json!({"mana_cost": "{X}{C}{2/U} // {W/P}"}),
+                Some(vec!["{X}{C}{2/U}", "{W/P}"]),
+            ),
+            (
+                serde_json::json!({
+                    "mana_cost": "",
+                    "card_faces": [{"mana_cost": "{3}{U}"}, {"mana_cost": ""}]
+                }),
+                Some(vec!["{3}{U}", ""]),
+            ),
+            (
+                serde_json::json!({
+                    "mana_cost": "",
+                    "card_faces": [{"mana_cost": "{3}{U}"}, {}]
+                }),
+                None,
+            ),
+        ] {
+            let mut input = card.clone();
+            input
+                .as_object_mut()
+                .context("test card")?
+                .extend(fields.as_object().context("test costs")?.clone());
+            let p = serde_json::from_value::<Card>(input)?
+                .paper_printing()
+                .context("paper card")?
+                .printing;
+            assert_eq!(
+                p.mana_costs,
+                expected.map(|v| v.into_iter().map(str::to_owned).collect())
+            );
+        }
         Ok(())
     }
 

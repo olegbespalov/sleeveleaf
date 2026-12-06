@@ -273,23 +273,33 @@ impl Mcp {
         let code = input.set.trim().to_ascii_lowercase();
         ensure!(!code.is_empty(), "set code required");
         let id = input.entry.printing_id.clone();
-        let (cached, prices_on) = tokio::task::spawn_blocking(move || -> Result<_> {
-            if !path.try_exists()? {
-                return Ok((None, false));
-            }
-            let db = Store::open_existing(&path, false)?;
-            let cached = db.set_catalog(&code)?.and_then(|set| {
-                set.catalog
-                    .printing(&id)
-                    .cloned()
-                    .map(|printing| CardMatch {
-                        set_name: set.catalog.name,
-                        printing,
-                    })
-            });
-            Ok((cached, db.setting("price-sync")?.as_deref() == Some("on")))
-        })
-        .await??;
+        let (cached, prices_on, has_set_year) =
+            tokio::task::spawn_blocking(move || -> Result<_> {
+                if !path.try_exists()? {
+                    return Ok((None, false, false));
+                }
+                let db = Store::open_existing(&path, false)?;
+                let set = db.set_catalog(&code)?;
+                let has_set_year = set
+                    .as_ref()
+                    .is_some_and(|s| s.catalog.release_year.is_some());
+                let cached = set.and_then(|set| {
+                    set.catalog
+                        .printing(&id)
+                        .cloned()
+                        .map(|printing| CardMatch {
+                            set_name: set.catalog.name,
+                            printing,
+                        })
+                });
+                Ok((
+                    cached,
+                    db.setting("price-sync")?.as_deref() == Some("on"),
+                    has_set_year,
+                ))
+            })
+            .await??;
+        let fetch_year = cached.is_none() && !has_set_year;
         let mut card = match cached {
             Some(card) => card,
             None => {
@@ -312,8 +322,16 @@ impl Mcp {
             // Pricing is optional. Offline or failed lookups must not lose copies.
             card.printing.marketplace_id = self.price_product(&card.printing).await.ok().flatten();
         }
+        let year = if fetch_year {
+            sources::fetch_set_year(&card.printing.set).await
+        } else {
+            None
+        };
         self.write_collection(move |db| {
             let receipt = db.add_printing(&card, input.batch_id, input.entry)?;
+            if let Some(year) = year {
+                let _ = db.fill_set_year(&card.printing.set, year);
+            }
             Ok(receipt_json(input.batch_id, receipt))
         })
         .await
@@ -436,6 +454,7 @@ fn printing_results(page: u32, result: PrintingPage, prices: Option<&SavedPrices
                 "language": p.lang, "finishes": p.finishes,
                 "rarity": p.rarity, "card_types": p.card_types, "colors": p.colors,
                 "artists": p.artists, "release_year": p.release_year,
+                "mana_costs": p.mana_costs,
             });
             if let Some((prices, product)) = prices.zip(p.marketplace_id) {
                 let quotes: Vec<_> = p
@@ -565,6 +584,7 @@ fn search(db: &Store, input: SearchCards) -> Result<Value> {
     Ok(json!({
         "set": catalog.code,
         "set_name": catalog.name,
+        "set_release_year": catalog.release_year,
         "total": matches.len(),
         "next_offset": (end < matches.len()).then_some(end),
         "cards": cards,
@@ -624,6 +644,7 @@ fn search_collection(
             if let Some(fields) = result.as_object_mut() {
                 fields.insert("set".into(), json!(catalog.code));
                 fields.insert("set_name".into(), json!(catalog.name));
+                fields.insert("set_release_year".into(), json!(catalog.release_year));
                 fields.insert("last_added_at".into(), json!(row.last_added_at));
                 fields.insert("finish".into(), json!(row.finish));
             }
@@ -678,6 +699,7 @@ fn search_row<'a>(
                 "finishes": p.finishes,
                 "artists": p.artists,
                 "release_year": p.release_year,
+                "mana_costs": p.mana_costs,
             })
         })
         .collect();
@@ -1102,6 +1124,44 @@ mod tests {
                 .call("search_cards", json!({"artist":"Front"}))
                 .await?;
             assert_eq!(no_partial["structuredContent"]["total"], 0);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn search_and_lookup_expose_mana_costs_per_printing() -> Result<()> {
+        protocol(async |mut client, path| {
+            let db = Store::open(&path)?;
+            let mut catalog = fixture::catalog();
+            let cost = json!(["{X}{W/U}", "{0}"]);
+            catalog.printings[0].mana_costs = Some(serde_json::from_value(cost.clone())?);
+            catalog.release_year = Some(1996);
+            db.save_catalog(&catalog)?;
+
+            let live = printing_results(
+                1,
+                PrintingPage {
+                    cards: vec![CardMatch {
+                        set_name: catalog.name.clone(),
+                        printing: catalog.printings[0].clone(),
+                    }],
+                    has_more: false,
+                },
+                None,
+            );
+            assert_eq!(live["printings"][0]["mana_costs"], cost);
+            let cached = client.call("search_cards", json!({"query": "47a"})).await?;
+            assert_eq!(cached["structuredContent"]["set_release_year"], 1996);
+            let variants = cached["structuredContent"]["cards"][0]["printings"]
+                .as_array()
+                .context("cached printings")?;
+            for (id, expected) in [("en-47a", cost), ("ja-47a", Value::Null)] {
+                let printing = variants
+                    .iter()
+                    .find(|p| p["printing_id"] == id)
+                    .context(id)?;
+                assert_eq!(printing.get("mana_costs"), Some(&expected));
+            }
             Ok(())
         })
     }

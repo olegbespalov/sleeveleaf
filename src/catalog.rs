@@ -1,6 +1,6 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -26,6 +26,10 @@ pub struct Printing {
     /// that have no rules text. Desktop cache only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oracle_text: Option<Vec<OracleSection>>,
+    /// Ordered Scryfall costs, one per face. An empty string is no cost,
+    /// distinct from an explicit {0} and from unavailable metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mana_costs: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artists: Vec<ArtistCredit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -137,6 +141,8 @@ pub enum CardColor {
 }
 
 impl CardColor {
+    pub const ALL: [Self; 5] = [Self::White, Self::Blue, Self::Black, Self::Red, Self::Green];
+
     pub fn from_scryfall(code: &str) -> Option<Self> {
         Some(match code {
             "W" => Self::White,
@@ -153,6 +159,8 @@ impl CardColor {
 pub struct Catalog {
     pub code: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_year: Option<u16>,
     pub printings: Vec<Printing>,
 }
 
@@ -209,12 +217,18 @@ impl ManualFinish {
 /// The album's owned copies, independently of gallery filters or set progress.
 #[derive(Debug, Default)]
 pub struct CollectionSummary {
+    pub unique_cards: u64,
     pub copies: u64,
+    pub foils: u64,
     pub instants_or_sorceries: u64,
     pub unknown_type: u64,
     pub unknown_rarity: u64,
+    pub multicolor: u64,
+    pub colorless: u64,
+    pub unknown_color: u64,
     by_type: HashMap<CardType, u64>,
     by_rarity: HashMap<Rarity, u64>,
+    by_color: HashMap<CardColor, u64>,
 }
 
 impl CollectionSummary {
@@ -228,14 +242,39 @@ impl CollectionSummary {
     ) -> Self {
         let printings: HashMap<_, _> = printings.into_iter().map(|p| (p.id.as_str(), p)).collect();
         let mut summary = Self::default();
+        let mut unique = HashSet::new();
         for entry in entries {
             let quantity = u64::from(entry.quantity);
+            if quantity == 0 {
+                continue;
+            }
             summary.copies += quantity;
+            if entry.finish == ManualFinish::Foil.key()
+                || entry.finish == ManualFinish::Etched.key()
+            {
+                summary.foils += quantity;
+            }
             let printing = printings.get(entry.printing_id.as_str());
+            // Use the gallery's set/number grouping across languages and finishes.
+            // Manual cards with no collector number already have an internal number.
+            let key = printing
+                .filter(|p| !p.number.is_empty())
+                .map_or((None, entry.printing_id.as_str()), |p| {
+                    (Some(p.set.as_str()), p.number.as_str())
+                });
+            if unique.insert(key) {
+                summary.unique_cards += 1;
+            }
             if let Some(rarity) = printing.and_then(|p| p.rarity) {
                 *summary.by_rarity.entry(rarity).or_default() += quantity;
             } else {
                 summary.unknown_rarity += quantity;
+            }
+            match printing.and_then(|p| p.colors.as_deref()) {
+                None => summary.unknown_color += quantity,
+                Some([]) => summary.colorless += quantity,
+                Some([color]) => *summary.by_color.entry(*color).or_default() += quantity,
+                Some(_) => summary.multicolor += quantity,
             }
             let types = printing.map_or(&[][..], |p| p.card_types.as_slice());
             if types.is_empty() {
@@ -261,6 +300,10 @@ impl CollectionSummary {
 
     pub fn of_rarity(&self, rarity: Rarity) -> u64 {
         self.by_rarity.get(&rarity).copied().unwrap_or_default()
+    }
+
+    pub fn of_color(&self, color: CardColor) -> u64 {
+        self.by_color.get(&color).copied().unwrap_or_default()
     }
 }
 
@@ -431,6 +474,7 @@ pub mod fixture {
                 heading: None,
                 text: "Synthetic Oracle text for a card fixture.".into(),
             }]),
+            mana_costs: None,
             artists: vec![ArtistCredit {
                 name: "Example Artist".into(),
                 face: None,
@@ -440,6 +484,7 @@ pub mod fixture {
         Catalog {
             code: "demo".into(),
             name: "Paper Garden".into(),
+            release_year: None,
             printings: vec![
                 make("en-47a", "en", "Paper Lantern", "47a"),
                 make("ja-47a", "ja", "紙のランタン", "47a"),
@@ -491,6 +536,44 @@ mod tests {
         assert_eq!(s.of_rarity(Rarity::Uncommon), 4);
         assert_eq!(s.unknown_rarity, 6);
         assert_eq!(CollectionSummary::from_entries(&c, &[]).copies, 0);
+    }
+
+    #[test]
+    fn summary_counts_unique_cards_and_distributes_copies_by_color() -> anyhow::Result<()> {
+        let printings: Vec<Printing> = serde_json::from_value(serde_json::json!([
+            {"id":"en-1","set":"demo","number":"1","name":"Flame","lang":"en","finishes":["nonfoil","foil"],"colors":["red"]},
+            {"id":"de-1","set":"demo","number":"1","name":"Flame","lang":"de","finishes":["etched"],"colors":["red"]},
+            {"id":"other-1","set":"other","number":"1","name":"Flame","lang":"en","finishes":["nonfoil"],"colors":["red"]},
+            {"id":"en-2","set":"demo","number":"2","name":"Steam","lang":"en","finishes":["nonfoil"],"colors":["blue","red"]},
+            {"id":"en-3","set":"demo","number":"3","name":"Glass","lang":"en","finishes":["nonfoil"],"colors":[]},
+            {"id":"manual:1","set":"demo","number":"manual:1","name":"Found Card","lang":"en","finishes":[]}
+        ]))?;
+        let entries = [
+            ("en-1", "en", "nonfoil", 2),
+            ("en-1", "en", "foil", 1),
+            ("de-1", "de", "etched", 3),
+            ("other-1", "en", "nonfoil", 1),
+            ("en-2", "en", "nonfoil", 4),
+            ("en-3", "en", "nonfoil", 1),
+            ("manual:1", "en", "nonfoil", 2),
+        ]
+        .map(|(id, lang, finish, quantity)| Entry {
+            printing_id: id.into(),
+            language: lang.into(),
+            finish: finish.into(),
+            quantity,
+        });
+        let summary = CollectionSummary::from_printings(&printings, &entries);
+        assert_eq!(
+            (summary.unique_cards, summary.copies, summary.foils),
+            (5, 14, 4)
+        );
+        assert_eq!(CardColor::ALL.map(|c| summary.of_color(c)), [0, 0, 0, 7, 0]);
+        assert_eq!(
+            (summary.multicolor, summary.colorless, summary.unknown_color),
+            (4, 1, 2)
+        );
+        Ok(())
     }
 
     #[test]
