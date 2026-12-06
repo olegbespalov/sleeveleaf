@@ -4,13 +4,13 @@ import android.app.Application
 import android.graphics.Bitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.util.UUID
 
 internal data class ScannerScreen(
     val draft: SavedDraft = SavedDraft(),
@@ -18,14 +18,10 @@ internal data class ScannerScreen(
     val busy: Boolean = true,
     val operational: Boolean = false,
     val notice: Int? = null,
-    val review: Review? = null,
+    val review: Review? = null
 )
 
-internal data class Review(
-    val candidates: List<Card>,
-    val photo: Bitmap? = null,
-    val edited: Int? = null,
-)
+internal data class Review(val candidates: List<Card>, val photo: Bitmap? = null, val edited: Int? = null)
 
 internal class ScannerModel(app: Application) : AndroidViewModel(app) {
     private val file = DraftFile(File(app.noBackupFilesDir, "scanner-draft.json"))
@@ -39,7 +35,7 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
             val value = withContext(Dispatchers.IO) { runCatching { file.read() } }
             mutable.value = value.fold(
                 { ScannerScreen(draft = it, busy = false, operational = true) },
-                { ScannerScreen(busy = false, notice = R.string.local_error) },
+                { ScannerScreen(busy = false, notice = R.string.local_error) }
             )
         }
     }
@@ -48,16 +44,28 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
         mutable.value = mutable.value.copy(busy = true)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { file.write(data) } }
-            mutable.value = if (result.isSuccess) mutable.value.copy(draft = data, busy = false, notice = notice, review = null)
-                else mutable.value.copy(busy = false, notice = R.string.local_error)
+            mutable.value =
+                if (result.isSuccess) {
+                    mutable.value.copy(draft = data, busy = false, notice = notice, review = null)
+                } else {
+                    mutable.value.copy(busy = false, notice = R.string.local_error)
+                }
             if (result.isSuccess) after?.invoke()
         }
     }
 
-    fun notice(message: Int) { mutable.value = mutable.value.copy(notice = message) }
+    fun notice(message: Int) {
+        mutable.value = mutable.value.copy(notice = message)
+    }
 
     fun pair(raw: String) = openPair { raw }
-    fun pair(bitmap: Bitmap) = openPair { try { readPairing(bitmap) } finally { bitmap.recycle() } }
+    fun pair(bitmap: Bitmap) = openPair {
+        try {
+            readPairing(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
+    }
 
     private fun openPair(decode: () -> String) {
         if (mutable.value.busy || !mutable.value.operational) return
@@ -96,13 +104,21 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
     fun scan(photo: Bitmap) {
         val s = mutable.value
         val index = s.draft.index
-        if (s.busy || s.draft.pending || index == null) { photo.recycle(); return }
+        if (s.busy || s.draft.pending || index == null) {
+            photo.recycle()
+            return
+        }
         mutable.value = s.copy(busy = true, notice = null)
         viewModelScope.launch {
-            val hits = withContext(Dispatchers.Default) { runCatching { ocr.read(photo, index, s.draft.preferredLanguage) } }
+            val hits = withContext(Dispatchers.Default) {
+                runCatching { ocr.read(photo, index, s.draft.preferredLanguage) }
+            }
                 .getOrDefault(emptyList())
-            mutable.value = mutable.value.copy(busy = false, review = Review(hits, photo),
-                notice = if (hits.isEmpty()) R.string.no_match else null)
+            mutable.value = mutable.value.copy(
+                busy = false,
+                review = Review(hits, photo),
+                notice = if (hits.isEmpty()) R.string.no_match else null
+            )
         }
     }
 
@@ -114,21 +130,39 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
         mutable.value = s.copy(review = Review(listOf(card), edited = row), notice = null)
     }
 
-    fun dismissReview() { mutable.value = mutable.value.copy(review = null, notice = null) }
+    fun dismissReview() {
+        mutable.value = mutable.value.copy(review = null, notice = null)
+    }
 
     fun confirm(card: Card, language: String, finish: String) {
         val s = mutable.value
         if (s.busy || s.draft.pending) return
         val index = s.draft.index ?: return
-        val correctLanguage = Matcher.language(language) ?: run { notice(R.string.unknown_language); return }
+        val correctLanguage = Matcher.language(language) ?: run {
+            notice(R.string.unknown_language)
+            return
+        }
         val exact = Matcher.localized(index, card, correctLanguage, finish)
-        if (finish !in exact.finishes) { notice(R.string.confirmation_copy); return }
+        if (finish !in exact.finishes) {
+            notice(R.string.confirmation_copy)
+            return
+        }
         val lines = s.draft.lines.toMutableList()
         val quantity = s.review?.edited?.let { lines.removeAt(it).quantity } ?: 1
-        val match = lines.indexOfFirst { it.printing == exact.id && it.language == correctLanguage && it.finish == finish }
-        if (match >= 0) lines[match] = lines[match].copy(quantity = (lines[match].quantity + quantity).coerceAtMost(1_000_000))
-        else if (lines.size < 1000) lines.add(DraftLine(exact.id, correctLanguage, finish, quantity))
-        else { notice(R.string.batch_limit); return }
+        val match = lines.indexOfFirst {
+            it.printing == exact.id && it.language == correctLanguage &&
+                it.finish == finish
+        }
+        if (match >=
+            0
+        ) {
+            lines[match] = lines[match].copy(quantity = (lines[match].quantity + quantity).coerceAtMost(1_000_000))
+        } else if (lines.size < 1000) {
+            lines.add(DraftLine(exact.id, correctLanguage, finish, quantity))
+        } else {
+            notice(R.string.batch_limit)
+            return
+        }
         save(s.draft.copy(lines = lines, preferredLanguage = correctLanguage, id = UUID.randomUUID().toString()))
     }
 
@@ -145,15 +179,24 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
     fun send() {
         val s = mutable.value
         if (s.busy || s.draft.lines.isEmpty()) return
-        val token = pairing ?: run { notice(R.string.pair_error); return }
+        val token = pairing ?: run {
+            notice(R.string.pair_error)
+            return
+        }
         val draft = s.draft.copy(pending = true)
         save(draft, R.string.waiting) {
             mutable.value = mutable.value.copy(busy = true)
             viewModelScope.launch {
                 val result = withContext(Dispatchers.IO) { runCatching { PairClient(token).send(draft) } }
                 when {
-                    result.isSuccess -> save(draft.copy(lines = emptyList(), pending = false,
-                        id = UUID.randomUUID().toString()), R.string.sent)
+                    result.isSuccess -> save(
+                        draft.copy(
+                            lines = emptyList(),
+                            pending = false,
+                            id = UUID.randomUUID().toString()
+                        ),
+                        R.string.sent
+                    )
                     result.exceptionOrNull() is BadBatch -> save(draft.copy(pending = false), R.string.send_rejected)
                     else -> {
                         pairing = null

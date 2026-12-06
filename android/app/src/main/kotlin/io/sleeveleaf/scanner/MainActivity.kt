@@ -19,12 +19,40 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,8 +77,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            val colors = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xFFA0CDAC))
-                else lightColorScheme(primary = Color(0xFF306546), background = Color(0xFFF6F8F3))
+            val colors = if (isSystemInDarkTheme()) {
+                darkColorScheme(primary = Color(0xFFA0CDAC))
+            } else {
+                lightColorScheme(primary = Color(0xFF306546), background = Color(0xFFF6F8F3))
+            }
             MaterialTheme(colorScheme = colors) { Surface(Modifier.fillMaxSize()) { ScannerApp(model) } }
         }
     }
@@ -71,7 +102,9 @@ private fun ScannerApp(model: ScannerModel) {
         requested = null
     }
     fun open(mode: Shoot) {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
             camera = mode
         } else {
             requested = mode
@@ -99,34 +132,61 @@ private fun ScannerApp(model: ScannerModel) {
     }
 
     if (manualPair) {
-        AlertDialog(onDismissRequest = { manualPair = false; payload = "" },
+        AlertDialog(
+            onDismissRequest = {
+                manualPair = false
+                payload = ""
+            },
             title = { Text(stringResource(R.string.pair_advanced)) },
-            text = { OutlinedTextField(payload, { payload = it.take(2048) }, label = { Text(stringResource(R.string.paste_pairing)) }) },
+            text = {
+                OutlinedTextField(payload, {
+                    payload = it.take(2048)
+                }, label = { Text(stringResource(R.string.paste_pairing)) })
+            },
             confirmButton = {
-                TextButton(onClick = { model.pair(payload.trim()); payload = ""; manualPair = false },
-                    enabled = payload.isNotBlank()) { Text(stringResource(R.string.connect)) }
-            }, dismissButton = {
-                TextButton(onClick = { payload = ""; manualPair = false }) { Text(stringResource(R.string.cancel)) }
-            })
+                TextButton(
+                    onClick = {
+                        model.pair(payload.trim())
+                        payload = ""
+                        manualPair = false
+                    },
+                    enabled = payload.isNotBlank()
+                ) { Text(stringResource(R.string.connect)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    payload = ""
+                    manualPair = false
+                }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
     }
 
-    Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(22.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(
+        Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
         Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineLarge)
         Text(stringResource(R.string.tagline), style = MaterialTheme.typography.bodyMedium)
         if (index == null) Text(stringResource(R.string.intro))
         if (index != null) {
-            Text(stringResource(R.string.set_label, index.code.uppercase(Locale.ROOT), index.name),
-                style = MaterialTheme.typography.titleLarge)
+            Text(
+                stringResource(R.string.set_label, index.code.uppercase(Locale.ROOT), index.name),
+                style = MaterialTheme.typography.titleLarge
+            )
         }
-        Text(stringResource(if (s.paired) R.string.connected else R.string.not_connected),
-            color = MaterialTheme.colorScheme.primary)
+        Text(
+            stringResource(if (s.paired) R.string.connected else R.string.not_connected),
+            color = MaterialTheme.colorScheme.primary
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { open(Shoot.Pair) }, enabled = s.operational && !s.busy) {
                 Text(stringResource(R.string.pair))
             }
-            if (index != null) Button(onClick = { open(Shoot.Card) }, enabled = !s.busy && !s.draft.pending) {
-                Text(stringResource(R.string.scan))
+            if (index != null) {
+                Button(onClick = { open(Shoot.Card) }, enabled = !s.busy && !s.draft.pending) {
+                    Text(stringResource(R.string.scan))
+                }
             }
         }
         TextButton(onClick = { manualPair = true }, enabled = s.operational && !s.busy) {
@@ -137,19 +197,43 @@ private fun ScannerApp(model: ScannerModel) {
             s.notice?.let { Text(stringResource(it), style = MaterialTheme.typography.bodyMedium) }
             if (s.draft.pending) Text(stringResource(R.string.waiting))
             val count = s.draft.lines.sumOf { it.quantity }
-            if (count == 0) Text(stringResource(R.string.empty_batch))
-            else Text(pluralStringResource(R.plurals.draft_count, count, count))
+            if (count == 0) {
+                Text(stringResource(R.string.empty_batch))
+            } else {
+                Text(pluralStringResource(R.plurals.draft_count, count, count))
+            }
             for ((i, entry) in s.draft.lines.withIndex()) {
                 val card = index.cards.firstOrNull { it.id == entry.printing }
                 ElevatedCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
-                        Text(if (card == null) entry.printing else stringResource(R.string.collector_name, card.number, card.displayName))
-                        Text(stringResource(R.string.row_details, languageLabel(entry.language), finishLabel(entry.finish), entry.quantity),
-                            style = MaterialTheme.typography.bodySmall)
-                        if (!s.draft.pending) Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { model.quantity(i, -1) }, enabled = !s.busy) { Text(stringResource(R.string.reduce)) }
-                            TextButton(onClick = { model.quantity(i, 1) }, enabled = !s.busy) { Text(stringResource(R.string.add_one)) }
-                            TextButton(onClick = { model.edit(i) }, enabled = !s.busy) { Text(stringResource(R.string.edit)) }
+                        Text(
+                            if (card == null) {
+                                entry.printing
+                            } else {
+                                stringResource(R.string.collector_name, card.number, card.displayName)
+                            }
+                        )
+                        Text(
+                            stringResource(
+                                R.string.row_details,
+                                languageLabel(entry.language),
+                                finishLabel(entry.finish),
+                                entry.quantity
+                            ),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (!s.draft.pending) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = {
+                                    model.quantity(i, -1)
+                                }, enabled = !s.busy) { Text(stringResource(R.string.reduce)) }
+                                TextButton(onClick = {
+                                    model.quantity(i, 1)
+                                }, enabled = !s.busy) { Text(stringResource(R.string.add_one)) }
+                                TextButton(onClick = {
+                                    model.edit(i)
+                                }, enabled = !s.busy) { Text(stringResource(R.string.edit)) }
+                            }
                         }
                     }
                 }
@@ -171,12 +255,7 @@ private fun ScannerApp(model: ScannerModel) {
 }
 
 @Composable
-private fun TextPicker(
-    title: String,
-    selected: String,
-    choices: List<Pair<String, String>>,
-    onPick: (String) -> Unit,
-) {
+private fun TextPicker(title: String, selected: String, choices: List<Pair<String, String>>, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.labelMedium)
@@ -186,7 +265,10 @@ private fun TextPicker(
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 choices.forEach { (key, label) ->
-                    DropdownMenuItem(text = { Text(label) }, onClick = { open = false; onPick(key) })
+                    DropdownMenuItem(text = { Text(label) }, onClick = {
+                        open = false
+                        onPick(key)
+                    })
                 }
             }
         }
@@ -210,8 +292,10 @@ private fun ReviewScreen(s: ScannerScreen, review: Review, index: SetIndex, mode
     }
     val shown = selection?.let { Matcher.localized(index, it, if (language == "@other") custom else language, finish) }
     val enabled = !s.busy && shown != null && finish in shown.finishes
-    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(
+        Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         Text(stringResource(R.string.confirm_card), style = MaterialTheme.typography.headlineMedium)
         Text(stringResource(R.string.confirmation_copy))
         review.photo?.let { img ->
@@ -222,7 +306,12 @@ private fun ReviewScreen(s: ScannerScreen, review: Review, index: SetIndex, mode
             selection = Matcher.manual(index, it, language).singleOrNull()
         }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.manual_search)) }, singleLine = true)
         if (candidates.isEmpty()) Text(stringResource(R.string.no_match), style = MaterialTheme.typography.bodySmall)
-        if (candidates.isNotEmpty()) Text(stringResource(R.string.choose_card), style = MaterialTheme.typography.labelLarge)
+        if (candidates.isNotEmpty()) {
+            Text(
+                stringResource(R.string.choose_card),
+                style = MaterialTheme.typography.labelLarge
+            )
+        }
         for (c in candidates.take(20)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(selected = selection?.number == c.number, onClick = {
@@ -234,14 +323,37 @@ private fun ReviewScreen(s: ScannerScreen, review: Review, index: SetIndex, mode
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TextPicker(stringResource(R.string.language), language, languages) { language = it }
-            TextPicker(stringResource(R.string.finish), finish,
-                (shown?.finishes ?: listOf("nonfoil", "foil", "etched")).map { it to finishLabel(it) }) { finish = it }
+            TextPicker(
+                stringResource(R.string.finish),
+                finish,
+                (shown?.finishes ?: listOf("nonfoil", "foil", "etched")).map { it to finishLabel(it) }
+            ) { finish = it }
         }
-        if (language == "@other") OutlinedTextField(custom, { custom = it.take(64) },
-            label = { Text(stringResource(R.string.language_code_label)) }, singleLine = true)
+        if (language == "@other") {
+            OutlinedTextField(
+                custom,
+                { custom = it.take(64) },
+                label = { Text(stringResource(R.string.language_code_label)) },
+                singleLine = true
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { shown?.let { model.confirm(it, if (language == "@other") custom else language, finish) } },
-                enabled = enabled) { Text(stringResource(R.string.add_to_batch)) }
+            Button(
+                onClick = {
+                    shown?.let {
+                        model.confirm(
+                            it,
+                            if (language == "@other") {
+                                custom
+                            } else {
+                                language
+                            },
+                            finish
+                        )
+                    }
+                },
+                enabled = enabled
+            ) { Text(stringResource(R.string.add_to_batch)) }
             TextButton(onClick = model::dismissReview, enabled = !s.busy) { Text(stringResource(R.string.cancel)) }
         }
         s.notice?.let { Text(stringResource(it)) }
@@ -264,12 +376,16 @@ private fun CameraScreen(mode: Shoot, onClose: () -> Unit, onError: (Int) -> Uni
         val preview = Preview.Builder().build()
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
-            if (!disposed) try {
-                provider = future.get()
-                preview.setSurfaceProvider(view.surfaceProvider)
-                provider?.bindToLifecycle(life, CameraSelector.DEFAULT_BACK_CAMERA, preview, useCase)
-                ready = true
-            } catch (_: Exception) { onError(R.string.camera_failed) }
+            if (!disposed) {
+                try {
+                    provider = future.get()
+                    preview.setSurfaceProvider(view.surfaceProvider)
+                    provider?.bindToLifecycle(life, CameraSelector.DEFAULT_BACK_CAMERA, preview, useCase)
+                    ready = true
+                } catch (_: Exception) {
+                    onError(R.string.camera_failed)
+                }
+            }
         }, executor)
         onDispose {
             disposed = true
@@ -277,27 +393,39 @@ private fun CameraScreen(mode: Shoot, onClose: () -> Unit, onError: (Int) -> Uni
         }
     }
     val isPair = mode == Shoot.Pair
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(11.dp)) {
-        Text(stringResource(if (isPair) R.string.pair_title else R.string.scan), style = MaterialTheme.typography.headlineMedium)
+    Column(
+        Modifier.fillMaxSize().systemBarsPadding().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp)
+    ) {
+        Text(
+            stringResource(if (isPair) R.string.pair_title else R.string.scan),
+            style = MaterialTheme.typography.headlineMedium
+        )
         Text(stringResource(if (isPair) R.string.pair_help else R.string.scan_help))
-        AndroidView(factory = { view.apply { contentDescription = cameraDescription } },
-            modifier = Modifier.weight(1f).fillMaxWidth())
+        AndroidView(
+            factory = { view.apply { contentDescription = cameraDescription } },
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = ready && !busy, onClick = {
                 busy = true
-                useCase.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
-                    override fun onCaptureSuccess(image: ImageProxy) {
-                        try {
-                            onCapture(image.uprightBitmap())
-                        } catch (_: Exception) {
+                useCase.takePicture(
+                    executor,
+                    object : ImageCapture.OnImageCapturedCallback() {
+                        override fun onCaptureSuccess(image: ImageProxy) {
+                            try {
+                                onCapture(image.uprightBitmap())
+                            } catch (_: Exception) {
+                                onError(R.string.capture_failed)
+                            } finally {
+                                image.close()
+                            }
+                        }
+                        override fun onError(exception: ImageCaptureException) {
                             onError(R.string.capture_failed)
-                        } finally {
-                            image.close()
                         }
                     }
-                    override fun onError(exception: ImageCaptureException) { onError(R.string.capture_failed) }
-                })
+                )
             }) { Text(stringResource(if (isPair) R.string.capture_pair else R.string.capture_card)) }
             TextButton(onClick = onClose, enabled = !busy) { Text(stringResource(R.string.cancel)) }
         }

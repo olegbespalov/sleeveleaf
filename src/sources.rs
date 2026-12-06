@@ -1,4 +1,4 @@
-use crate::catalog::{Catalog, Printing};
+use crate::catalog::{CardColor, CardType, Catalog, OracleSection, Printing, Rarity};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Url};
 use serde::Deserialize;
@@ -62,6 +62,11 @@ struct Card {
     games: Vec<String>,
     finishes: Vec<String>,
     cardmarket_id: Option<u64>,
+    rarity: Option<String>,
+    type_line: Option<String>,
+    colors: Option<Vec<String>>,
+    watermark: Option<String>,
+    oracle_text: Option<String>,
     image_uris: Option<Images>,
     #[serde(default)]
     card_faces: Vec<Face>,
@@ -74,7 +79,128 @@ struct Images {
 
 #[derive(Deserialize)]
 struct Face {
+    name: Option<String>,
+    oracle_text: Option<String>,
     image_uris: Option<Images>,
+    type_line: Option<String>,
+    colors: Option<Vec<String>>,
+    watermark: Option<String>,
+}
+
+impl Card {
+    fn english_oracle(&self) -> Option<Vec<OracleSection>> {
+        // Canonical Oracle wording is separate from the localized printed text.
+        // Prefer complete per-face text so split cards and Adventures keep
+        // their labels, falling back to overall text when supplied instead.
+        if !self.card_faces.is_empty()
+            && self
+                .card_faces
+                .iter()
+                .all(|face| face.oracle_text.is_some())
+        {
+            return Some(
+                self.card_faces
+                    .iter()
+                    .filter_map(|face| {
+                        let text = face.oracle_text.as_ref()?;
+                        (!text.trim().is_empty()).then(|| OracleSection {
+                            heading: face.name.clone(),
+                            text: text.clone(),
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        self.oracle_text.as_ref().map(|text| {
+            (!text.trim().is_empty())
+                .then(|| OracleSection {
+                    heading: None,
+                    text: text.clone(),
+                })
+                .into_iter()
+                .collect()
+        })
+    }
+
+    fn card_colors(&self) -> Option<Vec<CardColor>> {
+        // An explicitly empty array means colorless. A missing root value on
+        // a multi-faced card falls back to face colors, not color identity.
+        let mut colors: Vec<_> = if let Some(colors) = &self.colors {
+            colors
+                .iter()
+                .map(|code| CardColor::from_scryfall(code))
+                .collect::<Option<_>>()?
+        } else {
+            if self.card_faces.is_empty() || self.card_faces.iter().any(|f| f.colors.is_none()) {
+                return None;
+            }
+            self.card_faces
+                .iter()
+                .filter_map(|f| f.colors.as_ref())
+                .flatten()
+                .map(|code| CardColor::from_scryfall(code))
+                .collect::<Option<_>>()?
+        };
+        colors.sort_unstable();
+        colors.dedup();
+        Some(colors)
+    }
+
+    fn factions(&self) -> Vec<String> {
+        self.watermark
+            .as_deref()
+            .into_iter()
+            .chain(
+                self.card_faces
+                    .iter()
+                    .filter_map(|f| f.watermark.as_deref()),
+            )
+            .filter_map(watermark_faction)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+// Most watermarks are decorative or relate to a promo. Only recognize actual
+// faction emblems. In particular, "planeswalker" and "desparked" are not teams.
+fn watermark_faction(mark: &str) -> Option<&'static str> {
+    Some(match mark {
+        "azorius" => "Azorius",
+        "boros" => "Boros",
+        "dimir" => "Dimir",
+        "golgari" => "Golgari",
+        "gruul" => "Gruul",
+        "izzet" => "Izzet",
+        "orzhov" => "Orzhov",
+        "rakdos" => "Rakdos",
+        "selesnya" => "Selesnya",
+        "simic" => "Simic",
+        "abzan" => "Abzan",
+        "jeskai" => "Jeskai",
+        "mardu" => "Mardu",
+        "sultai" => "Sultai",
+        "temur" => "Temur",
+        "atarka" => "Atarka",
+        "dromoka" => "Dromoka",
+        "kolaghan" => "Kolaghan",
+        "ojutai" => "Ojutai",
+        "silumgar" => "Silumgar",
+        "brokers" => "Brokers",
+        "cabaretti" => "Cabaretti",
+        "maestros" => "Maestros",
+        "obscura" => "Obscura",
+        "riveteers" => "Riveteers",
+        "lorehold" => "Lorehold",
+        "prismari" => "Prismari",
+        "quandrix" => "Quandrix",
+        "silverquill" => "Silverquill",
+        "witherbloom" => "Witherbloom",
+        "mirran" => "Mirran",
+        "phyrexian" => "Phyrexian",
+        _ => return None,
+    })
 }
 
 pub async fn fetch_catalog(input: String) -> Result<Catalog> {
@@ -117,7 +243,16 @@ pub async fn fetch_catalog(input: String) -> Result<Catalog> {
             if c.set != code || !c.games.iter().any(|g| g == "paper") || !ids.insert(c.id.clone()) {
                 continue;
             }
+            let oracle_text = c.english_oracle();
+            let colors = c.card_colors();
+            let factions = c.factions();
             name.get_or_insert(c.set_name);
+            let card_types = CardType::from_type_lines(
+                c.type_line
+                    .as_deref()
+                    .into_iter()
+                    .chain(c.card_faces.iter().filter_map(|f| f.type_line.as_deref())),
+            );
             let image = c
                 .image_uris
                 .or_else(|| c.card_faces.into_iter().find_map(|f| f.image_uris))
@@ -133,11 +268,17 @@ pub async fn fetch_catalog(input: String) -> Result<Catalog> {
                 finishes: c.finishes,
                 image,
                 marketplace_id: c.cardmarket_id,
+                rarity: c.rarity.as_deref().and_then(Rarity::from_scryfall),
+                card_types,
+                colors,
+                factions,
+                oracle_text,
             });
         }
         if !result.has_more {
             let name = name.context("no paper printings for this set")?;
             resolve_market_ids(&mut printings);
+            fill_missing_oracle_text(&mut printings);
             return Ok(Catalog {
                 code,
                 name,
@@ -165,6 +306,20 @@ fn resolve_market_ids(printings: &mut [Printing]) {
         {
             p.marketplace_id = ids.iter().next().copied();
         }
+    }
+}
+
+fn fill_missing_oracle_text(printings: &mut [Printing]) {
+    // When a localization is missing Oracle data, use the matching English
+    // printing from this import; never fetch other sets or use printed text.
+    let key = |p: &Printing| (p.set.clone(), p.number.clone(), p.name.clone());
+    let by_printing: HashMap<_, _> = printings
+        .iter()
+        .filter(|p| p.lang == "en")
+        .filter_map(|p| p.oracle_text.as_ref().map(|text| (key(p), text.clone())))
+        .collect();
+    for p in printings.iter_mut().filter(|p| p.oracle_text.is_none()) {
+        p.oracle_text = by_printing.get(&key(p)).cloned();
     }
 }
 
@@ -275,10 +430,15 @@ fn parse_guide(bytes: &[u8], ids: &HashSet<u64>) -> Result<PriceSnapshot> {
     {
         for (finish, raw) in [("nonfoil", p.trend), ("foil", p.foil)] {
             if let Some(raw) = raw.filter(|v| v.is_finite() && *v >= 0.01 && *v <= 100_000_000.0) {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "The validated euro price is rounded to whole cents and fits in i64"
+                )]
+                let cents = (raw * 100.0).round() as i64;
                 quotes.push(Quote {
                     id: p.id_product,
                     finish,
-                    cents: (raw * 100.0).round() as i64,
+                    cents,
                 });
             }
         }
@@ -289,6 +449,98 @@ fn parse_guide(bytes: &[u8], ids: &HashSet<u64>) -> Result<PriceSnapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn oracle_uses_english_wording_and_keeps_face_order_and_line_breaks() -> Result<()> {
+        let mut data = serde_json::json!({
+            "id": "test", "set": "demo", "set_name": "Test", "name": "First // Second",
+            "collector_number": "1", "lang": "de", "games": ["paper"],
+            "finishes": ["nonfoil"], "printed_text": "Lokaler Text",
+            "oracle_text": "{T}: This is a sample.\nAnother sample line."
+        });
+        let card: Card = serde_json::from_value(data.clone())?;
+        assert_eq!(
+            card.english_oracle(),
+            Some(vec![OracleSection {
+                heading: None,
+                text: "{T}: This is a sample.\nAnother sample line.".into(),
+            }])
+        );
+        data["card_faces"] = serde_json::json!([
+            {"name": "First", "oracle_text": "Front face example.", "printed_text": "Vorderseite"},
+            {"name": "Second", "oracle_text": "Back face example.", "printed_text": "Rückseite"}
+        ]);
+        let multi: Card = serde_json::from_value(data.clone())?;
+        assert_eq!(
+            multi.english_oracle(),
+            Some(vec![
+                OracleSection {
+                    heading: Some("First".into()),
+                    text: "Front face example.".into()
+                },
+                OracleSection {
+                    heading: Some("Second".into()),
+                    text: "Back face example.".into()
+                },
+            ])
+        );
+        data.as_object_mut().unwrap().remove("card_faces");
+        data["oracle_text"] = serde_json::json!("");
+        let empty: Card = serde_json::from_value(data.clone())?;
+        assert_eq!(empty.english_oracle(), Some(vec![]));
+        data.as_object_mut().unwrap().remove("oracle_text");
+        let unavailable: Card = serde_json::from_value(data)?;
+        assert_eq!(unavailable.english_oracle(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn oracle_fallback_uses_only_the_matching_english_printing() {
+        let mut printings = crate::catalog::fixture::catalog().printings;
+        printings[1].oracle_text = None;
+        printings[2].oracle_text = Some(vec![]);
+        printings[3].oracle_text = None;
+        fill_missing_oracle_text(&mut printings);
+        assert!(printings[0].oracle_text.is_some());
+        assert_eq!(printings[1].oracle_text, printings[0].oracle_text);
+        assert_eq!(printings[2].oracle_text, Some(vec![]));
+        assert_eq!(printings[3].oracle_text, None);
+        assert_eq!(printings[1].lang, "ja");
+    }
+
+    #[test]
+    fn card_colors_and_factions_use_only_their_own_source_fields() -> Result<()> {
+        let mut data = serde_json::json!({
+            "id": "test", "set": "demo", "set_name": "Test", "name": "Test",
+            "collector_number": "1", "lang": "en", "games": ["paper"],
+            "finishes": ["nonfoil"], "rarity": "uncommon", "type_line": "Land",
+            "watermark": "planeswalker",
+            "colors": [],
+            "color_identity": ["G"],
+            "card_faces": [
+                {"colors": ["G"], "watermark": "selesnya"},
+                {"colors": ["W", "G"], "watermark": "desparked"}
+            ]
+        });
+        let printed: Card = serde_json::from_value(data.clone())?;
+        assert_eq!(printed.card_colors(), Some(vec![]));
+        assert_eq!(printed.factions(), ["Selesnya"]);
+        assert_eq!(
+            printed.rarity.as_deref().and_then(Rarity::from_scryfall),
+            Some(Rarity::Uncommon)
+        );
+        data.as_object_mut().unwrap().remove("colors");
+        let multicolor: Card = serde_json::from_value(data.clone())?;
+        assert_eq!(
+            multicolor.card_colors(),
+            Some(vec![CardColor::White, CardColor::Green])
+        );
+        data.as_object_mut().unwrap().remove("card_faces");
+        let unknown: Card = serde_json::from_value(data)?;
+        assert_eq!(unknown.card_colors(), None);
+        assert!(unknown.factions().is_empty());
+        Ok(())
+    }
+
     #[test]
     fn guide_has_distinct_finishes_and_no_implicit_zero_price() {
         let data = br#"{"createdAt":"2026-01-02T00:00:00+0100","priceGuides":[

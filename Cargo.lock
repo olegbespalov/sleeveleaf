@@ -4323,6 +4323,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "tiny-skia",
  "tokio",
  "unic-langid",
  "unicode-normalization",

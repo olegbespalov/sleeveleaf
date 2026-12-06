@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import androidx.camera.core.ImageProxy
+import androidx.core.graphics.scale
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.RGBLuminanceSource
@@ -14,8 +15,15 @@ import java.io.File
 internal fun ImageProxy.uprightBitmap(): Bitmap {
     val source = toBitmap()
     if (imageInfo.rotationDegrees == 0) return source
-    val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height,
-        Matrix().apply { postRotate(imageInfo.rotationDegrees.toFloat()) }, true)
+    val rotated = Bitmap.createBitmap(
+        source,
+        0,
+        0,
+        source.width,
+        source.height,
+        Matrix().apply { postRotate(imageInfo.rotationDegrees.toFloat()) },
+        true
+    )
     if (rotated !== source) source.recycle()
     return rotated
 }
@@ -50,11 +58,15 @@ internal class Ocr(private val context: Context) {
             val readsTitle = language == "en" || language == "de"
             // Read the two high-contrast strips first. On modern cards the tiny
             // collector number is printed in white on the lower black border.
-            val footer = cropRead(engine, bitmap, .054f, .929f, .48f, .974f,
-                sparse, scale = 3, invert = true)
+            val footer = cropRead(
+                engine, bitmap, .054f, .929f, .48f, .974f,
+                sparse, scale = 3, invert = true
+            )
             val title = if (readsTitle) {
                 cropRead(engine, bitmap, .08f, .049f, .82f, .104f, singleLine, scale = 2)
-            } else ""
+            } else {
+                ""
+            }
             val focused = Matcher.recognized(index, footer, title, language)
             if (focused.isNotEmpty()) return focused
             // Older layouts and loosely framed captures can put text elsewhere.
@@ -66,20 +78,31 @@ internal class Ocr(private val context: Context) {
         }
     }
 
-    private fun cropRead(api: TessBaseAPI, source: Bitmap, left: Float, top: Float,
-        right: Float, bottom: Float, mode: Int, scale: Int = 1, invert: Boolean = false): String {
+    private fun cropRead(
+        api: TessBaseAPI,
+        source: Bitmap,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        mode: Int,
+        scale: Int = 1,
+        invert: Boolean = false
+    ): String {
         val x = (source.width * left).toInt()
         val y = (source.height * top).toInt()
         val w = ((right - left) * source.width).toInt().coerceIn(1, source.width - x)
         val h = ((bottom - top) * source.height).toInt().coerceIn(1, source.height - y)
         val slice = Bitmap.createBitmap(source, x, y, w, h)
-        val scaled = if (scale == 1) slice else Bitmap.createScaledBitmap(slice, w * scale, h * scale, true)
+        val scaled = if (scale == 1) slice else slice.scale(w * scale, h * scale)
         val image = if (invert) {
             val pixels = IntArray(scaled.width * scaled.height)
             scaled.getPixels(pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height)
             for (i in pixels.indices) pixels[i] = pixels[i] xor 0x00ffffff
             Bitmap.createBitmap(pixels, scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
-        } else scaled
+        } else {
+            scaled
+        }
         try {
             api.setPageSegMode(mode)
             api.setImage(image)

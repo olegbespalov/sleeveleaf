@@ -1,12 +1,12 @@
 package io.sleeveleaf.scanner
 
 import android.util.AtomicFile
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal data class Card(
     val id: String,
@@ -14,7 +14,7 @@ internal data class Card(
     val name: String,
     val printedName: String?,
     val language: String,
-    val finishes: List<String>,
+    val finishes: List<String>
 ) {
     val displayName get() = printedName ?: name
     fun json() = JSONObject().put("id", id).put("number", number).put("name", name)
@@ -25,9 +25,12 @@ internal data class Card(
         fun read(obj: JSONObject): Card {
             val finishes = obj.getJSONArray("finishes")
             return Card(
-                obj.getString("id"), obj.getString("number"), obj.getString("name"),
+                obj.getString("id"),
+                obj.getString("number"),
+                obj.getString("name"),
                 obj.optString("printed_name").takeIf { !obj.isNull("printed_name") && it.isNotBlank() },
-                obj.getString("lang"), (0 until finishes.length()).map { finishes.getString(it) },
+                obj.getString("lang"),
+                (0 until finishes.length()).map { finishes.getString(it) }
             )
         }
     }
@@ -41,8 +44,11 @@ internal data class SetIndex(val code: String, val name: String, val cards: List
         fun read(obj: JSONObject): SetIndex {
             val array = obj.getJSONArray("printings")
             require(array.length() in 1..16000)
-            return SetIndex(obj.getString("code"), obj.getString("name"),
-                (0 until array.length()).map { Card.read(array.getJSONObject(it)) })
+            return SetIndex(
+                obj.getString("code"),
+                obj.getString("name"),
+                (0 until array.length()).map { Card.read(array.getJSONObject(it)) }
+            )
         }
     }
 }
@@ -52,8 +58,12 @@ internal data class DraftLine(val printing: String, val language: String, val fi
         .put("finish", finish).put("quantity", quantity)
 
     companion object {
-        fun read(obj: JSONObject) = DraftLine(obj.getString("printing_id"), obj.getString("language"),
-            obj.getString("finish"), obj.getInt("quantity"))
+        fun read(obj: JSONObject) = DraftLine(
+            obj.getString("printing_id"),
+            obj.getString("language"),
+            obj.getString("finish"),
+            obj.getInt("quantity")
+        )
     }
 }
 
@@ -62,7 +72,7 @@ internal data class SavedDraft(
     val lines: List<DraftLine> = emptyList(),
     val id: String = UUID.randomUUID().toString(),
     val pending: Boolean = false,
-    val preferredLanguage: String = "en",
+    val preferredLanguage: String = "en"
 ) {
     fun payload() = JSONObject().put("id", id).put("set", checkNotNull(index).code)
         .put("entries", JSONArray(lines.map(DraftLine::json)))
@@ -72,15 +82,20 @@ internal class DraftFile(path: File) {
     private val file = AtomicFile(path)
 
     fun read(): SavedDraft {
-        val raw = try { file.openRead().use { it.readBytes() } }
-        catch (e: java.io.FileNotFoundException) {
+        val raw = try {
+            file.openRead().use { it.readBytes() }
+        } catch (e: java.io.FileNotFoundException) {
             if (file.baseFile.exists()) throw e else return SavedDraft()
         }
         val obj = JSONObject(raw.toString(Charsets.UTF_8))
         val lines = obj.getJSONArray("lines")
-        return SavedDraft(obj.optJSONObject("index")?.let(SetIndex::read),
+        return SavedDraft(
+            obj.optJSONObject("index")?.let(SetIndex::read),
             (0 until lines.length()).map { DraftLine.read(lines.getJSONObject(it)) },
-            obj.getString("id"), obj.getBoolean("pending"), obj.getString("preferredLanguage"))
+            obj.getString("id"),
+            obj.getBoolean("pending"),
+            obj.getString("preferredLanguage")
+        )
     }
 
     fun write(data: SavedDraft) {
@@ -122,7 +137,12 @@ internal object Matcher {
         if (numbers.isNotEmpty()) return prefer(numbers, preferred)
         val exact = index.cards.filter { norm(it.displayName) == query || norm(it.name) == query }
         if (exact.isNotEmpty()) return prefer(exact, preferred)
-        return prefer(index.cards.filter { norm(it.displayName).contains(query) || norm(it.name).contains(query) }, preferred)
+        return prefer(
+            index.cards.filter {
+                norm(it.displayName).contains(query) || norm(it.name).contains(query)
+            },
+            preferred
+        )
     }
 
     fun recognized(index: SetIndex, footer: String, title: String, preferred: String): List<Card> {
@@ -132,10 +152,17 @@ internal object Matcher {
             .findAll(footer.replace(Regex("""/\s*\d+"""), "/"))
             .map { number(it.groupValues[1]) }.toSet()
         val byNumber = index.cards.filter { number(it.number) in tokens }
-        val titleLines = if (preferred in setOf("en", "de")) title.lineSequence().map(::norm).toSet()
-            else emptySet()
-        val byTitle = if (titleLines.isEmpty()) emptyList() else index.cards.filter {
-            norm(it.name) in titleLines || norm(it.displayName) in titleLines
+        val titleLines = if (preferred in setOf("en", "de")) {
+            title.lineSequence().map(::norm).toSet()
+        } else {
+            emptySet()
+        }
+        val byTitle = if (titleLines.isEmpty()) {
+            emptyList()
+        } else {
+            index.cards.filter {
+                norm(it.name) in titleLines || norm(it.displayName) in titleLines
+            }
         }
         val titleNumbers = byTitle.map(Card::number).toSet()
         val intersection = byNumber.filter { it.number in titleNumbers }
@@ -148,8 +175,8 @@ internal object Matcher {
         return prefer(matches, preferred)
     }
 
-    fun localized(index: SetIndex, reference: Card, language: String, finish: String): Card =
-        index.cards.firstOrNull {
-            it.number == reference.number && it.name == reference.name && it.language == language && finish in it.finishes
-        } ?: reference
+    fun localized(index: SetIndex, reference: Card, language: String, finish: String): Card = index.cards.firstOrNull {
+        it.number == reference.number && it.name == reference.name && it.language == language &&
+            finish in it.finishes
+    } ?: reference
 }

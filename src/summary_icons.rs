@@ -1,0 +1,448 @@
+use iced::widget::image::Handle;
+use sleeveleaf::catalog::{CardType, Rarity};
+use std::collections::HashMap;
+use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Badge {
+    Type(CardType),
+    Spell,
+    Rarity(Rarity),
+    Unknown,
+}
+
+/// Original line icons on a 16-unit grid, rasterized once at 3× for crisp
+/// rendering through the same cross-platform image widget as card art.
+pub struct Icons {
+    badges: HashMap<Badge, Handle>,
+    unknown: Handle,
+}
+
+impl Icons {
+    pub fn new(dark: bool, types: &[CardType], rarities: &[Rarity]) -> Self {
+        Self {
+            badges: types
+                .iter()
+                .copied()
+                .map(Badge::Type)
+                .chain(rarities.iter().copied().map(Badge::Rarity))
+                .chain([Badge::Spell])
+                .map(|badge| (badge, draw(badge, dark)))
+                .collect(),
+            unknown: draw(Badge::Unknown, dark),
+        }
+    }
+
+    pub fn get(&self, badge: Badge) -> Handle {
+        self.badges.get(&badge).unwrap_or(&self.unknown).clone()
+    }
+}
+
+const SIDE: u32 = 48;
+fn scale() -> Transform {
+    Transform::from_scale(3.0, 3.0)
+}
+type Point = (f32, f32);
+type Ink = [u8; 3];
+
+fn draw(badge: Badge, dark: bool) -> Handle {
+    let pixmap = raster(badge, dark);
+    let rgba: Vec<_> = pixmap
+        .pixels()
+        .iter()
+        .flat_map(|pixel| {
+            let rgba = pixel.demultiply();
+            [rgba.red(), rgba.green(), rgba.blue(), rgba.alpha()]
+        })
+        .collect();
+    Handle::from_rgba(SIDE, SIDE, rgba)
+}
+
+fn raster(badge: Badge, dark: bool) -> Pixmap {
+    #[expect(
+        clippy::expect_used,
+        reason = "The 48×48 size is a valid pixmap constant"
+    )]
+    let mut icon = Pixmap::new(SIDE, SIDE).expect("fixed icon dimensions");
+    let ink = if dark { [211, 227, 213] } else { [44, 71, 51] };
+    match badge {
+        Badge::Type(CardType::Creature) => {
+            fill(
+                &mut icon,
+                ink,
+                &[
+                    (3.7, 11.6),
+                    (5.0, 9.5),
+                    (7.2, 7.7),
+                    (8.8, 7.7),
+                    (11.0, 9.5),
+                    (12.3, 11.6),
+                    (11.3, 13.2),
+                    (8., 12.6),
+                    (4.7, 13.2),
+                ],
+            );
+            for (x, y) in [(2.9, 6.8), (6.2, 4.5), (9.8, 4.5), (13.1, 6.8)] {
+                oval(&mut icon, ink, x, y, 1.15, 1.5);
+            }
+        }
+        Badge::Spell | Badge::Type(CardType::Instant | CardType::Sorcery) => {
+            fill(
+                &mut icon,
+                ink,
+                &[
+                    (8.6, 1.3),
+                    (3.0, 8.8),
+                    (7.0, 8.8),
+                    (6.4, 14.7),
+                    (13.2, 6.6),
+                    (9.2, 6.6),
+                    (10.4, 1.3),
+                ],
+            );
+        }
+        Badge::Type(CardType::Enchantment) => {
+            sparkle(&mut icon, ink, 7., 8.7, 5.3);
+            sparkle(&mut icon, ink, 12.1, 4.1, 2.6);
+        }
+        Badge::Type(CardType::Artifact) => stroke(
+            &mut icon,
+            ink,
+            &[
+                &[
+                    (8., 1.9),
+                    (13.5, 5.0),
+                    (13.5, 11.2),
+                    (8., 14.3),
+                    (2.5, 11.2),
+                    (2.5, 5.0),
+                    (8., 1.9),
+                ],
+                &[(2.5, 5.0), (8., 8.1), (13.5, 5.0)],
+                &[(8., 8.1), (8., 14.3)],
+            ],
+        ),
+        Badge::Type(CardType::Land) => {
+            stroke(
+                &mut icon,
+                ink,
+                &[&[
+                    (1.7, 12.4),
+                    (6.1, 5.3),
+                    (9., 9.0),
+                    (11., 7.2),
+                    (14.3, 12.4),
+                    (1.7, 12.4),
+                ]],
+            );
+            oval(&mut icon, ink, 11.5, 3.9, 1.3, 1.3);
+        }
+        Badge::Type(CardType::Battle) => stroke(
+            &mut icon,
+            ink,
+            &[
+                &[
+                    (2.5, 2.6),
+                    (4.7, 3.1),
+                    (12., 10.4),
+                    (10.4, 12.),
+                    (3.1, 4.7),
+                    (2.5, 2.6),
+                ],
+                &[(13.5, 2.6), (11.3, 3.1), (9., 5.4)],
+                &[(6.4, 8.3), (3.0, 11.7)],
+                &[(9.7, 12.7), (12.6, 9.8)],
+                &[(3.3, 9.8), (6.1, 12.6)],
+            ],
+        ),
+        Badge::Type(CardType::Conspiracy) => stroke(
+            &mut icon,
+            ink,
+            &[
+                &[
+                    (1.8, 3.1),
+                    (14.2, 3.1),
+                    (14.2, 10.5),
+                    (7., 10.5),
+                    (4.0, 13.2),
+                    (4., 10.5),
+                    (1.8, 10.5),
+                    (1.8, 3.1),
+                ],
+                &[(4.6, 6.8), (11.4, 6.8)],
+            ],
+        ),
+        Badge::Type(CardType::Dungeon) => stroke(
+            &mut icon,
+            ink,
+            &[
+                &[(2.5, 13.2), (2.5, 3.1), (13.5, 3.1), (13.5, 13.2)],
+                &[
+                    (2.5, 13.2),
+                    (5.4, 13.2),
+                    (5.4, 10.9),
+                    (8., 10.9),
+                    (8., 8.5),
+                    (10.6, 8.5),
+                    (10.6, 6.1),
+                    (13.5, 6.1),
+                ],
+            ],
+        ),
+        Badge::Type(CardType::Kindred) => stroke(
+            &mut icon,
+            ink,
+            &[
+                &[
+                    (7.2, 6.1),
+                    (5.3, 4.5),
+                    (3.0, 5.1),
+                    (1.9, 8.),
+                    (3.0, 10.9),
+                    (5.3, 11.5),
+                    (7.2, 9.9),
+                ],
+                &[
+                    (8.8, 6.1),
+                    (10.7, 4.5),
+                    (13., 5.1),
+                    (14.1, 8.),
+                    (13., 10.9),
+                    (10.7, 11.5),
+                    (8.8, 9.9),
+                ],
+                &[(5.6, 8.), (10.4, 8.)],
+            ],
+        ),
+        Badge::Type(CardType::Phenomenon) => {
+            sparkle(&mut icon, ink, 8., 8., 6.3);
+            oval(&mut icon, ink, 2.8, 3.3, 0.8, 0.8);
+            oval(&mut icon, ink, 13.2, 12.7, 0.8, 0.8);
+        }
+        Badge::Type(CardType::Plane) => {
+            stroke(
+                &mut icon,
+                ink,
+                &[
+                    &[
+                        (8., 2.3),
+                        (12.9, 5.2),
+                        (12.9, 10.8),
+                        (8., 13.7),
+                        (3.1, 10.8),
+                        (3.1, 5.2),
+                        (8., 2.3),
+                    ],
+                    &[(1.8, 8.), (14.2, 8.)],
+                    &[(8., 2.3), (6.1, 8.), (8., 13.7)],
+                ],
+            );
+        }
+        Badge::Type(CardType::Planeswalker) => stroke(
+            &mut icon,
+            ink,
+            &[&[
+                (2.2, 4.8),
+                (5.0, 7.2),
+                (8., 2.6),
+                (11., 7.2),
+                (13.8, 4.8),
+                (12.2, 12.3),
+                (3.8, 12.3),
+                (2.2, 4.8),
+            ]],
+        ),
+        Badge::Type(CardType::Scheme) => stroke(
+            &mut icon,
+            ink,
+            &[
+                &[
+                    (3.5, 2.5),
+                    (10.2, 2.5),
+                    (12.5, 4.8),
+                    (12.5, 13.5),
+                    (3.5, 13.5),
+                    (3.5, 2.5),
+                ],
+                &[(6., 7.2), (10.1, 7.2)],
+                &[(6., 10.), (10.1, 10.)],
+            ],
+        ),
+        Badge::Type(CardType::Vanguard) => stroke(
+            &mut icon,
+            ink,
+            &[&[
+                (4., 13.8),
+                (4., 2.2),
+                (12.6, 3.7),
+                (9.6, 6.1),
+                (12.6, 8.1),
+                (4., 8.1),
+            ]],
+        ),
+        Badge::Rarity(rarity) => draw_rarity(&mut icon, rarity, dark),
+        Badge::Unknown => {
+            stroke(
+                &mut icon,
+                ink,
+                &[&[
+                    (5.1, 5.2),
+                    (5.6, 3.8),
+                    (7.7, 2.9),
+                    (9.9, 3.8),
+                    (10.6, 5.3),
+                    (9.8, 6.9),
+                    (8., 8.4),
+                    (8., 9.7),
+                ]],
+            );
+            oval(&mut icon, ink, 8., 12.8, 1., 1.);
+        }
+    }
+    icon
+}
+
+fn draw_rarity(icon: &mut Pixmap, rarity: Rarity, dark: bool) {
+    let ink = match (rarity, dark) {
+        (Rarity::Common, true) => [185, 192, 187],
+        (Rarity::Common, false) => [70, 77, 73],
+        (Rarity::Uncommon, true) => [190, 217, 231],
+        (Rarity::Uncommon, false) => [61, 93, 111],
+        (Rarity::Rare, true) => [244, 211, 126],
+        (Rarity::Rare, false) => [135, 96, 17],
+        (Rarity::Mythic, true) => [252, 153, 111],
+        (Rarity::Mythic, false) => [168, 64, 34],
+        (Rarity::Special, true) => [216, 186, 246],
+        (Rarity::Special, false) => [111, 62, 154],
+        (Rarity::Bonus, true) => [133, 225, 209],
+        (Rarity::Bonus, false) => [24, 110, 97],
+    };
+    let diamond = [(8., 2.3), (13.7, 8.), (8., 13.7), (2.3, 8.)];
+    match rarity {
+        Rarity::Common => stroke(icon, ink, &[&diamond, &[(2.3, 8.), (8., 2.3)]]),
+        Rarity::Uncommon => {
+            stroke(icon, ink, &[&diamond, &[(2.3, 8.), (8., 2.3)]]);
+            fill(icon, ink, &[(2.3, 8.), (13.7, 8.), (8., 13.7)]);
+        }
+        Rarity::Rare => fill(icon, ink, &diamond),
+        Rarity::Mythic => sparkle(icon, ink, 8., 8., 6.4),
+        Rarity::Special => stroke(
+            icon,
+            ink,
+            &[&[(8., 2.1), (14., 12.7), (2., 12.7), (8., 2.1)]],
+        ),
+        Rarity::Bonus => stroke(
+            icon,
+            ink,
+            &[&[(8., 3.1), (8., 12.9)], &[(3.1, 8.), (12.9, 8.)]],
+        ),
+    }
+}
+
+fn sparkle(icon: &mut Pixmap, ink: Ink, x: f32, y: f32, r: f32) {
+    let q = r * 0.25;
+    fill(
+        icon,
+        ink,
+        &[
+            (x, y - r),
+            (x + q, y - q),
+            (x + r, y),
+            (x + q, y + q),
+            (x, y + r),
+            (x - q, y + q),
+            (x - r, y),
+            (x - q, y - q),
+        ],
+    );
+}
+
+fn oval(icon: &mut Pixmap, ink: Ink, x: f32, y: f32, rx: f32, ry: f32) {
+    if let Some(path) =
+        Rect::from_ltrb(x - rx, y - ry, x + rx, y + ry).and_then(PathBuilder::from_oval)
+    {
+        icon.fill_path(&path, &paint(ink), FillRule::Winding, scale(), None);
+    }
+}
+
+fn fill(icon: &mut Pixmap, ink: Ink, points: &[Point]) {
+    let mut builder = PathBuilder::new();
+    add_line(&mut builder, points);
+    builder.close();
+    if let Some(path) = builder.finish() {
+        icon.fill_path(&path, &paint(ink), FillRule::Winding, scale(), None);
+    }
+}
+
+fn stroke(icon: &mut Pixmap, ink: Ink, lines: &[&[Point]]) {
+    let mut builder = PathBuilder::new();
+    for line in lines {
+        add_line(&mut builder, line);
+    }
+    if let Some(path) = builder.finish() {
+        icon.stroke_path(
+            &path,
+            &paint(ink),
+            &Stroke {
+                width: 1.4,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            },
+            scale(),
+            None,
+        );
+    }
+}
+
+fn add_line(builder: &mut PathBuilder, points: &[Point]) {
+    if let Some((&(x, y), rest)) = points.split_first() {
+        builder.move_to(x, y);
+        for &(x, y) in rest {
+            builder.line_to(x, y);
+        }
+    }
+}
+
+fn paint(ink: Ink) -> Paint<'static> {
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(ink[0], ink[1], ink[2], 255);
+    paint
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CARD_TYPES, RARITIES};
+
+    #[test]
+    fn missing_badge_uses_unknown_icon() {
+        let icons = Icons::new(false, &[CardType::Creature], &[Rarity::Common]);
+        assert_eq!(
+            icons.get(Badge::Type(CardType::Land)),
+            icons.get(Badge::Unknown)
+        );
+    }
+
+    #[test]
+    fn every_summary_icon_draws_on_both_themes() {
+        let badges = CARD_TYPES
+            .into_iter()
+            .map(Badge::Type)
+            .chain(RARITIES.into_iter().map(Badge::Rarity))
+            .chain([Badge::Spell, Badge::Unknown]);
+        for badge in badges {
+            for dark in [false, true] {
+                let pixels = raster(badge, dark);
+                assert!(
+                    pixels.pixels().iter().any(|pixel| pixel.alpha() == 255),
+                    "{badge:?}"
+                );
+                assert!(
+                    pixels.pixels().iter().any(|pixel| pixel.alpha() == 0),
+                    "{badge:?}"
+                );
+            }
+        }
+    }
+}

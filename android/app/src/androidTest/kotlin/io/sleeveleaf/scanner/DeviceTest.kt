@@ -9,14 +9,16 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import org.junit.Assert.*
-import org.junit.Assume.assumeTrue
-import org.junit.Test
-import org.junit.runner.RunWith
 import java.io.File
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DeviceTest {
@@ -48,7 +50,9 @@ class DeviceTest {
         try {
             val recognized = Ocr(context).read(bitmap, SetIndex("demo", "Paper Garden", listOf(card)), "ja")
             assertEquals(listOf(card), recognized)
-        } finally { bitmap.recycle() }
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     @Test fun bundledOcrOnCardReferenceScansWhenProvided() {
@@ -56,8 +60,11 @@ class DeviceTest {
             language to File(context.cacheDir, "qa-card-$language.jpg")
         }
         val ready = fixtures.all { (_, file) -> file.isFile && file.length() > 0 }
-        if (InstrumentationRegistry.getArguments().getString("referenceScans") == "true") assertTrue(ready)
-        else assumeTrue(ready)
+        if (InstrumentationRegistry.getArguments().getString("referenceScans") == "true") {
+            assertTrue(ready)
+        } else {
+            assumeTrue(ready)
+        }
         try {
             for ((language, file) in fixtures) {
                 val bitmap = checkNotNull(BitmapFactory.decodeFile(file.path))
@@ -66,9 +73,13 @@ class DeviceTest {
                 try {
                     val hits = Ocr(context).read(bitmap, SetIndex("dft", "Aetherdrift", listOf(card)), language)
                     assertEquals(listOf(card), hits)
-                } finally { bitmap.recycle() }
+                } finally {
+                    bitmap.recycle()
+                }
             }
-        } finally { fixtures.forEach { (_, file) -> file.delete() } }
+        } finally {
+            fixtures.forEach { (_, file) -> file.delete() }
+        }
     }
 
     @Test fun pairedLanDeliveryKeepsOutboxUntilAcknowledgedAndDeduplicates() {
@@ -80,14 +91,20 @@ class DeviceTest {
         val p = index.cards.first { it.language == "ja" && "foil" in it.finishes }
         val file = File(context.cacheDir, "device-test-draft.json")
         val store = DraftFile(file)
-        val batch = SavedDraft(index, listOf(DraftLine(p.id, "ja", "foil", 2)),
-            id = UUID.randomUUID().toString(), pending = true)
+        val batch = SavedDraft(
+            index,
+            listOf(DraftLine(p.id, "ja", "foil", 2)),
+            id = UUID.randomUUID().toString(),
+            pending = true
+        )
         try {
             store.write(batch)
             assertFalse(peer.send(store.read()))
             assertTrue(store.read().pending)
             assertTrue(peer.send(store.read()))
             assertEquals(batch.lines, store.read().lines)
-        } finally { file.delete() }
+        } finally {
+            file.delete()
+        }
     }
 }

@@ -11,6 +11,12 @@ about = About
 about-body = Sleeveleaf is unofficial Fan Content permitted under the Fan Content Policy. Not approved or endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. © Wizards of the Coast LLC.
 about-data = Card information and images: Scryfall. Optional euro estimates: Cardmarket.
 settings = Settings
+card-data = Card data
+oracle-settings = Refresh the local card catalog and English Oracle text for this set.
+oracle-heading = ORACLE TEXT · ENGLISH
+oracle-source = Rules text via Scryfall
+oracle-not-cached = No English rules text is cached for this card.
+oracle-empty = This card has no rules text.
 close = Close
 back = Back
 owned = Owned
@@ -19,10 +25,74 @@ missing = Missing
 empty-library = Nothing in this view yet.
 empty-library-body = Add your first cards, or switch to All to explore this set.
 search-album = Find a card or collector number
+filter-any-rarity = Any rarity
+filter-any-type = Any card type
+filter-any-color = Any color
+filter-any-faction = Any faction
+filter-no-faction = No faction assigned
+color-white = White
+color-blue = Blue
+color-black = Black
+color-red = Red
+color-green = Green
+color-multicolor = Multicolor
+color-colorless = Colorless
+faction-input = Custom faction
+faction-save = Save faction
+faction-hint = Overrides the catalog faction for all languages of this card. Clear and save to use the catalog again.
+faction-saved = Faction label saved.
+faction-save-error = The faction label could not be saved.
+filter-instant-or-sorcery = Instant or sorcery
+filter-clear = Clear filters
+filter-results =
+    { $count ->
+        [one] { $count } matching card
+       *[other] { $count } matching cards
+    }
+filter-empty = No cards match these filters.
+filter-empty-body = Try a different selection or clear the filters.
+filter-refresh = Refresh card details
+filter-refresh-help = Refresh this saved set to load card details.
+filter-refreshing = Refreshing card details…
+filter-refresh-done = Card details updated. Your collection is unchanged.
+filter-refresh-error = Card details could not be updated. Your collection is unchanged.
+rarity-common = Common
+rarity-uncommon = Uncommon
+rarity-rare = Rare
+rarity-mythic = Mythic rare
+rarity-special = Special
+rarity-bonus = Bonus
+type-artifact = Artifact
+type-battle = Battle
+type-conspiracy = Conspiracy
+type-creature = Creature
+type-dungeon = Dungeon
+type-enchantment = Enchantment
+type-instant = Instant
+type-kindred = Kindred
+type-land = Land
+type-phenomenon = Phenomenon
+type-plane = Plane
+type-planeswalker = Planeswalker
+type-scheme = Scheme
+type-sorcery = Sorcery
+type-vanguard = Vanguard
 search-draft = Type a name or collector number
 add-cards = Add cards
 receive-android = Receive from Android
 progress = { $owned } of { $total } collector numbers
+summary-copy-total =
+    { $count ->
+        [one] { $count } copy total
+       *[other] { $count } copies total
+    }
+summary-by-type = BY TYPE
+summary-by-rarity = BY RARITY
+summary-spells = Instants & sorceries
+summary-unknown-type = Unknown type
+summary-unknown-rarity = Unknown rarity
+summary-count = { $count }
+summary-bucket = { $category } · { $count }
 card-number = #{ $number }
 copy-count =
     { $count ->

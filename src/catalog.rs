@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -12,6 +13,126 @@ pub struct Printing {
     pub finishes: Vec<String>,
     pub image: Option<String>,
     pub marketplace_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rarity: Option<Rarity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub card_types: Vec<CardType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colors: Option<Vec<CardColor>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub factions: Vec<String>,
+    /// Missing on legacy or incomplete imports, present and empty for cards
+    /// that have no rules text. Desktop cache only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_text: Option<Vec<OracleSection>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OracleSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rarity {
+    Common,
+    Uncommon,
+    Rare,
+    Mythic,
+    Special,
+    Bonus,
+}
+
+impl Rarity {
+    pub fn from_scryfall(value: &str) -> Option<Self> {
+        Some(match value {
+            "common" => Self::Common,
+            "uncommon" => Self::Uncommon,
+            "rare" => Self::Rare,
+            "mythic" => Self::Mythic,
+            "special" => Self::Special,
+            "bonus" => Self::Bonus,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardType {
+    Artifact,
+    Battle,
+    Conspiracy,
+    Creature,
+    Dungeon,
+    Enchantment,
+    Instant,
+    Kindred,
+    Land,
+    Phenomenon,
+    Plane,
+    Planeswalker,
+    Scheme,
+    Sorcery,
+    Vanguard,
+}
+
+impl CardType {
+    pub fn from_type_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<Self> {
+        let mut types = Vec::new();
+        for face in lines.into_iter().flat_map(|line| line.split("//")) {
+            let category = face.split(['—', '–']).next().unwrap_or_default();
+            for word in category.split_whitespace() {
+                let t = match word {
+                    "Artifact" => Self::Artifact,
+                    "Battle" => Self::Battle,
+                    "Conspiracy" => Self::Conspiracy,
+                    "Creature" => Self::Creature,
+                    "Dungeon" => Self::Dungeon,
+                    "Enchantment" => Self::Enchantment,
+                    "Instant" => Self::Instant,
+                    "Kindred" | "Tribal" => Self::Kindred,
+                    "Land" => Self::Land,
+                    "Phenomenon" => Self::Phenomenon,
+                    "Plane" => Self::Plane,
+                    "Planeswalker" => Self::Planeswalker,
+                    "Scheme" => Self::Scheme,
+                    "Sorcery" => Self::Sorcery,
+                    "Vanguard" => Self::Vanguard,
+                    _ => continue,
+                };
+                if !types.contains(&t) {
+                    types.push(t);
+                }
+            }
+        }
+        types
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardColor {
+    White,
+    Blue,
+    Black,
+    Red,
+    Green,
+}
+
+impl CardColor {
+    pub fn from_scryfall(code: &str) -> Option<Self> {
+        Some(match code {
+            "W" => Self::White,
+            "U" => Self::Blue,
+            "B" => Self::Black,
+            "R" => Self::Red,
+            "G" => Self::Green,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -27,6 +148,61 @@ pub struct Entry {
     pub language: String,
     pub finish: String,
     pub quantity: u32,
+}
+
+/// The album's owned copies, independently of gallery filters or set progress.
+#[derive(Debug, Default)]
+pub struct CollectionSummary {
+    pub copies: u64,
+    pub instants_or_sorceries: u64,
+    pub unknown_type: u64,
+    pub unknown_rarity: u64,
+    by_type: HashMap<CardType, u64>,
+    by_rarity: HashMap<Rarity, u64>,
+}
+
+impl CollectionSummary {
+    pub fn from_entries(catalog: &Catalog, entries: &[Entry]) -> Self {
+        let printings: HashMap<_, _> = catalog
+            .printings
+            .iter()
+            .map(|p| (p.id.as_str(), p))
+            .collect();
+        let mut summary = Self::default();
+        for entry in entries {
+            let quantity = u64::from(entry.quantity);
+            summary.copies += quantity;
+            let printing = printings.get(entry.printing_id.as_str());
+            if let Some(rarity) = printing.and_then(|p| p.rarity) {
+                *summary.by_rarity.entry(rarity).or_default() += quantity;
+            } else {
+                summary.unknown_rarity += quantity;
+            }
+            let types = printing.map_or(&[][..], |p| p.card_types.as_slice());
+            if types.is_empty() {
+                summary.unknown_type += quantity;
+            }
+            if types.contains(&CardType::Instant) || types.contains(&CardType::Sorcery) {
+                summary.instants_or_sorceries += quantity;
+            }
+            // An artifact creature contributes to both categories, but each
+            // type counts once even if it is repeated on a card's other face.
+            for (index, &kind) in types.iter().enumerate() {
+                if !types.iter().take(index).any(|&earlier| earlier == kind) {
+                    *summary.by_type.entry(kind).or_default() += quantity;
+                }
+            }
+        }
+        summary
+    }
+
+    pub fn of_type(&self, kind: CardType) -> u64 {
+        self.by_type.get(&kind).copied().unwrap_or_default()
+    }
+
+    pub fn of_rarity(&self, rarity: Rarity) -> u64 {
+        self.by_rarity.get(&rarity).copied().unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -101,9 +277,17 @@ impl Catalog {
     // One representative per collector number. A localized exact match wins over
     // a different language; English is a predictable fallback for manual entry.
     pub fn numbers(&self, language: &str) -> Vec<&Printing> {
+        self.numbers_where(language, |_| true)
+    }
+
+    pub fn numbers_where(
+        &self,
+        language: &str,
+        include: impl Fn(&Printing) -> bool,
+    ) -> Vec<&Printing> {
         let mut best = std::collections::BTreeMap::<&str, &Printing>::new();
         let rank = |p: &Printing| (p.lang != language, p.lang != "en", p.image.is_none());
-        for p in &self.printings {
+        for p in self.printings.iter().filter(|p| include(p)) {
             best.entry(&p.number)
                 .and_modify(|q| {
                     if rank(p) < rank(q) {
@@ -162,6 +346,14 @@ pub mod fixture {
             finishes: vec!["nonfoil".into(), "foil".into()],
             image: None,
             marketplace_id: Some(19),
+            rarity: Some(Rarity::Rare),
+            card_types: vec![CardType::Artifact],
+            colors: Some(vec![]),
+            factions: vec!["Izzet".into()],
+            oracle_text: Some(vec![OracleSection {
+                heading: None,
+                text: "Synthetic Oracle text for a card fixture.".into(),
+            }]),
         };
         Catalog {
             code: "demo".into(),
@@ -179,6 +371,65 @@ pub mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collection_summary_counts_copies_and_deduplicates_types_per_copy() {
+        let mut c = fixture::catalog();
+        c.printings[0].card_types =
+            vec![CardType::Artifact, CardType::Creature, CardType::Artifact];
+        c.printings[1].card_types = vec![CardType::Artifact, CardType::Creature];
+        c.printings[2].number = "84".into();
+        c.printings[2].card_types = vec![CardType::Instant, CardType::Sorcery];
+        c.printings[2].rarity = Some(Rarity::Uncommon);
+        c.printings[3].card_types = vec![CardType::Enchantment];
+        c.printings[3].rarity = None;
+        let entry = |id: &str, language: &str, finish: &str, quantity| Entry {
+            printing_id: id.into(),
+            language: language.into(),
+            finish: finish.into(),
+            quantity,
+        };
+        let copies = [
+            entry("en-47a", "en", "nonfoil", 2),
+            entry("en-47a", "en", "foil", 1),
+            entry("ja-47a", "ja", "foil", 3),
+            entry("de-47a", "de", "nonfoil", 4),
+            entry("en-122", "en", "nonfoil", 5),
+            entry("unlisted", "en", "nonfoil", 1),
+        ];
+        let s = CollectionSummary::from_entries(&c, &copies);
+        assert_eq!(s.copies, 16);
+        assert_eq!(s.of_type(CardType::Artifact), 6);
+        assert_eq!(s.of_type(CardType::Creature), 6);
+        assert_eq!(s.of_type(CardType::Enchantment), 5);
+        assert_eq!(s.instants_or_sorceries, 4);
+        assert_eq!(s.of_type(CardType::Battle), 0);
+        assert_eq!(s.unknown_type, 1);
+        assert_eq!(s.of_rarity(Rarity::Rare), 6);
+        assert_eq!(s.of_rarity(Rarity::Uncommon), 4);
+        assert_eq!(s.unknown_rarity, 6);
+        assert_eq!(CollectionSummary::from_entries(&c, &[]).copies, 0);
+    }
+
+    #[test]
+    fn types_include_each_face_and_exclude_supertypes_and_subtypes() {
+        use CardType::*;
+        assert_eq!(
+            CardType::from_type_lines([
+                "Legendary Artifact Creature — Construct // Basic Land — Forest",
+                "Tribal Instant — Elf",
+                "Creature — Cleric",
+            ]),
+            vec![Artifact, Creature, Land, Kindred, Instant]
+        );
+        assert_eq!(
+            CardType::from_type_lines([
+                "Enchantment — Saga // Legendary Enchantment Creature — Spirit"
+            ]),
+            vec![Enchantment, Creature]
+        );
+        assert_eq!(CardType::from_type_lines([""]), Vec::<CardType>::new());
+    }
 
     #[test]
     fn multilingual_search_and_exact_suffix() {

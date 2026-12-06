@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jlleitschuh.gradle.ktlint")
 }
 android {
     namespace = "io.sleeveleaf.scanner"
@@ -17,12 +18,25 @@ android {
     }
     buildFeatures { compose = true }
     androidResources { generateLocaleConfig = true }
+    // Keep every available translation installed for offline per-app language changes.
+    bundle { language { enableSplit = false } }
+    lint {
+        warningsAsErrors = true
+        // Upgrade suggestions vary over time and icon artwork is a separate task.
+        informational +=
+            setOf("AndroidGradlePluginVersion", "GradleDependency", "NewerVersionAvailable", "MissingApplicationIcon")
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
-kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+kotlin {
+    compilerOptions {
+        allWarningsAsErrors.set(true)
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.10.01"))
     implementation("androidx.activity:activity-compose:1.10.1")

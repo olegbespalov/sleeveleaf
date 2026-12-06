@@ -13,10 +13,15 @@ internal object UiLocalization {
     fun localizedContext(base: Context): Context {
         val requested = if (Build.VERSION.SDK_INT >= 33) {
             base.getSystemService(LocaleManager::class.java)?.applicationLocales?.get(0)
-        } else null
+        } else {
+            null
+        }
         val primary = requested ?: Locale.ENGLISH
-        val locales = if (primary.language == "en") LocaleList(primary)
-            else LocaleList(primary, Locale.ENGLISH)
+        val locales = if (primary.language == "en") {
+            LocaleList(primary)
+        } else {
+            LocaleList(primary, Locale.ENGLISH)
+        }
         val configuration = Configuration(base.resources.configuration).apply {
             setLocales(locales)
             setLayoutDirection(primary)

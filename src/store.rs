@@ -2,7 +2,7 @@ use crate::catalog::{Batch, Catalog, Entry, language_key};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -31,6 +31,9 @@ impl Store {
                  quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 1000000),
                  PRIMARY KEY(printing_id,language,finish));
              CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, hash BLOB NOT NULL);
+             CREATE TABLE IF NOT EXISTS faction_labels(
+                 set_code TEXT NOT NULL, collector_number TEXT NOT NULL, label TEXT NOT NULL,
+                 PRIMARY KEY(set_code,collector_number));
              CREATE TABLE IF NOT EXISTS quotes(
                  product_id INTEGER NOT NULL, finish TEXT NOT NULL, recorded_at TEXT NOT NULL,
                  cents INTEGER NOT NULL CHECK(cents > 0),
@@ -71,6 +74,79 @@ impl Store {
             "INSERT INTO catalog VALUES(1,?)",
             [serde_json::to_string(catalog)?],
         )?;
+        Ok(())
+    }
+
+    pub fn refresh_card_details(&self, fetched: &Catalog) -> Result<Catalog> {
+        let mut cached = self.catalog()?.context("no loaded catalog")?;
+        ensure!(cached.code == fetched.code, "wrong set for refresh");
+        let by_id: HashMap<_, _> = fetched.printings.iter().map(|p| (&p.id, p)).collect();
+        let mut found = false;
+        // Only enrich the already stored printings, so this cannot remove a
+        // printing referenced by the user's collection or Android outbox.
+        for old in &mut cached.printings {
+            if let Some(new) = by_id.get(&old.id) {
+                if new.oracle_text.is_some() {
+                    old.oracle_text.clone_from(&new.oracle_text);
+                    found = true;
+                }
+                if let Some(rarity) = new.rarity {
+                    old.rarity = Some(rarity);
+                    found = true;
+                }
+                if let Some(colors) = &new.colors {
+                    old.colors = Some(colors.clone());
+                    found = true;
+                }
+                if !new.factions.is_empty() {
+                    old.factions.clone_from(&new.factions);
+                    found = true;
+                }
+                if !new.card_types.is_empty() {
+                    old.card_types.clone_from(&new.card_types);
+                    found = true;
+                }
+            }
+        }
+        ensure!(
+            found,
+            "fetched catalog did not contain details for cached printings"
+        );
+        self.0.execute(
+            "UPDATE catalog SET body=? WHERE slot=1",
+            [serde_json::to_string(&cached)?],
+        )?;
+        Ok(cached)
+    }
+
+    pub fn faction_labels(&self, set: &str) -> Result<HashMap<String, String>> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT collector_number,label FROM faction_labels WHERE set_code=?")?;
+        let labels = stmt
+            .query_map([set], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(labels)
+    }
+
+    pub fn set_faction_label(&self, set: &str, number: &str, label: &str) -> Result<()> {
+        let label = label.trim();
+        ensure!(
+            label.chars().count() <= 64 && !label.chars().any(char::is_control),
+            "invalid faction label"
+        );
+        if label.is_empty() {
+            self.0.execute(
+                "DELETE FROM faction_labels WHERE set_code=? AND collector_number=?",
+                params![set, number],
+            )?;
+        } else {
+            self.0.execute(
+                "INSERT INTO faction_labels VALUES(?,?,?) ON CONFLICT(set_code,collector_number)
+                 DO UPDATE SET label=excluded.label",
+                params![set, number, label],
+            )?;
+        }
         Ok(())
     }
 
@@ -218,6 +294,63 @@ pub fn progress(catalog: &Catalog, entries: &[Entry]) -> (usize, usize) {
 mod tests {
     use super::*;
     use crate::catalog::fixture::catalog;
+
+    #[test]
+    fn legacy_catalog_refresh_keeps_inventory_receipts_and_unmatched_printings() -> Result<()> {
+        use crate::catalog::{CardType, Rarity};
+
+        let mut old = catalog();
+        for p in &mut old.printings {
+            p.rarity = None;
+            p.card_types.clear();
+            p.colors = None;
+            p.factions.clear();
+            p.oracle_text = None;
+        }
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        let legacy_json = serde_json::to_string(&old)?;
+        assert!(
+            !legacy_json.contains("rarity")
+                && !legacy_json.contains("card_types")
+                && !legacy_json.contains("oracle_text")
+        );
+        store.save_catalog(&serde_json::from_str(&legacy_json)?)?;
+        let batch = Batch {
+            id: uuid::Uuid::new_v4(),
+            set: old.code.clone(),
+            entries: vec![Entry {
+                printing_id: "ja-47a".into(),
+                language: "ja".into(),
+                finish: "foil".into(),
+                quantity: 2,
+            }],
+        };
+        assert_eq!(store.apply(&old, &batch)?, Receipt::Added);
+        let mut fresh = catalog();
+        fresh.printings.retain(|p| p.id != "ja-47a");
+        fresh.printings[0].rarity = Some(Rarity::Uncommon);
+        fresh.printings[0].card_types = vec![CardType::Artifact, CardType::Creature];
+        fresh.printings[0].image = Some("not a metadata field being refreshed".into());
+        let refreshed = store.refresh_card_details(&fresh)?;
+        assert_eq!(refreshed.printings.len(), old.printings.len());
+        let en = refreshed.printing("en-47a").unwrap();
+        assert_eq!(en.rarity, Some(Rarity::Uncommon));
+        assert_eq!(en.card_types, vec![CardType::Artifact, CardType::Creature]);
+        assert!(en.image.is_none());
+        assert_eq!(en.oracle_text, fresh.printings[0].oracle_text);
+        assert!(en.oracle_text.is_some());
+        assert_eq!(refreshed.printing("ja-47a"), old.printing("ja-47a"));
+        fresh.code = "wrong".into();
+        assert!(store.refresh_card_details(&fresh).is_err());
+        let mut reopened = Store::open(&path)?;
+        assert_eq!(reopened.catalog()?, Some(refreshed.clone()));
+        assert_eq!(reopened.apply(&refreshed, &batch)?, Receipt::Duplicate);
+        assert_eq!(reopened.copies()?, batch.entries);
+        assert_eq!(progress(&refreshed, &batch.entries), (1, 2));
+        Ok(())
+    }
 
     #[test]
     fn commit_retry_reopen_and_language_are_independent() -> Result<()> {

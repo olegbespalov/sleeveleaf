@@ -18,11 +18,29 @@ system light or dark theme.
 1. Enter a set code (for example, **DSK**). The initial load needs Internet
    access and can take several seconds for sets with many localizations.
 2. Browse **Owned**, **All**, or **Missing**. Set progress counts distinct
-   collector numbers, not language copies or finishes.
+   collector numbers, not language copies or finishes. The summary beside
+   progress counts owned copies by type and rarity regardless of filters.
+   Hover over a summary icon to see its category.
+   A multi-type card counts toward each of its types.
+   Combine rarity, type, color and faction with search. A card matches the types on either face.
+   Single-color choices include multicolor cards of that color, and use card
+   colors rather than Commander color identity. Set progress remains unchanged.
+   If a set was saved before filters were added, use **Refresh card details**
+   once while online. This updates metadata without replacing the collection.
 3. In **Add cards**, choose the language and finish once, then enter a printed
    title or collector number. Review the rows and choose **Save batch**.
    Manually selected languages keep the chosen reference printing and are
    stored on the owned copy.
+4. Supported Scryfall emblems identify factions such as Ravnica guilds and
+   Tarkir clans. A missing emblem does not imply a faction. In card details,
+   save a custom faction to override it for that collector number in every
+   language. Clear the custom label and save to restore the catalog value.
+
+Card details include English **Oracle text** from Scryfall, separate from the
+language of the owned printing. It is cached on the desktop with the loaded
+set for offline reading. Use **Refresh card details** in Settings to fill an
+older catalog or update the cached wording. Oracle text is not part of the
+Android sync index and must not be included in the repository or builds.
 
 The database and image cache follow per-user system directories. After a set
 is loaded, the collection remains editable offline. Card images already cached
@@ -43,7 +61,7 @@ Build from the Android directory using the checked-in Gradle Wrapper, JDK 21,
 Android SDK Platform 36 and Build Tools 36.0.0:
 
     cd android
-    ./gradlew assembleDebug testDebugUnitTest lintDebug
+    ./gradlew ktlintCheck lintDebug assembleDebug testDebugUnitTest
 
 1. On the computer, open **Receive from Android**, select the private LAN
    address if the computer has more than one, and start receiving.
@@ -77,6 +95,18 @@ when a translation is added. Never localize data keys or network fields.
     cargo fmt --check
     cargo clippy --locked --all-targets -- -D warnings
     cargo test --locked --all-targets
+
+Run the Android checks from `android/` using the Gradle wrapper:
+
+    ./gradlew ktlintCheck lintDebug assembleDebug testDebugUnitTest
+
+Use `cargo fmt` and `./gradlew ktlintFormat` to fix formatting. The same checks
+run in CI and fail on warnings from Clippy, the Kotlin compiler, and Android
+Lint. Android dependency-update and app-icon suggestions remain informational.
+Clippy adds rules for panic-prone code, potentially lossy casts, and discarded
+futures without enabling blanket `pedantic` rules. Tests can use direct fixture
+access and fail-fast assertions. Keep any necessary lint suppression local and
+state why it is safe. Do not mask the existing code with a lint baseline.
 
 The optional public-source smoke test requests the Scryfall catalog and the
 official Cardmarket export:

@@ -21,6 +21,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt", "net", "time"] }
 unicode-normalization = "0.1"
 unic-langid = "0.9"
@@ -28,6 +29,27 @@ uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+# Reject accidental panic paths and unfinished code in production.
+dbg_macro = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+# Make narrowing, wrapping, and signed-to-unsigned casts explicit.
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+checked_conversions = "deny"
+fallible_impl_from = "deny"
+let_underscore_future = "deny"
 
 [profile.dev]
 debug = 0

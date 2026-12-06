@@ -102,8 +102,8 @@ async fn start_inner(ip: Ipv4Addr, catalog: Catalog, db: PathBuf) -> Result<(Ses
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    // The local QR-pinned session uses the same TLS provider as the HTTP client.
-    #[allow(deprecated)]
+    // The HTTP client may already have installed the same TLS provider.
+    #[expect(deprecated, reason = "Keep the ring provider selected for desktop TLS")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let tls =
         RustlsConfig::from_der(vec![cert.clone()], certified.key_pair.serialize_der()).await?;
@@ -183,6 +183,11 @@ async fn catalog_index(
     for p in &mut index.printings {
         p.image = None;
         p.marketplace_id = None;
+        p.rarity = None;
+        p.card_types.clear();
+        p.colors = None;
+        p.factions.clear();
+        p.oracle_text = None;
     }
     Ok(Json(index))
 }
@@ -261,12 +266,13 @@ mod tests {
                     .error_for_status()?
                     .json()
                     .await?;
-                assert!(
-                    found
-                        .printings
-                        .iter()
-                        .all(|p| p.image.is_none() && p.marketplace_id.is_none())
-                );
+                assert!(found.printings.iter().all(|p| p.image.is_none()
+                    && p.marketplace_id.is_none()
+                    && p.rarity.is_none()
+                    && p.card_types.is_empty()
+                    && p.colors.is_none()
+                    && p.factions.is_empty()
+                    && p.oracle_text.is_none()));
                 let posted = Batch {
                     id: uuid::Uuid::new_v4(),
                     set: found.code,

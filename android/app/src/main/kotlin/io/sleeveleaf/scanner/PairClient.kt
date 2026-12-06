@@ -1,15 +1,15 @@
 package io.sleeveleaf.scanner
 
-import org.json.JSONObject
+import android.annotation.SuppressLint
 import java.io.ByteArrayOutputStream
 import java.net.URI
-import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
+import org.json.JSONObject
 
 // Deliberately does not use a system proxy or send credentials to an external
 // hostname. The private IPv4 address and certificate pin come from the QR code.
@@ -20,12 +20,16 @@ internal data class Pairing(val endpoint: URI, val pin: ByteArray, val token: St
             val decoded = JSONObject(text)
             require(decoded.getInt("version") == 1)
             val endpoint = URI(decoded.getString("endpoint"))
-            require(endpoint.scheme == "https" && endpoint.port in 1..65535 && endpoint.path.isNullOrEmpty()
-                && endpoint.rawUserInfo == null && endpoint.rawQuery == null && endpoint.rawFragment == null)
+            require(
+                endpoint.scheme == "https" && endpoint.port in 1..65535 && endpoint.path.isNullOrEmpty() &&
+                    endpoint.rawUserInfo == null && endpoint.rawQuery == null && endpoint.rawFragment == null
+            )
             val parts = endpoint.host?.split('.')?.map { it.toIntOrNull() ?: -1 } ?: emptyList()
             require(parts.size == 4 && parts.all { it in 0..255 } && parts.joinToString(".") == endpoint.host)
-            require(parts[0] == 10 || (parts[0] == 172 && parts[1] in 16..31) ||
-                (parts[0] == 192 && parts[1] == 168))
+            require(
+                parts[0] == 10 || (parts[0] == 172 && parts[1] in 16..31) ||
+                    (parts[0] == 192 && parts[1] == 168)
+            )
             val hash = decoded.getString("fingerprint")
             require(hash.matches(Regex("[0-9a-f]{64}")))
             val pin = hash.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -39,21 +43,28 @@ internal data class Pairing(val endpoint: URI, val pin: ByteArray, val token: St
 internal class BadBatch : Exception()
 
 internal class PairClient(private val info: Pairing) {
+    // The ephemeral LAN certificate is authenticated against the fingerprint from the pairing QR.
+    @SuppressLint("CustomX509TrustManager")
     private val sockets = SSLContext.getInstance("TLS").apply {
-        init(null, arrayOf<X509TrustManager>(object : X509TrustManager {
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        init(
+            null,
+            arrayOf<X509TrustManager>(object : X509TrustManager {
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
 
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                throw CertificateException("Client certificates are not accepted")
-            }
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?): Unit =
+                    throw CertificateException("Client certificates are not accepted")
 
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                val certificate = chain?.firstOrNull() ?: throw CertificateException("Missing certificate")
-                certificate.checkValidity()
-                val observed = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
-                if (!MessageDigest.isEqual(observed, info.pin)) throw CertificateException("Certificate pin changed")
-            }
-        }), null)
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                    val certificate = chain?.firstOrNull() ?: throw CertificateException("Missing certificate")
+                    certificate.checkValidity()
+                    val observed = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+                    if (!MessageDigest.isEqual(observed, info.pin)) {
+                        throw CertificateException("Certificate pin changed")
+                    }
+                }
+            }),
+            null
+        )
     }.socketFactory
 
     fun index(): SetIndex = SetIndex.read(request("/v1/catalog", null))
@@ -65,7 +76,9 @@ internal class PairClient(private val info: Pairing) {
     }
 
     private fun request(path: String, data: JSONObject?): JSONObject {
-        val connection = info.endpoint.resolve(path).toURL().openConnection(java.net.Proxy.NO_PROXY) as HttpsURLConnection
+        val connection = info.endpoint.resolve(
+            path
+        ).toURL().openConnection(java.net.Proxy.NO_PROXY) as HttpsURLConnection
         try {
             connection.sslSocketFactory = sockets
             connection.instanceFollowRedirects = false

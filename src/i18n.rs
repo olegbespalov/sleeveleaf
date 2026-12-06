@@ -17,6 +17,10 @@ impl Default for I18n {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "Production uses only the bundled English catalog, validated by tests"
+)]
 fn bundle(locale: &str, data: &str) -> FluentBundle<FluentResource> {
     let id: LanguageIdentifier = locale.parse().expect("valid locale identifier");
     let mut bundle = FluentBundle::new(vec![id]);
