@@ -1,18 +1,20 @@
 mod brand;
 mod card_search;
+mod foil;
 mod summary_icons;
 
 use fluent_bundle::FluentArgs;
 use iced::{
     Alignment, Color, Element, Length, Subscription, Task, Theme,
     widget::{
-        Column, Row, button, column, container, grid, image, pick_list, progress_bar, row,
-        scrollable, space, text, text_input, toggler, tooltip,
+        Column, Row, button, column, container, grid, image, mouse_area, pick_list, progress_bar,
+        rich_text, row, scrollable, space, span, stack, text, text_editor, text_input, toggler,
+        tooltip,
     },
 };
 use sleeveleaf::{
     album::{
-        self, CollectionCard, ColorFilter, FactionFilter, FactionOverrides, Filters,
+        self, ColorFilter, FactionFilter, FactionOverrides, Filters, FinishCard, FinishDates,
         Scope as Filter, TypeFilter,
     },
     catalog::{
@@ -35,6 +37,8 @@ use summary_icons::{Badge, Icons};
 
 const PAGE: usize = 18;
 const QUERY_ID: &str = "batch-query";
+const NOTE_ID: &str = "card-note";
+const FACTION_ID: &str = "card-faction";
 
 trait OptionalChild<'a> {
     fn push_maybe(self, child: Option<impl Into<Element<'a, Message>>>) -> Self;
@@ -87,6 +91,14 @@ fn color_label(color: CardColor) -> &'static str {
         CardColor::Black => "color-black",
         CardColor::Red => "color-red",
         CardColor::Green => "color-green",
+    }
+}
+
+fn finish_badge(finish: &str) -> Option<(Badge, &'static str)> {
+    match finish {
+        "foil" => Some((Badge::Foil, "foil")),
+        "etched" => Some((Badge::Etched, "etched")),
+        _ => None,
     }
 }
 
@@ -194,13 +206,21 @@ enum Message {
     CardType(Choice<TypeFilter>),
     CardColor(Choice<ColorFilter>),
     Faction(Choice<FactionFilter>),
+    BrowseArtist(String),
+    ClearArtist,
     CollectionSet(Choice<Option<String>>),
     ClearFilters,
+    ToggleCardActions,
+    OpenCardNote,
+    OpenCustomFaction,
+    EditCardNote(text_editor::Action),
+    SaveCardNote,
+    CloseDetailPanel,
     FactionLabel(String),
     SaveFaction,
     View(View),
-    Inspect(String),
-    InspectCollection(String, String),
+    Inspect(String, String),
+    InspectCollection(String, String, String),
     More,
     Art(String, Result<Vec<u8>, String>),
     Query(String),
@@ -252,6 +272,15 @@ struct RefreshReview {
     conflicts: Vec<DetailConflict>,
 }
 
+#[derive(Default)]
+enum DetailPanel {
+    #[default]
+    Closed,
+    Actions,
+    Note(text_editor::Content),
+    Faction(String),
+}
+
 struct App {
     l: I18n,
     db: Option<Store>,
@@ -263,7 +292,7 @@ struct App {
     manual_card: card_search::ManualDraft,
     manual_back: View,
     copies: Vec<Entry>,
-    latest_additions: HashMap<String, i64>,
+    latest_additions: FinishDates,
     data_version: Option<i64>,
     owned_by_number: HashMap<String, u32>,
     summary: CollectionSummary,
@@ -278,14 +307,16 @@ struct App {
     collection_set: Option<String>,
     collection_page: usize,
     faction_labels: FactionOverrides,
-    faction_input: String,
     code: String,
     loading: bool,
     refresh_review: Option<RefreshReview>,
     notice: Option<&'static str>,
     page: usize,
     detail: String,
+    detail_finish: String,
     detail_back: View,
+    detail_note: Option<String>,
+    detail_panel: DetailPanel,
     draft_query: String,
     candidates: Vec<Printing>,
     draft_lang: String,
@@ -373,14 +404,16 @@ impl App {
             collection_set: None,
             collection_page: PAGE,
             faction_labels: HashMap::new(),
-            faction_input: String::new(),
             code: String::new(),
             loading: false,
             refresh_review: None,
             notice,
             page: PAGE,
             detail: String::new(),
+            detail_finish: String::new(),
             detail_back: View::Album,
+            detail_note: None,
+            detail_panel: DetailPanel::Closed,
             draft_query: String::new(),
             candidates: vec![],
             draft_lang,
@@ -455,7 +488,7 @@ impl App {
                 Ok((
                     db.copies()?,
                     db.sets()?,
-                    db.latest_additions()?,
+                    db.latest_finish_additions()?,
                     db.all_faction_labels()?,
                 ))
             };
@@ -513,18 +546,20 @@ impl App {
         self.l.format("copy-count", Some(&args))
     }
 
-    fn album_cards(&self) -> Vec<&Printing> {
+    fn album_cards(&self) -> Vec<FinishCard<'_>> {
         let empty = HashMap::new();
         self.catalog.as_ref().map_or_else(Vec::new, |c| {
-            self.filters.cards(
+            album::finish_cards(
                 c,
-                &self.owned_by_number,
+                &self.filters,
+                &self.copies,
+                &self.latest_additions,
                 self.faction_labels.get(&c.code).unwrap_or(&empty),
             )
         })
     }
 
-    fn collection_cards(&self) -> Vec<CollectionCard<'_>> {
+    fn collection_cards(&self) -> Vec<FinishCard<'_>> {
         album::collection_cards(
             self.sets.iter().map(|set| &set.catalog),
             self.collection_set.as_deref(),
@@ -563,7 +598,12 @@ impl App {
                 .album_cards()
                 .into_iter()
                 .take(self.page)
-                .filter_map(|p| p.image.as_ref().map(|u| (p.id.clone(), u.clone())))
+                .filter_map(|row| {
+                    row.printing
+                        .image
+                        .as_ref()
+                        .map(|u| (row.printing.id.clone(), u.clone()))
+                })
                 .collect::<Vec<_>>(),
             View::Details => self
                 .catalog
@@ -865,6 +905,9 @@ impl App {
                 let previous = self.view;
                 self.view = view;
                 self.notice = None;
+                if view != View::Details {
+                    self.detail_panel = DetailPanel::Closed;
+                }
                 if view == View::Manual {
                     self.manual_back = if previous == View::FindCard {
                         previous
@@ -908,32 +951,107 @@ impl App {
             Message::Faction(choice) => {
                 return self.apply_gallery_filter(|f| f.faction = choice.key);
             }
+            Message::BrowseArtist(name) if self.view == View::Details => {
+                self.view = self.detail_back;
+                self.detail_panel = DetailPanel::Closed;
+                self.notice = None;
+                if self.view == View::Collection {
+                    self.collection_set = None;
+                }
+                return self.apply_gallery_filter(|f| {
+                    *f = Filters {
+                        scope: f.scope,
+                        artist: Some(normalize(&name)),
+                        ..Filters::default()
+                    };
+                });
+            }
+            Message::BrowseArtist(_) => {}
+            Message::ClearArtist => return self.apply_gallery_filter(|f| f.artist = None),
             Message::CollectionSet(choice) => {
                 self.collection_set = choice.key;
                 self.collection_page = PAGE;
                 return self.load_art();
             }
-            Message::FactionLabel(label) => self.faction_input = label.chars().take(64).collect(),
+            Message::ToggleCardActions => match self.detail_panel {
+                DetailPanel::Closed => self.detail_panel = DetailPanel::Actions,
+                DetailPanel::Actions => self.detail_panel = DetailPanel::Closed,
+                _ => {}
+            },
+            Message::CloseDetailPanel => self.detail_panel = DetailPanel::Closed,
+            Message::OpenCardNote => match self.read_detail_note() {
+                Ok(note) => {
+                    self.detail_panel = DetailPanel::Note(text_editor::Content::with_text(
+                        note.as_deref().unwrap_or_default(),
+                    ));
+                    self.detail_note = note;
+                    self.notice = None;
+                    return iced::widget::operation::focus(NOTE_ID);
+                }
+                Err(_) => {
+                    self.detail_panel = DetailPanel::Closed;
+                    self.notice = Some("note-load-error");
+                }
+            },
+            Message::EditCardNote(action) => {
+                if let DetailPanel::Note(content) = &mut self.detail_panel {
+                    content.perform(action);
+                }
+            }
+            Message::SaveCardNote => {
+                let DetailPanel::Note(content) = &self.detail_panel else {
+                    return Task::none();
+                };
+                let Some((db, (c, card))) = self.db.as_ref().zip(self.detail_printing()) else {
+                    self.notice = Some("note-save-error");
+                    return Task::none();
+                };
+                match db.set_card_note(&c.code, &card.number, &self.detail_finish, &content.text())
+                {
+                    Ok(note) => {
+                        self.detail_note = note;
+                        self.detail_panel = DetailPanel::Closed;
+                        self.notice = None;
+                    }
+                    Err(_) => self.notice = Some("note-save-error"),
+                }
+            }
+            Message::OpenCustomFaction => {
+                if let Some((c, card)) = self.detail_printing()
+                    && Self::can_edit_faction(c, card)
+                {
+                    let label = self.custom_faction(c, card).to_owned();
+                    self.detail_panel = DetailPanel::Faction(label);
+                    self.notice = None;
+                    return iced::widget::operation::focus(FACTION_ID);
+                }
+            }
+            Message::FactionLabel(label) => {
+                if let DetailPanel::Faction(draft) = &mut self.detail_panel {
+                    *draft = label.chars().take(64).collect();
+                }
+            }
             Message::SaveFaction => {
-                let Some(c) = &self.catalog else {
+                let DetailPanel::Faction(draft) = &self.detail_panel else {
                     return Task::none();
                 };
-                let Some(card) = c.printing(&self.detail) else {
+                let Some((c, card)) = self.detail_printing() else {
                     return Task::none();
                 };
-                let label = self.faction_input.trim();
+                let (code, number) = (c.code.clone(), card.number.clone());
+                let label = draft.trim();
                 if self
                     .db
                     .as_ref()
-                    .is_some_and(|db| db.set_faction_label(&c.code, &card.number, label).is_ok())
+                    .is_some_and(|db| db.set_faction_label(&code, &number, label).is_ok())
                 {
-                    let labels = self.faction_labels.entry(c.code.clone()).or_default();
+                    let labels = self.faction_labels.entry(code).or_default();
                     if label.is_empty() {
-                        labels.remove(&card.number);
+                        labels.remove(&number);
                     } else {
-                        labels.insert(card.number.clone(), label.into());
+                        labels.insert(number, label.into());
                     }
-                    self.faction_input = label.into();
+                    self.detail_panel = DetailPanel::Closed;
                     self.notice = Some("faction-saved");
                 } else {
                     self.notice = Some("faction-save-error");
@@ -950,26 +1068,27 @@ impl App {
                     }
                 });
             }
-            Message::InspectCollection(code, id) => {
+            Message::InspectCollection(code, id, finish) => {
                 if self.select_set(&code) {
-                    return self.update(Message::Inspect(id));
+                    return self.update(Message::Inspect(id, finish));
                 }
             }
-            Message::Inspect(id) => {
-                self.faction_input = self
-                    .catalog
-                    .as_ref()
-                    .and_then(|c| {
-                        self.faction_labels
-                            .get(&c.code)?
-                            .get(&c.printing(&id)?.number)
-                    })
-                    .cloned()
-                    .unwrap_or_default();
+            Message::Inspect(id, finish) => {
                 self.detail = id;
+                self.detail_finish = finish;
                 self.detail_back = self.view;
                 self.view = View::Details;
-                self.notice = None;
+                self.detail_panel = DetailPanel::Closed;
+                match self.read_detail_note() {
+                    Ok(note) => {
+                        self.detail_note = note;
+                        self.notice = None;
+                    }
+                    Err(_) => {
+                        self.detail_note = None;
+                        self.notice = Some("note-load-error");
+                    }
+                }
                 return self.load_art();
             }
             Message::More => {
@@ -1405,13 +1524,7 @@ impl App {
             cards.len(),
         );
         let count = cards.len();
-        let cells = cards.into_iter().map(|row| {
-            self.tile(
-                row.printing,
-                row.quantity,
-                Some((row.catalog, row.reference_art)),
-            )
-        });
+        let cells = cards.into_iter().map(|row| self.tile(row, true));
         let value =
             self.saved_value_label(summary, self.sets.iter().flat_map(|s| &s.catalog.printings));
         column![
@@ -1536,7 +1649,7 @@ impl App {
         }
         let mut labels = BTreeMap::<String, &str>::new();
         let empty = HashMap::new();
-        for name in catalogs.flat_map(|c| {
+        for name in catalogs.clone().flat_map(|c| {
             album::factions_by_number(c, self.faction_labels.get(&c.code).unwrap_or(&empty))
                 .into_values()
                 .flatten()
@@ -1571,6 +1684,20 @@ impl App {
             .text_size(14)
             .padding([7, 10]),
         );
+        if let Some(key) = &filters.artist {
+            let artist = printings()
+                .flat_map(|p| &p.artists)
+                .find(|a| normalize(&a.name) == *key)
+                .map_or(key, |a| &a.name);
+            controls = controls.push(
+                button(
+                    text(self.fmt("filter-artist-chip", &[("artist", artist.clone())])).size(14),
+                )
+                .padding([7, 10])
+                .style(button::secondary)
+                .on_press(Message::ClearArtist),
+            );
+        }
         if active {
             let mut args = FluentArgs::new();
             args.set("count", i64::try_from(result_count).unwrap_or(i64::MAX));
@@ -1793,10 +1920,7 @@ impl App {
         let filters = &self.filters;
         let cards = self.album_cards();
         let count = cards.len();
-        let cells = cards.into_iter().map(|p| {
-            let n = self.owned_by_number.get(&p.number).copied().unwrap_or(0);
-            self.tile(p, n, None)
-        });
+        let cells = cards.into_iter().map(|row| self.tile(row, false));
         column![hero]
             .push_maybe(
                 complete.then(|| progress_bar(0.0..=(total.max(1) as f32), n as f32).girth(3)),
@@ -1898,46 +2022,60 @@ impl App {
         }
     }
 
-    fn art_view(&self, p: &Printing, height: f32) -> Element<'_, Message> {
-        if let Some(image) = self.art.get(&p.id) {
-            iced::widget::image(image.clone())
-                .height(height)
-                .width(Length::Fill)
-                .content_fit(iced::ContentFit::Contain)
-                .into()
-        } else {
-            let label = p.collector_number().map_or_else(
-                || self.l.t("no-card-art"),
-                |n| self.fmt("card-number", &[("number", n.to_owned())]),
-            );
-            container(text(label).size(27))
-                .style(container::rounded_box)
-                .height(height)
-                .width(Length::Fill)
-                .center_x(Length::Fill)
-                .align_y(Alignment::Center)
-                .into()
-        }
+    fn art_view(
+        &self,
+        p: &Printing,
+        height: f32,
+        finish: &str,
+        motion: foil::Motion,
+    ) -> Element<'_, Message> {
+        let art = self.art.get(&p.id);
+        foil::frame(finish, motion, height, art, |height| {
+            if let Some(image) = art {
+                iced::widget::image(image.clone())
+                    .height(height)
+                    .width(Length::Fill)
+                    .content_fit(iced::ContentFit::Contain)
+                    .into()
+            } else {
+                let label = p.collector_number().map_or_else(
+                    || self.l.t("no-card-art"),
+                    |n| self.fmt("card-number", &[("number", n.to_owned())]),
+                );
+                container(text(label).size(27))
+                    .style(container::rounded_box)
+                    .height(height)
+                    .width(Length::Fill)
+                    .center_x(Length::Fill)
+                    .align_y(Alignment::Center)
+                    .into()
+            }
+        })
     }
 
-    fn tile<'a>(
-        &'a self,
-        p: &Printing,
-        n: u32,
-        collection: Option<(&Catalog, bool)>,
-    ) -> Element<'a, Message> {
-        let reference_art = collection.is_some_and(|(_, reference)| reference);
+    fn tile<'a>(&'a self, card: FinishCard<'a>, collection: bool) -> Element<'a, Message> {
+        let FinishCard {
+            catalog,
+            printing: p,
+            finish,
+            quantity: n,
+            reference_art,
+            ..
+        } = card;
+        let name = if reference_art {
+            &p.name
+        } else {
+            p.display_name()
+        };
+        let mut title = row![text(name).size(15)]
+            .spacing(6)
+            .align_y(Alignment::Center);
+        if let Some((badge, label)) = finish_badge(finish) {
+            title = title.push(self.badge(badge, label));
+        }
         let view = column![
-            self.art_view(p, 210.0),
-            text(
-                if reference_art {
-                    &p.name
-                } else {
-                    p.display_name()
-                }
-                .to_owned()
-            )
-            .size(15),
+            self.art_view(p, 210.0, finish, foil::Motion::Hover),
+            title,
             text(if n == 0 {
                 p.collector_number()
                     .map(|n| self.fmt("card-number", &[("number", n.to_owned())]))
@@ -1949,18 +2087,34 @@ impl App {
             })
             .size(12)
         ]
-        .push_maybe(collection.map(|(catalog, _)| text(self.set_label(catalog)).size(12)))
+        .push_maybe(collection.then(|| text(self.set_label(catalog)).size(12)))
         .spacing(7);
         button(view)
             .width(Length::Fill)
             .padding(10)
             .style(card_surface)
-            .on_press(if collection.is_some() {
-                Message::InspectCollection(p.set.clone(), p.id.clone())
+            .on_press(if collection {
+                Message::InspectCollection(p.set.clone(), p.id.clone(), finish.into())
             } else {
-                Message::Inspect(p.id.clone())
+                Message::Inspect(p.id.clone(), finish.into())
             })
             .into()
+    }
+
+    fn badge(&self, badge: Badge, label: &str) -> Element<'_, Message> {
+        let glyph = image(self.summary_icons.get(badge)).width(15).height(15);
+        tooltip(
+            container(glyph)
+                .padding([4, 6])
+                .style(container::rounded_box),
+            text(self.l.t(label)).size(13),
+            tooltip::Position::Bottom,
+        )
+        .gap(5)
+        .padding(7)
+        .delay(Duration::from_millis(220))
+        .style(container::bordered_box)
+        .into()
     }
 
     fn panel<'a>(&'a self, key: &str, body: Element<'a, Message>) -> Element<'a, Message> {
@@ -2235,7 +2389,7 @@ impl App {
             let new = &conflict.proposed;
             let mut fields = column![
                 text(old.display_name()).size(19),
-                text(self.printing_caption(&review.fetched.name, old, &old.lang)).size(13),
+                text(self.printing_caption(&review.fetched.name, old, Some(&old.lang))).size(13),
             ]
             .spacing(6);
             for &field in &conflict.fields {
@@ -2402,22 +2556,212 @@ impl App {
             .into()
     }
 
-    fn details(&self) -> Element<'_, Message> {
-        let Some(c) = &self.catalog else {
-            return self.welcome();
+    fn art_credit(&self, p: &Printing) -> Option<Element<'_, Message>> {
+        let mut credits = Vec::new();
+        if let Some(year) = p.release_year {
+            credits.push(span(year.to_string()));
+        }
+        for (index, artist) in p.artists.iter().enumerate() {
+            if !credits.is_empty() {
+                credits.push(span(self.l.t(if index == 0 {
+                    "art-credit-separator"
+                } else {
+                    "art-artist-separator"
+                })));
+            }
+            credits.push(
+                span(self.artist_credit(artist))
+                    .underline(true)
+                    .link(artist.name.clone()),
+            );
+        }
+        (!credits.is_empty()).then(|| {
+            rich_text(credits)
+                .size(13)
+                .on_link_click(Message::BrowseArtist)
+                .into()
+        })
+    }
+
+    fn detail_copies(&self, c: &Catalog, p: &Printing) -> Vec<&Entry> {
+        let filters = if self.detail_back == View::Collection {
+            &self.collection_filters
+        } else {
+            &self.filters
         };
-        let Some(p) = c.printing(&self.detail) else {
-            return self.welcome();
-        };
-        let copies: Vec<_> = self
-            .copies
+        let ids: HashSet<_> = c
+            .printings
             .iter()
-            .filter(|e| {
-                c.printing(&e.printing_id)
-                    .is_some_and(|q| q.number == p.number)
-            })
+            .filter(|q| q.number == p.number && filters.matches_artist(q))
+            .map(|q| q.id.as_str())
             .collect();
-        let uncertain_image = copies.iter().any(|e| e.language != p.lang);
+        self.copies
+            .iter()
+            .filter(|e| e.finish == self.detail_finish && ids.contains(e.printing_id.as_str()))
+            .collect()
+    }
+
+    fn detail_price(&self, p: &Printing) -> Option<(i64, &str)> {
+        let (cents, date) = self
+            .prices
+            .get(&(p.marketplace_id?, self.detail_finish.clone()))?;
+        Some((*cents, date))
+    }
+
+    fn detail_printing(&self) -> Option<(&Catalog, &Printing)> {
+        let c = self.catalog.as_ref()?;
+        Some((c, c.printing(&self.detail)?))
+    }
+
+    fn read_detail_note(&self) -> anyhow::Result<Option<String>> {
+        match self.db.as_ref().zip(self.detail_printing()) {
+            Some((db, (c, card))) => db.card_note(&c.code, &card.number, &self.detail_finish),
+            None => Ok(None),
+        }
+    }
+
+    fn can_edit_faction(c: &Catalog, card: &Printing) -> bool {
+        !c.code.is_empty() && card.collector_number().is_some()
+    }
+
+    fn custom_faction(&self, c: &Catalog, card: &Printing) -> &str {
+        self.faction_labels
+            .get(&c.code)
+            .and_then(|labels| labels.get(&card.number))
+            .map_or("", String::as_str)
+    }
+
+    fn card_actions_button(&self) -> Element<'_, Message> {
+        let trigger = button(text(self.l.t("detail-actions-symbol")).size(20))
+            .style(button::secondary)
+            .padding([3, 10])
+            .height(34)
+            .on_press(Message::ToggleCardActions);
+        if matches!(self.detail_panel, DetailPanel::Actions) {
+            return trigger.into();
+        }
+        tooltip(
+            trigger,
+            text(self.l.t("detail-actions")).size(13),
+            tooltip::Position::Bottom,
+        )
+        .gap(5)
+        .padding(7)
+        .delay(Duration::from_millis(300))
+        .style(container::bordered_box)
+        .into()
+    }
+
+    fn detail_actions(&self, can_edit_faction: bool) -> Element<'_, Message> {
+        let action = |key, message| {
+            self.quiet(key, message)
+                .width(Length::Fill)
+                .padding([7, 12])
+        };
+        let note_label = if self.detail_note.is_some() {
+            "note-edit"
+        } else {
+            "note-add"
+        };
+        let list = column![action(note_label, Message::OpenCardNote)].push_maybe(
+            can_edit_faction.then(|| action("faction-input", Message::OpenCustomFaction)),
+        );
+        container(
+            container(list)
+                .max_width(190)
+                .padding(4)
+                .style(container::bordered_box),
+        )
+        .align_right(Length::Fill)
+        .padding(iced::Padding {
+            top: 42.0,
+            ..iced::Padding::ZERO
+        })
+        .into()
+    }
+
+    fn detail_note_view(&self) -> Option<Element<'_, Message>> {
+        if let DetailPanel::Note(content) = &self.detail_panel {
+            let original = self.detail_note.as_deref().unwrap_or_default();
+            return Some(
+                column![
+                    text(self.l.t("note-label")).size(13),
+                    text_editor(content)
+                        .id(NOTE_ID)
+                        .placeholder(self.l.t("note-placeholder"))
+                        .on_action(Message::EditCardNote)
+                        .height(100)
+                        .size(15)
+                        .padding(8),
+                    row![
+                        button(text(self.l.t("note-save")).size(14))
+                            .padding([8, 12])
+                            .on_press_maybe(
+                                (content.text().trim() != original)
+                                    .then_some(Message::SaveCardNote)
+                            ),
+                        self.quiet("detail-cancel", Message::CloseDetailPanel)
+                    ]
+                    .spacing(8),
+                ]
+                .max_width(560)
+                .spacing(5)
+                .into(),
+            );
+        }
+        self.detail_note.as_ref().map(|note| {
+            column![
+                text(self.l.t("note-label")).size(12),
+                text(note)
+                    .size(15)
+                    .width(Length::Fill)
+                    .shaping(text::Shaping::Advanced),
+            ]
+            .spacing(3)
+            .into()
+        })
+    }
+
+    fn detail_faction_editor(&self, c: &Catalog, card: &Printing) -> Option<Element<'_, Message>> {
+        let DetailPanel::Faction(draft) = &self.detail_panel else {
+            return None;
+        };
+        Some(
+            column![
+                row![
+                    text_input(&self.l.t("faction-input"), draft)
+                        .id(FACTION_ID)
+                        .on_input(Message::FactionLabel)
+                        .padding(8)
+                        .width(230),
+                    button(text(self.l.t("faction-save")).size(14))
+                        .padding([8, 12])
+                        .on_press_maybe(
+                            (draft.trim() != self.custom_faction(c, card))
+                                .then_some(Message::SaveFaction)
+                        ),
+                    self.quiet("detail-cancel", Message::CloseDetailPanel),
+                ]
+                .spacing(8)
+                .wrap(),
+                text(self.l.t("faction-hint")).size(13),
+            ]
+            .spacing(4)
+            .into(),
+        )
+    }
+
+    fn details(&self) -> Element<'_, Message> {
+        let Some((c, p)) = self.detail_printing() else {
+            return self.welcome();
+        };
+        let copies = self.detail_copies(c, p);
+        let show_image_language = p.image.is_some() && copies.iter().any(|e| e.language != p.lang);
+        let single_language = copies
+            .first()
+            .filter(|first| copies.iter().all(|e| e.language == first.language))
+            .map(|e| e.language.as_str());
+        let reference_art = !copies.is_empty() && !copies.iter().any(|e| e.language == p.lang);
         let empty = HashMap::new();
         let labels = self.faction_labels.get(&c.code).unwrap_or(&empty);
         let by_number = album::factions_by_number(c, labels);
@@ -2426,47 +2770,49 @@ impl App {
             .into_iter()
             .flatten()
             .copied();
-        let color_keys = p.colors.as_deref().into_iter().flat_map(|colors| {
+        let colors = p.colors.as_deref().into_iter().flat_map(|colors| {
             colors
                 .is_empty()
-                .then_some("color-colorless")
+                .then_some((Badge::Color(None), "color-colorless"))
                 .into_iter()
-                .chain(colors.iter().copied().map(color_label))
+                .chain(
+                    colors
+                        .iter()
+                        .copied()
+                        .map(|c| (Badge::Color(Some(c)), color_label(c))),
+                )
         });
-        let tags = p
+        let badges = p
             .rarity
-            .map(rarity_label)
+            .map(|r| (Badge::Rarity(r), rarity_label(r)))
             .into_iter()
-            .chain(p.card_types.iter().copied().map(type_label))
-            .chain(color_keys)
-            .map(|k| self.l.t(k))
-            .chain(factions.map(str::to_owned))
-            .fold(Row::new().spacing(8), |row, label| {
+            .chain(
+                p.card_types
+                    .iter()
+                    .copied()
+                    .map(|t| (Badge::Type(t), type_label(t))),
+            )
+            .chain(colors)
+            .chain(finish_badge(&self.detail_finish))
+            .map(|(badge, label)| self.badge(badge, label));
+        let tags = factions.fold(
+            Row::with_children(badges)
+                .spacing(6)
+                .align_y(Alignment::Center),
+            |row, label| {
                 row.push(
-                    container(text(label).size(13))
+                    container(text(label.to_owned()).size(13))
                         .padding([4, 8])
                         .style(container::rounded_box),
                 )
-            });
-        let original = labels.get(&p.number).map_or("", String::as_str);
-        let faction_editor = column![
-            row![
-                text_input(&self.l.t("faction-input"), &self.faction_input)
-                    .on_input(Message::FactionLabel)
-                    .padding(8)
-                    .width(230),
-                button(text(self.l.t("faction-save")).size(14))
-                    .padding([8, 12])
-                    .on_press_maybe(
-                        (self.faction_input.trim() != original).then_some(Message::SaveFaction)
-                    ),
-            ]
-            .spacing(8)
-            .wrap(),
-            text(self.l.t("faction-hint")).size(13),
-        ]
-        .spacing(4);
-        let mut title = row![text(p.display_name()).size(30).width(Length::Fill)]
+            },
+        );
+        let name = if reference_art {
+            &p.name
+        } else {
+            p.display_name()
+        };
+        let mut title = row![text(name).size(30).width(Length::Fill)]
             .spacing(10)
             .align_y(Alignment::Center);
         if !p.is_manual()
@@ -2474,78 +2820,83 @@ impl App {
         {
             title = title.push(self.refresh_details_button(Some(id)));
         }
-        let details = column![title, text(self.printing_caption(&c.name, p, &p.lang)),]
-            .push_maybe(p.release_year.map(|year| {
-                text(self.fmt("release-year-value", &[("year", year.to_string())])).size(14)
-            }))
-            .push_maybe((!p.artists.is_empty()).then(|| {
-                p.artists
-                    .iter()
-                    .fold(Column::new().spacing(3), |body, artist| {
-                        body.push(
-                            text(self.fmt(
-                                "artist-credit-value",
-                                &[("credit", self.artist_credit(artist))],
-                            ))
-                            .size(14),
-                        )
-                    })
-            }))
-            .push_maybe(
-                p.is_manual()
-                    .then(|| text(self.l.t("manual-card-details")).size(13)),
-            )
-            .push_maybe(
-                (p.rarity.is_some()
-                    || !p.card_types.is_empty()
-                    || p.colors.is_some()
-                    || by_number.contains_key(p.number.as_str()))
-                .then(|| tags.wrap()),
-            )
-            .push_maybe(uncertain_image.then(|| text(self.l.t("representative-image")).size(13)))
-            .push(self.oracle_view(p));
+        if matches!(
+            self.detail_panel,
+            DetailPanel::Closed | DetailPanel::Actions
+        ) {
+            title = title.push(self.card_actions_button());
+        }
+        let caption_language = if copies.is_empty() {
+            Some(p.lang.as_str())
+        } else {
+            single_language
+        };
+        let details = column![
+            title,
+            text(self.printing_caption(&c.name, p, caption_language)),
+        ]
+        .push_maybe(
+            p.is_manual()
+                .then(|| text(self.l.t("manual-card-details")).size(13)),
+        )
+        .push_maybe(
+            (p.rarity.is_some()
+                || !p.card_types.is_empty()
+                || p.colors.is_some()
+                || finish_badge(&self.detail_finish).is_some()
+                || by_number.contains_key(p.number.as_str()))
+            .then(|| tags.wrap()),
+        )
+        .push(self.oracle_view(p));
         let copies_view = copies.into_iter().fold(details, |c, e| {
+            let mut quantity = Row::new().spacing(10).align_y(Alignment::Center);
+            if single_language.is_none() {
+                quantity = quantity.push(text(self.l.language(&e.language)));
+            }
             c.push(
-                row![
-                    text(self.l.language(&e.language)),
-                    text(self.l.t(&e.finish)),
-                    text(self.count(e.quantity)),
-                    self.quiet("copy-remove", Message::CopyQty(e.clone(), false)),
-                    self.quiet("copy-add", Message::CopyQty(e.clone(), true))
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
+                quantity
+                    .push(text(self.count(e.quantity)))
+                    .push(self.quiet("copy-remove", Message::CopyQty(e.clone(), false)))
+                    .push(self.quiet("copy-add", Message::CopyQty(e.clone(), true))),
             )
         });
-        let mut right = copies_view
-            .push_maybe(
-                (!c.code.is_empty() && p.collector_number().is_some()).then_some(faction_editor),
-            )
+        let right = copies_view
+            .push_maybe(self.detail_note_view())
+            .push_maybe(self.detail_price(p).map(|(cents, date)| {
+                let amount = format!("{}.{:02}", cents / 100, cents % 100);
+                column![
+                    text(self.fmt("price-eur", &[("amount", amount)])).size(23),
+                    text(self.fmt("price-trend-date", &[("date", date.into())])).size(11),
+                ]
+                .spacing(2)
+            }))
+            .push_maybe(self.detail_faction_editor(c, p))
             .spacing(8)
             .width(Length::Fill);
-        if self.prices_on || !self.prices.is_empty() {
-            right = right.push(text(self.l.t("price-view")).size(19));
-            for finish in ["nonfoil", "foil"] {
-                let price = p
-                    .marketplace_id
-                    .and_then(|id| self.prices.get(&(id, finish.into())));
-                let mut value = column![text(self.l.t(finish)).size(13)];
-                if let Some((cents, date)) = price {
-                    let amount = format!("{}.{:02}", cents / 100, cents % 100);
-                    value = value
-                        .push(text(self.fmt("price-eur", &[("amount", amount)])))
-                        .push(text(self.fmt("price-date", &[("date", date.clone())])).size(11));
-                } else {
-                    value = value.push(text(self.l.t("price-unavailable")));
-                }
-                right = right.push(value.spacing(3));
-            }
+        let art = column![self.art_view(p, 370.0, &self.detail_finish, foil::Motion::Continuous)]
+            .push_maybe(self.art_credit(p))
+            .push_maybe(show_image_language.then(|| {
+                text(self.fmt(
+                    "representative-image",
+                    &[("language", self.l.language(&p.lang))],
+                ))
+                .size(12)
+            }))
+            .spacing(7)
+            .width(270)
+            .align_x(Alignment::Center);
+        let mut details = stack![row![art, right].spacing(24)];
+        if matches!(self.detail_panel, DetailPanel::Actions) {
+            details = details
+                .push(
+                    mouse_area(space().width(Length::Fill).height(Length::Fill))
+                        .on_press(Message::CloseDetailPanel),
+                )
+                .push(self.detail_actions(Self::can_edit_faction(c, p)));
         }
         self.panel(
             "collection",
-            scrollable(row![container(self.art_view(p, 370.0)).width(270), right].spacing(24))
-                .height(Length::Fill)
-                .into(),
+            scrollable(details).height(Length::Fill).into(),
         )
     }
 }
@@ -2648,7 +2999,7 @@ mod tests {
             ("de", "foil", 2)
         );
         let id = p.id.clone();
-        let _ = app.update(Message::InspectCollection(String::new(), id));
+        let _ = app.update(Message::InspectCollection(String::new(), id, "foil".into()));
         assert_eq!(app.view, View::Details);
         let _ = app.view();
         Ok(())
@@ -2748,7 +3099,11 @@ mod tests {
             ]
         );
         assert!(app.sets.iter().all(|set| !set.complete));
-        let _ = app.update(Message::InspectCollection("moon".into(), "moon-1".into()));
+        let _ = app.update(Message::InspectCollection(
+            "moon".into(),
+            "moon-1".into(),
+            "foil".into(),
+        ));
         assert_eq!(app.view, View::Details);
         assert_eq!(app.detail_back, View::Collection);
         let _ = app.view();
@@ -2945,7 +3300,11 @@ mod tests {
             .printing
             .id
             .clone();
-        let _ = app.update(Message::InspectCollection("demo".into(), id));
+        let _ = app.update(Message::InspectCollection(
+            "demo".into(),
+            id,
+            "nonfoil".into(),
+        ));
         assert_eq!(app.view, View::Details);
         let _ = app.update(Message::View(app.detail_back));
         assert_eq!(visible(&app), [("demo".into(), 3)]);
@@ -3099,7 +3458,7 @@ mod tests {
         let shown = |a: &App| {
             a.album_cards()
                 .iter()
-                .map(|p| p.number.clone())
+                .map(|row| row.printing.number.clone())
                 .collect::<Vec<_>>()
         };
         let mut dispatch = |message| {
@@ -3161,7 +3520,7 @@ mod tests {
         let show = |app: &App| {
             app.album_cards()
                 .into_iter()
-                .map(|p| p.number.clone())
+                .map(|row| row.printing.number.clone())
                 .collect::<Vec<_>>()
         };
         let color = |key| {
@@ -3187,9 +3546,14 @@ mod tests {
         let _ = app.update(faction(izzet.clone()));
         let _ = app.update(Message::Search("Beispiel".into()));
         assert_eq!(show(&app), ["1"]);
-        let _ = app.update(Message::Inspect("localized".into()));
+        let _ = app.update(Message::Inspect("localized".into(), "nonfoil".into()));
+        assert!(matches!(app.detail_panel, DetailPanel::Closed));
+        let _ = app.update(Message::ToggleCardActions);
+        assert!(matches!(app.detail_panel, DetailPanel::Actions));
+        let _ = app.update(Message::OpenCustomFaction);
         let _ = app.update(Message::FactionLabel(" Cloudspire ".into()));
         let _ = app.update(Message::SaveFaction);
+        assert!(matches!(app.detail_panel, DetailPanel::Closed));
         assert!(show(&app).is_empty());
         let _ = app.update(faction(custom.clone()));
         assert_eq!(show(&app), ["1"]);
@@ -3198,8 +3562,12 @@ mod tests {
         let _ = reopened.update(all);
         let _ = reopened.update(faction(custom.clone()));
         assert_eq!(show(&reopened), ["1"]);
-        let _ = reopened.update(Message::Inspect("both".into()));
-        assert_eq!(reopened.faction_input, "Cloudspire");
+        let _ = reopened.update(Message::Inspect("both".into(), "nonfoil".into()));
+        let _ = reopened.update(Message::ToggleCardActions);
+        let _ = reopened.update(Message::OpenCustomFaction);
+        assert!(
+            matches!(&reopened.detail_panel, DetailPanel::Faction(label) if label == "Cloudspire")
+        );
         let _ = reopened.update(Message::FactionLabel(String::new()));
         let _ = reopened.update(Message::SaveFaction);
         assert!(show(&reopened).is_empty());
@@ -3207,6 +3575,200 @@ mod tests {
         assert_eq!(show(&reopened), ["1"]);
         let _ = reopened.update(faction(FactionFilter::Unassigned));
         assert_eq!(show(&reopened), ["2", "3"]);
+        Ok(())
+    }
+
+    #[test]
+    fn card_notes_are_local_to_a_finish_and_survive_reopening() -> anyhow::Result<()> {
+        use text_editor::{Action, Edit};
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let art = tmp.path().join("images");
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "en-1", "set": "demo", "number": "1", "name": "Paper Lantern",
+                 "lang": "en", "finishes": ["nonfoil", "foil"]},
+                {"id": "de-1", "set": "demo", "number": "1", "name": "Paper Lantern",
+                 "printed_name": "Papierlaterne", "lang": "de", "finishes": ["nonfoil", "foil"]}
+            ]
+        }))?;
+        Store::open(&path)?.save_catalog(&catalog)?;
+        let inspect = |id: &str, finish: &str| {
+            Message::InspectCollection("demo".into(), id.into(), finish.into())
+        };
+        let edit = |app: &mut App, body: &str| {
+            let _ = app.update(Message::ToggleCardActions);
+            let _ = app.update(Message::OpenCardNote);
+            let _ = app.update(Message::EditCardNote(Action::SelectAll));
+            let action = if body.is_empty() {
+                Edit::Backspace
+            } else {
+                Edit::Paste(Arc::new(body.into()))
+            };
+            let _ = app.update(Message::EditCardNote(Action::Edit(action)));
+        };
+        let (mut app, _) = App::open_at(path.clone(), art.clone(), true);
+        let _ = app.update(inspect("en-1", "foil"));
+        assert!(app.detail_note.is_none());
+        edit(&mut app, "A gift.\nSmall mark on the back.");
+        let _ = app.view();
+        let _ = app.update(Message::SaveCardNote);
+        assert!(matches!(app.detail_panel, DetailPanel::Closed));
+        assert_eq!(
+            app.detail_note.as_deref(),
+            Some("A gift.\nSmall mark on the back.")
+        );
+        let _ = app.update(inspect("en-1", "nonfoil"));
+        assert!(app.detail_note.is_none());
+        edit(&mut app, "Binder copy");
+        let _ = app.update(Message::SaveCardNote);
+        let _ = app.update(inspect("de-1", "foil"));
+        assert_eq!(
+            app.detail_note.as_deref(),
+            Some("A gift.\nSmall mark on the back.")
+        );
+        edit(&mut app, "Discard this change");
+        let _ = app.update(Message::CloseDetailPanel);
+        drop(app);
+
+        let (mut reopened, _) = App::open_at(path.clone(), art, true);
+        let _ = reopened.update(inspect("de-1", "foil"));
+        assert_eq!(
+            reopened.detail_note.as_deref(),
+            Some("A gift.\nSmall mark on the back.")
+        );
+        edit(&mut reopened, "");
+        let _ = reopened.update(Message::SaveCardNote);
+        assert!(reopened.detail_note.is_none());
+        assert_eq!(Store::open(&path)?.card_note("demo", "1", "foil")?, None);
+        let _ = reopened.update(inspect("en-1", "nonfoil"));
+        assert_eq!(reopened.detail_note.as_deref(), Some("Binder copy"));
+        Ok(())
+    }
+
+    #[test]
+    fn finish_details_keep_their_own_price_and_quantity_and_link_to_the_artist()
+    -> anyhow::Result<()> {
+        use anyhow::Context;
+        use sleeveleaf::sources::Quote;
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "lantern", "set": "demo", "number": "1", "name": "Paper Lantern",
+                 "lang": "en", "marketplace_id": 101, "finishes": ["nonfoil", "foil", "etched"],
+                 "artists": [{"name": "Casey Bell", "face": "Front"}], "release_year": 2001},
+                {"id": "drum", "set": "demo", "number": "2", "name": "Paper Drum",
+                 "lang": "en", "finishes": ["nonfoil"], "artists": [{"name": "Casey Bells"}]},
+                {"id": "kite", "set": "demo", "number": "3", "name": "Paper Kite",
+                 "lang": "en", "finishes": ["nonfoil"]}
+            ]
+        }))?;
+        let mut db = Store::open(&path)?;
+        db.cache_full_set(catalog.clone())?;
+        let entry = |id: &str, finish: &str, quantity| Entry {
+            printing_id: id.into(),
+            language: "en".into(),
+            finish: finish.into(),
+            quantity,
+        };
+        db.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: "demo".into(),
+                entries: vec![
+                    entry("lantern", "nonfoil", 2),
+                    entry("lantern", "foil", 1),
+                    entry("drum", "nonfoil", 1),
+                ],
+            },
+        )?;
+        db.save_prices(&PriceSnapshot {
+            date: "2001-01-19".into(),
+            quotes: vec![
+                Quote {
+                    id: 101,
+                    finish: "nonfoil",
+                    cents: 149,
+                },
+                Quote {
+                    id: 101,
+                    finish: "foil",
+                    cents: 749,
+                },
+            ],
+        })?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        assert_eq!(app.collection_cards().len(), 3);
+        let _ = app.update(Message::Search("Paper Lantern".into()));
+        for (finish, cents, quantity) in [("nonfoil", 149, 2), ("foil", 749, 1)] {
+            let _ = app.update(Message::InspectCollection(
+                "demo".into(),
+                "lantern".into(),
+                finish.into(),
+            ));
+            let c = app.catalog.as_ref().context("set catalog")?;
+            let p = c.printing("lantern").context("selected printing")?;
+            assert_eq!(app.detail_price(p), Some((cents, "2001-01-19")));
+            let copies = app.detail_copies(c, p);
+            assert_eq!(copies, [&entry("lantern", finish, quantity)]);
+            let _ = app.view();
+            if finish == "foil" {
+                let _ = app.update(Message::CopyQty((*copies[0]).clone(), true));
+            } else {
+                let _ = app.update(Message::View(app.detail_back));
+            }
+        }
+        let _ = app.update(Message::BrowseArtist("CASEY BELL".into()));
+        assert_eq!(app.view, View::Collection);
+        assert!(app.collection_filters.query.is_empty());
+        let shown = |a: &App| {
+            a.collection_cards()
+                .into_iter()
+                .map(|r| (r.printing.id.clone(), r.finish.to_owned(), r.quantity))
+                .collect::<Vec<_>>()
+        };
+        let mut matching = shown(&app);
+        matching.sort();
+        assert_eq!(
+            matching,
+            [
+                ("lantern".into(), "foil".into(), 2),
+                ("lantern".into(), "nonfoil".into(), 2)
+            ]
+        );
+        let _ = app.update(Message::Search("kite".into()));
+        assert!(shown(&app).is_empty());
+        let _ = app.update(Message::ClearFilters);
+        assert_eq!(shown(&app).len(), 3);
+        let _ = app.update(Message::OpenSavedSet("demo".into()));
+        assert_eq!(app.album_cards().len(), 3);
+        let _ = app.update(Message::Filter(Filter::All));
+        assert_eq!(app.album_cards().len(), 5);
+        let _ = app.update(Message::Inspect("lantern".into(), "etched".into()));
+        let p = app
+            .catalog
+            .as_ref()
+            .and_then(|c| c.printing("lantern"))
+            .context("etched printing")?;
+        assert_eq!(app.detail_price(p), None);
+        let _ = app.update(Message::BrowseArtist("Casey Bell".into()));
+        assert_eq!(app.view, View::Album);
+        assert_eq!(app.album_cards().len(), 3);
+        let _ = app.update(Message::ClearArtist);
+        let _ = app.update(Message::Filter(Filter::Missing));
+        assert_eq!(
+            app.album_cards()
+                .iter()
+                .map(|r| r.printing.id.as_str())
+                .collect::<Vec<_>>(),
+            ["kite"]
+        );
+        let c = app.catalog.as_ref().context("set catalog")?;
+        assert_eq!(album::set_progress(c, &app.owned_by_number), (2, 3));
         Ok(())
     }
 
@@ -3225,7 +3787,11 @@ mod tests {
         }))?;
         Store::open(&path)?.save_catalog(&old)?;
         let (mut app, _) = App::open_at(path.clone(), tmp.path().join("art"), false);
-        let _ = app.update(Message::InspectCollection("demo".into(), id.clone()));
+        let _ = app.update(Message::InspectCollection(
+            "demo".into(),
+            id.clone(),
+            "nonfoil".into(),
+        ));
         let _ = app.view();
 
         let mut fetched = old;

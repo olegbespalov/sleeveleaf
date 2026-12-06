@@ -368,7 +368,7 @@ impl App {
                 .push(text(self.printing_caption(
                     &selection.card.set_name,
                     p,
-                    &p.lang,
+                    Some(&p.lang),
                 )))
                 .push(
                     row![
@@ -443,7 +443,7 @@ impl App {
                             button(
                                 column![
                                     text(p.display_name()).size(16),
-                                    text(self.printing_caption(&card.set_name, p, &p.lang))
+                                    text(self.printing_caption(&card.set_name, p, Some(&p.lang)))
                                         .size(13),
                                 ]
                                 .spacing(3),
@@ -487,7 +487,12 @@ impl App {
         container(content).center(Length::Fill).into()
     }
 
-    pub(super) fn printing_caption(&self, set: &str, p: &Printing, language: &str) -> String {
+    pub(super) fn printing_caption(
+        &self,
+        set: &str,
+        p: &Printing,
+        language: Option<&str>,
+    ) -> String {
         let code = p.set.to_ascii_uppercase();
         let set = if p.set.is_empty() || set.is_empty() {
             code
@@ -498,7 +503,7 @@ impl App {
             (!set.is_empty()).then_some(set),
             p.collector_number()
                 .map(|n| self.fmt("card-number", &[("number", n.to_owned())])),
-            Some(self.l.language(language)),
+            language.map(|language| self.l.language(language)),
         ]
         .into_iter()
         .flatten()

@@ -11,7 +11,7 @@ axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
 dark-light = "2"
 directories = "6"
 fluent-bundle = "0.16"
-iced = { version = "0.14", features = ["image", "tokio"] }
+iced = { version = "0.14", features = ["advanced", "canvas", "image", "tokio"] }
 if-addrs = "0.14"
 image = { version = "0.25", default-features = false, features = ["png"] }
 qrcode = { version = "0.14", default-features = false }

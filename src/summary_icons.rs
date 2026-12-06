@@ -1,5 +1,5 @@
 use iced::widget::image::Handle;
-use sleeveleaf::catalog::{CardType, Rarity};
+use sleeveleaf::catalog::{CardColor, CardType, Rarity};
 use std::collections::HashMap;
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
@@ -8,8 +8,32 @@ pub enum Badge {
     Type(CardType),
     Spell,
     Rarity(Rarity),
+    Color(Option<CardColor>),
+    Foil,
+    Etched,
     Unknown,
     Refresh,
+}
+
+const CARD_COLORS: [CardColor; 5] = [
+    CardColor::White,
+    CardColor::Blue,
+    CardColor::Black,
+    CardColor::Red,
+    CardColor::Green,
+];
+
+fn extra_badges() -> impl Iterator<Item = Badge> {
+    CARD_COLORS
+        .into_iter()
+        .map(|color| Badge::Color(Some(color)))
+        .chain([
+            Badge::Color(None),
+            Badge::Foil,
+            Badge::Etched,
+            Badge::Spell,
+            Badge::Refresh,
+        ])
 }
 
 /// Original line icons on a 16-unit grid, rasterized once at 3× for crisp
@@ -27,7 +51,7 @@ impl Icons {
                 .copied()
                 .map(Badge::Type)
                 .chain(rarities.iter().copied().map(Badge::Rarity))
-                .chain([Badge::Spell, Badge::Refresh])
+                .chain(extra_badges())
                 .map(|badge| (badge, draw(badge, dark)))
                 .collect(),
             unknown: draw(Badge::Unknown, dark),
@@ -282,6 +306,23 @@ fn raster(badge: Badge, dark: bool) -> Pixmap {
             ]],
         ),
         Badge::Rarity(rarity) => draw_rarity(&mut icon, rarity, dark),
+        Badge::Color(color) => draw_color(&mut icon, ink, color),
+        Badge::Foil | Badge::Etched => {
+            stroke(
+                &mut icon,
+                ink,
+                &[&[(10., 4.), (3., 4.), (3., 14.), (11., 14.), (11., 8.)]],
+            );
+            if badge == Badge::Foil {
+                sparkle(&mut icon, ink, 11., 5., 4.5);
+            } else {
+                stroke(
+                    &mut icon,
+                    ink,
+                    &[&[(6., 8.), (12., 2.)], &[(7.5, 10.5), (14.5, 3.5)]],
+                );
+            }
+        }
         Badge::Refresh => stroke(
             &mut icon,
             ink,
@@ -327,6 +368,93 @@ fn raster(badge: Badge, dark: bool) -> Pixmap {
         }
     }
     icon
+}
+
+fn draw_color(icon: &mut Pixmap, ink: Ink, color: Option<CardColor>) {
+    match color {
+        Some(CardColor::White) => {
+            oval(icon, ink, 8., 8., 3., 3.);
+            stroke(
+                icon,
+                ink,
+                &[
+                    &[(8., 1.4), (8., 2.8)],
+                    &[(8., 13.2), (8., 14.6)],
+                    &[(1.4, 8.), (2.8, 8.)],
+                    &[(13.2, 8.), (14.6, 8.)],
+                    &[(3.3, 3.3), (4.2, 4.2)],
+                    &[(11.8, 11.8), (12.7, 12.7)],
+                    &[(3.3, 12.7), (4.2, 11.8)],
+                    &[(11.8, 4.2), (12.7, 3.3)],
+                ],
+            );
+        }
+        Some(CardColor::Blue) => {
+            fill(icon, ink, &[(8., 1.5), (4., 7.8), (12., 7.8)]);
+            oval(icon, ink, 8., 9.5, 4.5, 4.7);
+        }
+        Some(CardColor::Black) => {
+            stroke(
+                icon,
+                ink,
+                &[&[
+                    (3., 9.),
+                    (2.6, 6.),
+                    (4.5, 3.3),
+                    (8., 2.4),
+                    (11.5, 3.3),
+                    (13.4, 6.),
+                    (13., 9.),
+                    (10.6, 10.8),
+                    (10.6, 13.),
+                    (5.4, 13.),
+                    (5.4, 10.8),
+                    (3., 9.),
+                ]],
+            );
+            oval(icon, ink, 5.7, 7.5, 1.15, 1.15);
+            oval(icon, ink, 10.3, 7.5, 1.15, 1.15);
+        }
+        Some(CardColor::Red) => fill(
+            icon,
+            ink,
+            &[
+                (8., 1.5),
+                (11., 5.2),
+                (10.4, 7.3),
+                (12.7, 6.3),
+                (13.4, 10.2),
+                (11., 13.4),
+                (8., 14.5),
+                (4.7, 13.4),
+                (2.8, 10.4),
+                (3.8, 7.2),
+                (5.5, 8.2),
+                (6., 4.7),
+            ],
+        ),
+        Some(CardColor::Green) => {
+            stroke(icon, ink, &[&[(8., 9.), (8., 14.)]]);
+            fill(
+                icon,
+                ink,
+                &[
+                    (8., 1.5),
+                    (3., 7.5),
+                    (5.4, 7.5),
+                    (2.6, 11.),
+                    (13.4, 11.),
+                    (10.6, 7.5),
+                    (13., 7.5),
+                ],
+            );
+        }
+        None => stroke(
+            icon,
+            ink,
+            &[&[(8., 2.), (13., 8.), (8., 14.), (3., 8.), (8., 2.)]],
+        ),
+    }
 }
 
 fn draw_rarity(icon: &mut Pixmap, rarity: Rarity, dark: bool) {
@@ -457,7 +585,8 @@ mod tests {
             .into_iter()
             .map(Badge::Type)
             .chain(RARITIES.into_iter().map(Badge::Rarity))
-            .chain([Badge::Spell, Badge::Unknown, Badge::Refresh]);
+            .chain(extra_badges())
+            .chain([Badge::Unknown]);
         for badge in badges {
             for dark in [false, true] {
                 let pixels = raster(badge, dark);

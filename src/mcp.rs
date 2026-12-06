@@ -39,7 +39,9 @@ struct SearchCards {
     faction: Option<String>,
     /// Only cards without a faction. Cannot be combined with a faction name.
     no_faction: bool,
-    /// Skip this many matching collector numbers.
+    /// Exact artist name, case-insensitive, including face-specific credits.
+    artist: Option<String>,
+    /// Skip this many result rows.
     offset: usize,
     #[schemars(range(min = 1, max = MAX_PAGE))]
     limit: usize,
@@ -57,6 +59,7 @@ impl Default for SearchCards {
             color: ColorFilter::Any,
             faction: None,
             no_faction: false,
+            artist: None,
             offset: 0,
             limit: 20,
         }
@@ -135,7 +138,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Search a cached set, or set collection to true to search owned cards across sets in latest-addition order. Combine search, set, rarity, type, color and faction. Returns available printing IDs and owned copies.",
+        description = "Search a cached set, or search owned cards across sets in latest-addition order with collection: true. Collection results are split by finish. Combine search, set, rarity, type, color, faction and exact artist name. Returns printing IDs and owned copies.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
@@ -365,6 +368,11 @@ fn search(db: &Store, input: SearchCards) -> Result<Value> {
         card_type: input.card_type,
         color: input.color,
         faction,
+        artist: input
+            .artist
+            .as_deref()
+            .map(normalize)
+            .filter(|key| !key.is_empty()),
     };
     if input.collection {
         ensure!(
@@ -398,6 +406,7 @@ fn search(db: &Store, input: SearchCards) -> Result<Value> {
                     .get(p.number.as_str())
                     .map_or(&[][..], Vec::as_slice),
                 owned.get(&p.number).copied().unwrap_or_default(),
+                None,
             )
         })
         .collect();
@@ -428,7 +437,7 @@ fn search_collection(
         set,
         &filters,
         &copies,
-        &db.latest_additions()?,
+        &db.latest_finish_additions()?,
         &overrides,
     );
     let empty = HashMap::new();
@@ -445,17 +454,22 @@ fn search_collection(
             });
             let mut result = search_row(
                 p,
-                catalog.printings.iter().filter(|v| v.number == p.number),
+                catalog
+                    .printings
+                    .iter()
+                    .filter(|v| v.number == p.number && filters.matches_artist(v)),
                 &inventory,
                 factions
                     .get(p.number.as_str())
                     .map_or(&[][..], Vec::as_slice),
                 row.quantity,
+                Some(row.finish),
             );
             if let Some(fields) = result.as_object_mut() {
                 fields.insert("set".into(), json!(catalog.code));
                 fields.insert("set_name".into(), json!(catalog.name));
                 fields.insert("last_added_at".into(), json!(row.last_added_at));
+                fields.insert("finish".into(), json!(row.finish));
             }
             result
         })
@@ -483,12 +497,22 @@ fn search_row<'a>(
     inventory: &HashMap<&str, Vec<&Entry>>,
     factions: &[&str],
     quantity: u32,
+    finish: Option<&str>,
 ) -> Value {
     let owned_copies: Vec<_> = variants
         .clone()
         .flat_map(|p| inventory.get(p.id.as_str()).into_iter().flatten())
+        .filter(|e| finish.is_none_or(|f| e.finish == f))
         .collect();
     let printings: Vec<_> = variants
+        .filter(|p| {
+            finish.is_none_or(|f| {
+                p.finishes.iter().any(|key| key == f)
+                    || inventory
+                        .get(p.id.as_str())
+                        .is_some_and(|copies| copies.iter().any(|e| e.finish == f))
+            })
+        })
         .map(|p| {
             json!({
                 "printing_id": p.id,
@@ -745,6 +769,84 @@ mod tests {
                 unassigned["structuredContent"]["cards"][0]["collector_number"],
                 "122"
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn search_combines_artist_with_other_filters_and_paginates_owned_finishes() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let mut catalog = fixture::catalog();
+            for p in &mut catalog.printings {
+                p.artists.clear();
+            }
+            catalog.printings[2]
+                .artists
+                .push(crate::catalog::ArtistCredit {
+                    name: "Front Artist".into(),
+                    face: Some("Face A".into()),
+                });
+            store.cache_full_set(catalog.clone())?;
+            store.apply(
+                &catalog,
+                &Batch {
+                    id: Uuid::new_v4(),
+                    set: "demo".into(),
+                    entries: [
+                        ("de-47a", "foil", 2),
+                        ("de-47a", "nonfoil", 1),
+                        ("en-47a", "foil", 5),
+                    ]
+                    .into_iter()
+                    .map(|(id, finish, quantity)| Entry {
+                        printing_id: id.into(),
+                        language: if id == "de-47a" { "de" } else { "en" }.into(),
+                        finish: finish.into(),
+                        quantity,
+                    })
+                    .collect(),
+                },
+            )?;
+            rusqlite::Connection::open(&path)?.execute_batch(
+                "UPDATE inventory_dates SET last_added_at=CASE finish WHEN 'foil' THEN 150 ELSE 200 END;",
+            )?;
+            let find = |collection, offset| {
+                json!({
+                    "collection": collection, "query": "Papierlaterne", "card_type": "artifact",
+                    "artist": " FRONT Artist ", "offset": offset, "limit": 1,
+                })
+            };
+            let set = client.call("search_cards", find(false, 0)).await?;
+            let set = &set["structuredContent"];
+            assert_eq!(set["total"], 1);
+            assert_eq!(set["cards"][0]["collector_number"], "47a");
+
+            let first = client.call("search_cards", find(true, 0)).await?;
+            let first = &first["structuredContent"];
+            assert_eq!(first["total"], 2);
+            assert_eq!(first["next_offset"], 1);
+            assert_eq!(first["cards"][0]["finish"], "nonfoil");
+            assert_eq!(first["cards"][0]["last_added_at"], 200);
+            assert_eq!(first["cards"][0]["owned_quantity"], 1);
+            let second = client.call("search_cards", find(true, 1)).await?;
+            let second = &second["structuredContent"]["cards"][0];
+            assert_eq!(second["finish"], "foil");
+            assert_eq!(second["last_added_at"], 150);
+            assert_eq!(second["owned_quantity"], 2);
+            assert_eq!(
+                second["owned_copies"]
+                    .as_array()
+                    .context("owned copies")?
+                    .len(),
+                1
+            );
+            assert_eq!(second["owned_copies"][0]["printing_id"], "de-47a");
+            assert_eq!(second["owned_copies"][0]["finish"], "foil");
+            let no_partial = client
+                .call("search_cards", json!({"artist":"Front"}))
+                .await?;
+            assert_eq!(no_partial["structuredContent"]["total"], 0);
             Ok(())
         })
     }

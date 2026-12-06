@@ -1,4 +1,5 @@
 use crate::{
+    album::FinishDates,
     catalog::{Batch, Catalog, Entry, ManualCard, Printing, language_key, normalize, number_key},
     sources::CardMatch,
 };
@@ -104,6 +105,9 @@ impl Store {
              CREATE TABLE IF NOT EXISTS faction_labels(
                  set_code TEXT NOT NULL, collector_number TEXT NOT NULL, label TEXT NOT NULL,
                  PRIMARY KEY(set_code,collector_number));
+             CREATE TABLE IF NOT EXISTS card_notes(
+                 set_code TEXT NOT NULL, collector_number TEXT NOT NULL, finish TEXT NOT NULL,
+                 body TEXT NOT NULL, PRIMARY KEY(set_code,collector_number,finish));
              CREATE TABLE IF NOT EXISTS quotes(
                  product_id INTEGER NOT NULL, finish TEXT NOT NULL, recorded_at TEXT NOT NULL,
                  cents INTEGER NOT NULL CHECK(cents > 0),
@@ -625,6 +629,43 @@ impl Store {
         Ok(())
     }
 
+    pub fn card_note(&self, set: &str, number: &str, finish: &str) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT body FROM card_notes WHERE set_code=? AND collector_number=? AND finish=?",
+                params![set, number, finish],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Notes belong to the gallery entry, even if its representative printing
+    /// changes or its last copy is removed.
+    pub fn set_card_note(
+        &self,
+        set: &str,
+        number: &str,
+        finish: &str,
+        body: &str,
+    ) -> Result<Option<String>> {
+        let body = body.trim();
+        if body.is_empty() {
+            self.0.execute(
+                "DELETE FROM card_notes WHERE set_code=? AND collector_number=? AND finish=?",
+                params![set, number, finish],
+            )?;
+            Ok(None)
+        } else {
+            self.0.execute(
+                "INSERT INTO card_notes VALUES(?,?,?,?) ON CONFLICT(set_code,collector_number,finish)
+                 DO UPDATE SET body=excluded.body",
+                params![set, number, finish, body],
+            )?;
+            Ok(Some(body.to_owned()))
+        }
+    }
+
     pub fn copies(&self) -> Result<Vec<Entry>> {
         let mut s = self.0.prepare(
             "SELECT printing_id,language,finish,quantity FROM inventory
@@ -652,6 +693,20 @@ impl Store {
         Ok(stmt
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// UTC Unix milliseconds for each printing and finish across languages.
+    pub fn latest_finish_additions(&self) -> Result<FinishDates> {
+        let mut stmt = self.0.prepare(
+            "SELECT printing_id,finish,MAX(last_added_at)
+             FROM inventory_dates GROUP BY printing_id,finish",
+        )?;
+        let mut dates = FinishDates::new();
+        for row in stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))? {
+            let (id, finish, date) = row?;
+            dates.entry(id).or_default().insert(finish, date);
+        }
+        Ok(dates)
     }
 
     pub fn data_version(&self) -> Result<i64> {

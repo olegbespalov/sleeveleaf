@@ -24,9 +24,12 @@ system light or dark theme.
    together regardless of set. Use **Add cards** to look up another printing.
    The collection uses the same gallery, search, and card filters as a set
    album. Choose **Any set** to limit the gallery to one set or to cards with
-   no set recorded. Each tile groups owned copies of a collector number within
-   its set. Newest additions appear first, including when you add another copy
-   of a card you already own. Older copies with no recorded date appear last.
+   no set recorded. Each tile groups copies of a collector number and finish
+   within its set. Foil and etched finishes have their own icons. Foil also has
+   an iridescent outline that animates while you hover over the gallery artwork
+   and continuously while card details are open. Newest additions appear first,
+   including when you add another copy of that finish.
+   Older copies with no recorded date appear last.
    Choose **Add manually** on either add screen to save a card offline.
    Enter the name, actual language, finish and quantity. The set code and
    collector number can be left blank when unknown. Sleeveleaf uses an
@@ -37,8 +40,10 @@ system light or dark theme.
 2. Open **Sets** to see a set separately, or enter a set code (for example,
    **DSK**) to explore a set you have not added. **Load full set** downloads
    the full catalog for a set that only has saved printings so far.
-   In a complete set, browse **Owned**, **All**, or **Missing**. Set progress counts distinct
-   collector numbers, not language copies or finishes. The summary beside
+   In a complete set, browse **Owned**, **All**, or **Missing**. The gallery
+   shows each finish separately. A number is missing only if no finish is
+   owned. Set progress counts distinct collector numbers, not language copies
+   or finishes. The summary beside
    progress counts owned copies by type and rarity regardless of filters.
    Hover over a summary icon to see its category.
    A multi-type card counts toward each of its types.
@@ -54,12 +59,21 @@ system light or dark theme.
    stored on the owned copy.
 4. Supported Scryfall emblems identify factions such as Ravnica guilds and
    Tarkir clans. A missing emblem does not imply a faction. In card details,
-   save a custom faction to override it for that collector number in every
-   language. Clear the custom label and save to restore the catalog value.
+   choose **⋯ → Custom faction** to override it for that collector number
+   across languages and finishes. Clear the label and save to restore the
+   catalog value.
+5. In card details, choose **⋯ → Add note** for a plain-text note specific to
+   that set, collector number, and finish. Saved notes appear below the copy
+   count. Use **Edit note** to change one, or clear the text and save to
+   remove it. Notes stay in the local desktop database and are not shared
+   with the Android scanner or exposed through MCP.
 
 Card details include the printing's **artist credits** (by face when supplied),
 **release year**, and English **Oracle text** from Scryfall, separate from the
-language of the owned printing. These details are cached on the desktop for
+language of the owned printing. The year and artist sit beneath the image.
+Click an artist to browse their cards in the current set album or across
+the whole collection. Clear the artist chip to return to an unfiltered artist
+view, or refine it with the other filters. These details are cached on the desktop for
 offline reading. Use the refresh icon on a card to update only that printing,
 or the icon in **Settings → Card data** to refresh the saved printings of the
 current set. Refresh fills missing details immediately and asks before
@@ -121,7 +135,8 @@ already open desktop window picks up newly added copies automatically.
   partially cached set, results cover saved printings only. Combine `query` (collector number, English name,
   or printed name), `scope` (`all`, `owned`, `missing`), `rarity`,
   `card_type`, `color`, and `faction` (exact name, case-insensitive) or
-  `no_faction`. Use `next_offset` as `offset` to fetch the next page. The
+  `no_faction`, and `artist` (exact credited name, case-insensitive, including
+  face-specific credits). Use `next_offset` as `offset` to fetch the next page. The
   default page size is 20 and the maximum is 100. Results omit art, prices,
   and Oracle text.
   Use `set: ""` to search manual cards with no set code. Unknown collector
@@ -131,8 +146,11 @@ already open desktop window picks up newly added copies automatically.
   Use `collection: true` to search only owned cards across all sets, newest
   additions first. Pass `set` to narrow the results or omit it to search all
   sets. All regular filters and pagination also work in collection mode,
-  except `scope: "missing"`. Each row includes its own `set`, `set_name`,
-  and `last_added_at` (UTC Unix milliseconds, or `null` if unknown).
+  except `scope: "missing"`. Collection results have one row per set, number
+  and owned finish, with `set`, `set_name`, `finish` and `last_added_at`
+  (UTC Unix milliseconds, or `null` if unknown). Quantities, copies and
+  printing options in each row are for that finish. With an artist filter,
+  only printings credited to that artist contribute to a collection row.
 - **`add_cards`** writes a batch from a cached set to the collection. Pass the `set` and
   `printing_id` values from search, a new UUID as `batch_id`, and an
   `entries` array with `printing_id`, `language`, `finish`, and `quantity`
@@ -146,7 +164,7 @@ collection. The tools do not remove copies or change settings.
 `find_printings` and `search_cards` include `artists` (a list of credits
 with `name` and, when available, `face`) and `release_year` for each
 printing. Unknown credits are `[]` and an unknown release year is `null`.
-Artist and release year are metadata, not search filters.
+Release year is metadata only.
 
 ### Optional prices
 
@@ -158,7 +176,8 @@ the printing and finish, not a quotation for a particular language, condition
 or seller. Disabling sync keeps prior quotes and stops future requests.
 Next to the copy count, **Collection** shows the total estimated value using
 the latest saved price guide. A set album shows the estimate for its own
-copies. Estimates are independent of search and filters. Copies without a
+copies. Card details show one saved Trend price and its date for the selected
+finish when a quote is available. Estimates are independent of search and filters. Copies without a
 quote for their finish are excluded, with coverage shown when the total is
 partial.
 
