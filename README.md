@@ -20,6 +20,11 @@ system light or dark theme.
    then choose **Add to collection**. Searching for new printings requires
    Internet access. The **Collection** screen keeps purchases and pulls
    together regardless of set. Use **Add cards** to look up another printing.
+   The collection uses the same gallery, search, and card filters as a set
+   album. Choose **Any set** to limit the gallery to one set or to cards with
+   no set recorded. Each tile groups owned copies of a collector number within
+   its set. Newest additions appear first, including when you add another copy
+   of a card you already own. Older copies with no recorded date appear last.
    Choose **Add manually** on either add screen to save a card offline.
    Enter the name, actual language, finish and quantity. The set code and
    collector number can be left blank when unknown. Sleeveleaf uses an
@@ -106,6 +111,11 @@ already open desktop window picks up newly added copies automatically.
   numbers are returned as `null`.
   For example, `{"scope":"missing","color":"blue","card_type":"instant_or_sorcery"}`
   lists missing blue instants or sorceries.
+  Use `collection: true` to search only owned cards across all sets, newest
+  additions first. Pass `set` to narrow the results or omit it to search all
+  sets. All regular filters and pagination also work in collection mode,
+  except `scope: "missing"`. Each row includes its own `set`, `set_name`,
+  and `last_added_at` (UTC Unix milliseconds, or `null` if unknown).
 - **`add_cards`** writes a batch from a cached set to the collection. Pass the `set` and
   `printing_id` values from search, a new UUID as `batch_id`, and an
   `entries` array with `printing_id`, `language`, `finish`, and `quantity`

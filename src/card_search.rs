@@ -118,6 +118,7 @@ impl App {
                     self.view = View::Collection;
                     if self.reload_inventory() {
                         self.notice = Some("printing-saved");
+                        return self.load_art();
                     }
                 } else {
                     self.notice = Some("manual-save-error");
@@ -337,7 +338,7 @@ impl App {
                     if self.reload_inventory() {
                         self.notice = Some("printing-saved");
                     }
-                    return self.schedule_prices();
+                    return Task::batch([self.load_art(), self.schedule_prices()]);
                 }
                 self.notice = Some("printing-save-error");
             }

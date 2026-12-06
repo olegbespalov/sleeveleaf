@@ -219,11 +219,14 @@ pub struct CollectionSummary {
 
 impl CollectionSummary {
     pub fn from_entries(catalog: &Catalog, entries: &[Entry]) -> Self {
-        let printings: HashMap<_, _> = catalog
-            .printings
-            .iter()
-            .map(|p| (p.id.as_str(), p))
-            .collect();
+        Self::from_printings(catalog.printings.iter(), entries)
+    }
+
+    pub fn from_printings<'a>(
+        printings: impl IntoIterator<Item = &'a Printing>,
+        entries: &[Entry],
+    ) -> Self {
+        let printings: HashMap<_, _> = printings.into_iter().map(|p| (p.id.as_str(), p)).collect();
         let mut summary = Self::default();
         for entry in entries {
             let quantity = u64::from(entry.quantity);

@@ -1,7 +1,12 @@
 use crate::catalog::{CardColor, CardType, Catalog, Entry, Printing, Rarity, normalize};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
+
+pub type FactionOverrides = HashMap<String, HashMap<String, String>>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -148,6 +153,79 @@ pub fn owned_by_number(catalog: &Catalog, entries: &[Entry]) -> HashMap<String, 
         }
     }
     owned
+}
+
+pub struct CollectionCard<'a> {
+    pub catalog: &'a Catalog,
+    pub printing: &'a Printing,
+    pub quantity: u32,
+    pub last_added_at: Option<i64>,
+    pub reference_art: bool,
+}
+
+/// Search each set using the album's rules before merging results. Collector
+/// numbers and local faction overrides are meaningful only within a set.
+pub fn collection_cards<'a>(
+    catalogs: impl IntoIterator<Item = &'a Catalog>,
+    set: Option<&str>,
+    filters: &Filters,
+    entries: &[Entry],
+    dates: &HashMap<String, i64>,
+    overrides: &FactionOverrides,
+) -> Vec<CollectionCard<'a>> {
+    let mut inventory = HashMap::<&str, Vec<&Entry>>::new();
+    for entry in entries {
+        inventory.entry(&entry.printing_id).or_default().push(entry);
+    }
+    let mut rows = Vec::new();
+    let empty = HashMap::new();
+    for catalog in catalogs
+        .into_iter()
+        .filter(|c| set.is_none_or(|s| s == c.code))
+    {
+        let mut quantities = HashMap::<String, u32>::new();
+        let mut owned = HashMap::<&str, CollectionCard<'_>>::new();
+        let rank = |p: &Printing, reference| (reference, p.image.is_none(), p.lang != "en");
+        for printing in &catalog.printings {
+            let Some(copies) = inventory.get(printing.id.as_str()) else {
+                continue;
+            };
+            let quantity = quantities.entry(printing.number.clone()).or_default();
+            *quantity = copies
+                .iter()
+                .fold(*quantity, |n, e| n.saturating_add(e.quantity));
+            let last_added_at = dates.get(&printing.id).copied();
+            let reference_art = !copies.iter().any(|e| e.language == printing.lang);
+            let row = owned.entry(&printing.number).or_insert(CollectionCard {
+                catalog,
+                printing,
+                quantity: 0,
+                last_added_at,
+                reference_art,
+            });
+            row.last_added_at = row.last_added_at.max(last_added_at);
+            if rank(printing, reference_art) < rank(row.printing, row.reference_art) {
+                row.printing = printing;
+                row.reference_art = reference_art;
+            }
+        }
+        if quantities.is_empty() {
+            continue;
+        }
+        let labels = overrides.get(&catalog.code).unwrap_or(&empty);
+        for printing in filters.cards(catalog, &quantities, labels) {
+            if let (Some(mut row), Some(&quantity)) = (
+                owned.remove(printing.number.as_str()),
+                quantities.get(&printing.number),
+            ) {
+                row.quantity = quantity;
+                rows.push(row);
+            }
+        }
+    }
+    // The album's collector-number order breaks ties inside a set.
+    rows.sort_by_key(|row| (Reverse(row.last_added_at), row.catalog.code.as_str()));
+    rows
 }
 
 pub fn factions_by_number<'a>(

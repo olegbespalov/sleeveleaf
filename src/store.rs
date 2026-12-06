@@ -88,8 +88,11 @@ fn merge_details(
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let c = Self::connect(path, OpenFlags::default())?;
+        // Keep the original inventory column layout writable by older builds.
+        // Triggers date real additions from every writer in the same transaction.
         c.execute_batch(
-            "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            "BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS catalog(slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS set_catalogs(
                  code TEXT PRIMARY KEY, body TEXT NOT NULL, complete INTEGER NOT NULL);
@@ -104,7 +107,29 @@ impl Store {
              CREATE TABLE IF NOT EXISTS quotes(
                  product_id INTEGER NOT NULL, finish TEXT NOT NULL, recorded_at TEXT NOT NULL,
                  cents INTEGER NOT NULL CHECK(cents > 0),
-                 PRIMARY KEY(product_id,finish,recorded_at));"
+                 PRIMARY KEY(product_id,finish,recorded_at));
+             CREATE TABLE IF NOT EXISTS inventory_dates(
+                 printing_id TEXT NOT NULL, language TEXT NOT NULL, finish TEXT NOT NULL,
+                 last_added_at INTEGER NOT NULL,
+                 PRIMARY KEY(printing_id,language,finish),
+                 FOREIGN KEY(printing_id,language,finish)
+                     REFERENCES inventory(printing_id,language,finish) ON DELETE CASCADE);
+             CREATE TRIGGER IF NOT EXISTS inventory_dates_insert AFTER INSERT ON inventory
+             BEGIN
+                 INSERT INTO inventory_dates VALUES(
+                     NEW.printing_id, NEW.language, NEW.finish,
+                     CAST(round(unixepoch('subsec') * 1000) AS INTEGER));
+             END;
+             CREATE TRIGGER IF NOT EXISTS inventory_dates_increase
+             AFTER UPDATE OF quantity ON inventory WHEN NEW.quantity > OLD.quantity
+             BEGIN
+                 INSERT INTO inventory_dates VALUES(
+                     NEW.printing_id, NEW.language, NEW.finish,
+                     CAST(round(unixepoch('subsec') * 1000) AS INTEGER))
+                 ON CONFLICT(printing_id,language,finish)
+                 DO UPDATE SET last_added_at=excluded.last_added_at;
+             END;
+             COMMIT;"
         )?;
         Ok(Self(c))
     }
@@ -564,6 +589,21 @@ impl Store {
         Ok(labels)
     }
 
+    pub fn all_faction_labels(&self) -> Result<crate::album::FactionOverrides> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT set_code,collector_number,label FROM faction_labels")?;
+        let mut rows = stmt.query([])?;
+        let mut overrides = crate::album::FactionOverrides::new();
+        while let Some(row) = rows.next()? {
+            overrides
+                .entry(row.get(0)?)
+                .or_default()
+                .insert(row.get(1)?, row.get(2)?);
+        }
+        Ok(overrides)
+    }
+
     pub fn set_faction_label(&self, set: &str, number: &str, label: &str) -> Result<()> {
         let label = label.trim();
         ensure!(
@@ -601,6 +641,17 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
+    }
+
+    /// UTC Unix milliseconds for the latest addition to each owned printing.
+    /// Copies already in the database on upgrade have no known date.
+    pub fn latest_additions(&self) -> Result<HashMap<String, i64>> {
+        let mut stmt = self.0.prepare(
+            "SELECT printing_id,MAX(last_added_at) FROM inventory_dates GROUP BY printing_id",
+        )?;
+        Ok(stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn data_version(&self) -> Result<i64> {
@@ -792,6 +843,78 @@ pub fn progress(catalog: &Catalog, entries: &[Entry]) -> (usize, usize) {
 mod tests {
     use super::*;
     use crate::catalog::fixture::catalog;
+
+    #[test]
+    fn dates_only_record_committed_additions_and_preserve_legacy_copies() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("collection.sqlite3");
+        let legacy = Store::connect(&path, OpenFlags::default())?;
+        legacy.execute_batch(
+            "CREATE TABLE inventory(
+                printing_id TEXT NOT NULL, language TEXT NOT NULL, finish TEXT NOT NULL,
+                quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 1000000),
+                PRIMARY KEY(printing_id,language,finish));
+             INSERT INTO inventory VALUES('en-47a','en','nonfoil',2);",
+        )?;
+        let mut store = Store::open(&path)?;
+        let [legacy_copy] = store.copies()?.try_into().ok().context("legacy copy")?;
+        let legacy_copy: Entry = legacy_copy;
+        assert_eq!(legacy_copy.quantity, 2);
+        assert!(store.latest_additions()?.is_empty());
+        store.adjust_quantity(&legacy_copy, false)?;
+        assert!(store.latest_additions()?.is_empty());
+
+        let mut batch = Batch {
+            id: uuid::Uuid::new_v4(),
+            set: "demo".into(),
+            entries: vec![
+                Entry {
+                    printing_id: "de-47a".into(),
+                    language: "de".into(),
+                    finish: "foil".into(),
+                    quantity: 2,
+                },
+                Entry {
+                    printing_id: "not-cached".into(),
+                    ..legacy_copy.clone()
+                },
+            ],
+        };
+        assert!(store.apply(&catalog(), &batch).is_err());
+        assert!(store.latest_additions()?.is_empty());
+        batch.entries.pop();
+        assert_eq!(store.apply(&catalog(), &batch)?, Receipt::Added);
+        assert!(
+            store
+                .latest_additions()?
+                .get("de-47a")
+                .is_some_and(|&date| date > 0)
+        );
+        legacy.execute("UPDATE inventory_dates SET last_added_at=1", [])?;
+        assert_eq!(store.apply(&catalog(), &batch)?, Receipt::Duplicate);
+        let copy = batch.entries.first().context("date test copy")?;
+        store.adjust_quantity(copy, false)?;
+        assert_eq!(store.latest_additions()?.get("de-47a"), Some(&1));
+        store.adjust_quantity(copy, true)?;
+        assert!(
+            store
+                .latest_additions()?
+                .get("de-47a")
+                .is_some_and(|&date| date > 1)
+        );
+        store.adjust_quantity(copy, false)?;
+        store.adjust_quantity(copy, false)?;
+        assert!(store.latest_additions()?.is_empty());
+
+        // The pre-upgrade writer's positional INSERT still works and is dated.
+        legacy.execute("INSERT INTO inventory VALUES('ja-47a','ja','foil',1)", [])?;
+        let reopened = Store::open(&path)?;
+        let dates = reopened.latest_additions()?;
+        assert!(dates.get("ja-47a").is_some_and(|&date| date > 0));
+        assert!(!dates.contains_key("en-47a"));
+        assert_eq!(reopened.copies()?.len(), 2);
+        Ok(())
+    }
 
     #[test]
     fn manual_add_reuses_exact_cached_printing_and_keeps_unconfirmed_numbers_out_of_progress()
