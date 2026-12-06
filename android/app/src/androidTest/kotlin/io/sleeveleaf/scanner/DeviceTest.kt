@@ -1,0 +1,93 @@
+package io.sleeveleaf.scanner
+
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.Base64
+import java.util.Locale
+import java.util.UUID
+
+@RunWith(AndroidJUnit4::class)
+class DeviceTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun englishResourcesOnGermanAndJapaneseSystems() {
+        for (locale in listOf(Locale.GERMAN, Locale.JAPANESE)) {
+            val configuration = Configuration(context.resources.configuration).apply { setLocale(locale) }
+            val system = context.createConfigurationContext(configuration)
+            val resources = UiLocalization.localizedContext(system).resources
+            assertEquals("Scan card", resources.getString(R.string.scan))
+            assertEquals("1 card ready", resources.getQuantityString(R.plurals.draft_count, 1, 1))
+            assertEquals("3 cards ready", resources.getQuantityString(R.plurals.draft_count, 3, 3))
+        }
+    }
+
+    @Test fun bundledOcrReadsTheCollectorNumberOnDevice() {
+        val bitmap = Bitmap.createBitmap(700, 980, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            textSize = 46f
+        }
+        canvas.drawText("Paper Lantern", 60f, 130f, ink)
+        canvas.drawText("0047a/260  DEM JP", 50f, 930f, ink)
+        val card = Card("ja-47a", "47a", "Paper Lantern", "紙のランタン", "ja", listOf("nonfoil"))
+        try {
+            val recognized = Ocr(context).read(bitmap, SetIndex("demo", "Paper Garden", listOf(card)), "ja")
+            assertEquals(listOf(card), recognized)
+        } finally { bitmap.recycle() }
+    }
+
+    @Test fun bundledOcrOnCardReferenceScansWhenProvided() {
+        val fixtures = listOf("en", "de").map { language ->
+            language to File(context.cacheDir, "qa-card-$language.jpg")
+        }
+        val ready = fixtures.all { (_, file) -> file.isFile && file.length() > 0 }
+        if (InstrumentationRegistry.getArguments().getString("referenceScans") == "true") assertTrue(ready)
+        else assumeTrue(ready)
+        try {
+            for ((language, file) in fixtures) {
+                val bitmap = checkNotNull(BitmapFactory.decodeFile(file.path))
+                val localTitle = if (language == "de") "Lufteinsatzeinheit" else null
+                val card = Card("ref-1", "1", "Air Response Unit", localTitle, language, listOf("nonfoil"))
+                try {
+                    val hits = Ocr(context).read(bitmap, SetIndex("dft", "Aetherdrift", listOf(card)), language)
+                    assertEquals(listOf(card), hits)
+                } finally { bitmap.recycle() }
+            }
+        } finally { fixtures.forEach { (_, file) -> file.delete() } }
+    }
+
+    @Test fun pairedLanDeliveryKeepsOutboxUntilAcknowledgedAndDeduplicates() {
+        val encoded = InstrumentationRegistry.getArguments().getString("pairing")
+        assumeTrue(!encoded.isNullOrBlank())
+        val raw = String(Base64.getUrlDecoder().decode(encoded))
+        val peer = PairClient(Pairing.parse(raw))
+        val index = peer.index()
+        val p = index.cards.first { it.language == "ja" && "foil" in it.finishes }
+        val file = File(context.cacheDir, "device-test-draft.json")
+        val store = DraftFile(file)
+        val batch = SavedDraft(index, listOf(DraftLine(p.id, "ja", "foil", 2)),
+            id = UUID.randomUUID().toString(), pending = true)
+        try {
+            store.write(batch)
+            assertFalse(peer.send(store.read()))
+            assertTrue(store.read().pending)
+            assertTrue(peer.send(store.read()))
+            assertEquals(batch.lines, store.read().lines)
+        } finally { file.delete() }
+    }
+}

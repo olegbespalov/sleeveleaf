@@ -1,0 +1,13 @@
+/target/
+/.dev/
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties
+**/build/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.sqlite3*
+.env
+.DS_Store

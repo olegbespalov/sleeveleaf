@@ -1,0 +1,339 @@
+package io.sleeveleaf.scanner
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.Locale
+
+class MainActivity : ComponentActivity() {
+    private val model by viewModels<ScannerModel>()
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(UiLocalization.localizedContext(newBase))
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val colors = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xFFA0CDAC))
+                else lightColorScheme(primary = Color(0xFF306546), background = Color(0xFFF6F8F3))
+            MaterialTheme(colorScheme = colors) { Surface(Modifier.fillMaxSize()) { ScannerApp(model) } }
+        }
+    }
+}
+
+private enum class Shoot { Card, Pair }
+
+@Composable
+private fun ScannerApp(model: ScannerModel) {
+    val s by model.screen.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var camera by rememberSaveable { mutableStateOf<Shoot?>(null) }
+    var requested by remember { mutableStateOf<Shoot?>(null) }
+    var manualPair by rememberSaveable { mutableStateOf(false) }
+    var payload by remember { mutableStateOf("") }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) camera = requested else model.notice(R.string.camera_permission)
+        requested = null
+    }
+    fun open(mode: Shoot) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            camera = mode
+        } else {
+            requested = mode
+            permission.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    val capture = camera
+    if (capture != null) {
+        CameraScreen(capture, onClose = { camera = null }, onError = {
+            camera = null
+            model.notice(it)
+        }) { picture ->
+            camera = null
+            if (capture == Shoot.Pair) model.pair(picture) else model.scan(picture)
+        }
+        return
+    }
+
+    val review = s.review
+    val index = s.draft.index
+    if (review != null && index != null) {
+        ReviewScreen(s, review, index, model)
+        return
+    }
+
+    if (manualPair) {
+        AlertDialog(onDismissRequest = { manualPair = false; payload = "" },
+            title = { Text(stringResource(R.string.pair_advanced)) },
+            text = { OutlinedTextField(payload, { payload = it.take(2048) }, label = { Text(stringResource(R.string.paste_pairing)) }) },
+            confirmButton = {
+                TextButton(onClick = { model.pair(payload.trim()); payload = ""; manualPair = false },
+                    enabled = payload.isNotBlank()) { Text(stringResource(R.string.connect)) }
+            }, dismissButton = {
+                TextButton(onClick = { payload = ""; manualPair = false }) { Text(stringResource(R.string.cancel)) }
+            })
+    }
+
+    Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineLarge)
+        Text(stringResource(R.string.tagline), style = MaterialTheme.typography.bodyMedium)
+        if (index == null) Text(stringResource(R.string.intro))
+        if (index != null) {
+            Text(stringResource(R.string.set_label, index.code.uppercase(Locale.ROOT), index.name),
+                style = MaterialTheme.typography.titleLarge)
+        }
+        Text(stringResource(if (s.paired) R.string.connected else R.string.not_connected),
+            color = MaterialTheme.colorScheme.primary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { open(Shoot.Pair) }, enabled = s.operational && !s.busy) {
+                Text(stringResource(R.string.pair))
+            }
+            if (index != null) Button(onClick = { open(Shoot.Card) }, enabled = !s.busy && !s.draft.pending) {
+                Text(stringResource(R.string.scan))
+            }
+        }
+        TextButton(onClick = { manualPair = true }, enabled = s.operational && !s.busy) {
+            Text(stringResource(R.string.pair_advanced))
+        }
+        if (index != null) {
+            if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            s.notice?.let { Text(stringResource(it), style = MaterialTheme.typography.bodyMedium) }
+            if (s.draft.pending) Text(stringResource(R.string.waiting))
+            val count = s.draft.lines.sumOf { it.quantity }
+            if (count == 0) Text(stringResource(R.string.empty_batch))
+            else Text(pluralStringResource(R.plurals.draft_count, count, count))
+            for ((i, entry) in s.draft.lines.withIndex()) {
+                val card = index.cards.firstOrNull { it.id == entry.printing }
+                ElevatedCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(if (card == null) entry.printing else stringResource(R.string.collector_name, card.number, card.displayName))
+                        Text(stringResource(R.string.row_details, languageLabel(entry.language), finishLabel(entry.finish), entry.quantity),
+                            style = MaterialTheme.typography.bodySmall)
+                        if (!s.draft.pending) Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { model.quantity(i, -1) }, enabled = !s.busy) { Text(stringResource(R.string.reduce)) }
+                            TextButton(onClick = { model.quantity(i, 1) }, enabled = !s.busy) { Text(stringResource(R.string.add_one)) }
+                            TextButton(onClick = { model.edit(i) }, enabled = !s.busy) { Text(stringResource(R.string.edit)) }
+                        }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = model::send, enabled = !s.busy && s.paired && count > 0) {
+                    Text(stringResource(if (s.draft.pending) R.string.retry else R.string.send))
+                }
+                TextButton(onClick = model::manual, enabled = !s.busy && !s.draft.pending) {
+                    Text(stringResource(R.string.manual_add))
+                }
+            }
+        } else {
+            if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            s.notice?.let { Text(stringResource(it), style = MaterialTheme.typography.bodyMedium) }
+        }
+        Text(stringResource(R.string.offline_note), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun TextPicker(
+    title: String,
+    selected: String,
+    choices: List<Pair<String, String>>,
+    onPick: (String) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.labelMedium)
+        Box {
+            OutlinedButton(onClick = { open = true }) {
+                Text(choices.firstOrNull { it.first == selected }?.second ?: selected)
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                choices.forEach { (key, label) ->
+                    DropdownMenuItem(text = { Text(label) }, onClick = { open = false; onPick(key) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReviewScreen(s: ScannerScreen, review: Review, index: SetIndex, model: ScannerModel) {
+    val old = review.edited?.let { s.draft.lines.getOrNull(it) }
+    var input by remember(review) { mutableStateOf("") }
+    var language by remember(review) { mutableStateOf(old?.language ?: s.draft.preferredLanguage) }
+    var custom by remember(review) { mutableStateOf("") }
+    var selection by remember(review) { mutableStateOf(review.candidates.singleOrNull()) }
+    var finish by remember(review) { mutableStateOf(old?.finish ?: "nonfoil") }
+    val distinct = remember(index) { index.cards.map(Card::language).distinct().sorted() }
+    val languages = distinct.map { it to languageLabel(it) } +
+        listOfNotNull(s.draft.preferredLanguage.takeIf { it !in distinct }?.let { it to languageLabel(it) }) +
+        listOf("@other" to stringResource(R.string.language_other))
+    val candidates = remember(input, language, review, index) {
+        if (input.isBlank()) review.candidates else Matcher.manual(index, input, language)
+    }
+    val shown = selection?.let { Matcher.localized(index, it, if (language == "@other") custom else language, finish) }
+    val enabled = !s.busy && shown != null && finish in shown.finishes
+    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(stringResource(R.string.confirm_card), style = MaterialTheme.typography.headlineMedium)
+        Text(stringResource(R.string.confirmation_copy))
+        review.photo?.let { img ->
+            Image(img.asImageBitmap(), stringResource(R.string.camera_preview), Modifier.height(175.dp).fillMaxWidth())
+        }
+        OutlinedTextField(input, {
+            input = it
+            selection = Matcher.manual(index, it, language).singleOrNull()
+        }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.manual_search)) }, singleLine = true)
+        if (candidates.isEmpty()) Text(stringResource(R.string.no_match), style = MaterialTheme.typography.bodySmall)
+        if (candidates.isNotEmpty()) Text(stringResource(R.string.choose_card), style = MaterialTheme.typography.labelLarge)
+        for (c in candidates.take(20)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = selection?.number == c.number, onClick = {
+                    selection = c
+                    if (finish !in c.finishes) finish = c.finishes.firstOrNull().orEmpty()
+                })
+                Text(stringResource(R.string.collector_name, c.number, c.displayName))
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextPicker(stringResource(R.string.language), language, languages) { language = it }
+            TextPicker(stringResource(R.string.finish), finish,
+                (shown?.finishes ?: listOf("nonfoil", "foil", "etched")).map { it to finishLabel(it) }) { finish = it }
+        }
+        if (language == "@other") OutlinedTextField(custom, { custom = it.take(64) },
+            label = { Text(stringResource(R.string.language_code_label)) }, singleLine = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { shown?.let { model.confirm(it, if (language == "@other") custom else language, finish) } },
+                enabled = enabled) { Text(stringResource(R.string.add_to_batch)) }
+            TextButton(onClick = model::dismissReview, enabled = !s.busy) { Text(stringResource(R.string.cancel)) }
+        }
+        s.notice?.let { Text(stringResource(it)) }
+    }
+}
+
+@Composable
+private fun CameraScreen(mode: Shoot, onClose: () -> Unit, onError: (Int) -> Unit, onCapture: (Bitmap) -> Unit) {
+    val context = LocalContext.current
+    val life = LocalLifecycleOwner.current
+    val executor = remember(context) { ContextCompat.getMainExecutor(context) }
+    val useCase = remember { ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build() }
+    var ready by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    val view = remember(context) { PreviewView(context).also { it.scaleType = PreviewView.ScaleType.FIT_CENTER } }
+    val cameraDescription = stringResource(R.string.camera_preview)
+    DisposableEffect(life, view) {
+        var disposed = false
+        var provider: ProcessCameraProvider? = null
+        val preview = Preview.Builder().build()
+        val future = ProcessCameraProvider.getInstance(context)
+        future.addListener({
+            if (!disposed) try {
+                provider = future.get()
+                preview.setSurfaceProvider(view.surfaceProvider)
+                provider?.bindToLifecycle(life, CameraSelector.DEFAULT_BACK_CAMERA, preview, useCase)
+                ready = true
+            } catch (_: Exception) { onError(R.string.camera_failed) }
+        }, executor)
+        onDispose {
+            disposed = true
+            provider?.unbind(preview, useCase)
+        }
+    }
+    val isPair = mode == Shoot.Pair
+    Column(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        Text(stringResource(if (isPair) R.string.pair_title else R.string.scan), style = MaterialTheme.typography.headlineMedium)
+        Text(stringResource(if (isPair) R.string.pair_help else R.string.scan_help))
+        AndroidView(factory = { view.apply { contentDescription = cameraDescription } },
+            modifier = Modifier.weight(1f).fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = ready && !busy, onClick = {
+                busy = true
+                useCase.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
+                    override fun onCaptureSuccess(image: ImageProxy) {
+                        try {
+                            onCapture(image.uprightBitmap())
+                        } catch (_: Exception) {
+                            onError(R.string.capture_failed)
+                        } finally {
+                            image.close()
+                        }
+                    }
+                    override fun onError(exception: ImageCaptureException) { onError(R.string.capture_failed) }
+                })
+            }) { Text(stringResource(if (isPair) R.string.capture_pair else R.string.capture_card)) }
+            TextButton(onClick = onClose, enabled = !busy) { Text(stringResource(R.string.cancel)) }
+        }
+    }
+}
+
+@Composable
+private fun finishLabel(value: String): String = when (value) {
+    "nonfoil" -> stringResource(R.string.nonfoil)
+    "foil" -> stringResource(R.string.foil)
+    "etched" -> stringResource(R.string.etched)
+    else -> value
+}
+
+@Composable
+private fun languageLabel(value: String): String {
+    val label = when (value) {
+        "en" -> R.string.lang_en
+        "de" -> R.string.lang_de
+        "ja" -> R.string.lang_ja
+        "fr" -> R.string.lang_fr
+        "es" -> R.string.lang_es
+        "it" -> R.string.lang_it
+        "pt" -> R.string.lang_pt
+        "ko" -> R.string.lang_ko
+        "ru" -> R.string.lang_ru
+        "zhs" -> R.string.lang_zhs
+        "zht" -> R.string.lang_zht
+        "he" -> R.string.lang_he
+        "la" -> R.string.lang_la
+        "grc" -> R.string.lang_grc
+        "ar" -> R.string.lang_ar
+        "sa" -> R.string.lang_sa
+        "ph" -> R.string.lang_ph
+        "qya" -> R.string.lang_qya
+        else -> return value
+    }
+    return stringResource(label)
+}

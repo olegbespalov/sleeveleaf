@@ -1,0 +1,111 @@
+use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
+use unic_langid::LanguageIdentifier;
+
+const ENGLISH: &str = include_str!("../locales/en.ftl");
+
+pub struct I18n {
+    english: FluentBundle<FluentResource>,
+    translation: Option<FluentBundle<FluentResource>>,
+}
+
+impl Default for I18n {
+    fn default() -> Self {
+        Self {
+            english: bundle("en", ENGLISH),
+            translation: None,
+        }
+    }
+}
+
+fn bundle(locale: &str, data: &str) -> FluentBundle<FluentResource> {
+    let id: LanguageIdentifier = locale.parse().expect("valid locale identifier");
+    let mut bundle = FluentBundle::new(vec![id]);
+    bundle
+        .add_resource(FluentResource::try_new(data.into()).expect("valid Fluent catalog"))
+        .expect("unique translation keys");
+    bundle
+}
+
+impl I18n {
+    pub fn t(&self, key: &str) -> String {
+        self.format(key, None)
+    }
+
+    pub fn format(&self, key: &str, args: Option<&FluentArgs<'_>>) -> String {
+        self.translation
+            .iter()
+            .chain(std::iter::once(&self.english))
+            .find_map(|b| {
+                let pattern = b.get_message(key)?.value()?;
+                let mut errors = Vec::new();
+                let formatted = b.format_pattern(pattern, args, &mut errors);
+                errors.is_empty().then(|| formatted.into_owned())
+            })
+            .unwrap_or_else(|| {
+                debug_assert!(false, "missing or invalid Fluent message: {key}");
+                self.english
+                    .get_message("unavailable")
+                    .and_then(|m| m.value())
+                    .map(|p| {
+                        self.english
+                            .format_pattern(p, None, &mut vec![])
+                            .into_owned()
+                    })
+                    .unwrap_or_default()
+            })
+    }
+
+    pub fn language(&self, code: &str) -> String {
+        let key = match code {
+            "en" => "lang-en",
+            "de" => "lang-de",
+            "fr" => "lang-fr",
+            "es" => "lang-es",
+            "it" => "lang-it",
+            "pt" => "lang-pt",
+            "ja" => "lang-ja",
+            "ko" => "lang-ko",
+            "ru" => "lang-ru",
+            "zhs" => "lang-zhs",
+            "zht" => "lang-zht",
+            "he" => "lang-he",
+            "la" => "lang-la",
+            "grc" => "lang-grc",
+            "ar" => "lang-ar",
+            "sa" => "lang-sa",
+            "ph" => "lang-ph",
+            "qya" => "lang-qya",
+            _ => return code.to_owned(),
+        };
+        self.t(key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn english_is_default_and_fallback_per_message() {
+        let default = I18n::default();
+        assert_eq!(default.t("app-name"), "Sleeveleaf");
+        let localized = I18n {
+            translation: Some(bundle("de", "owned = Vorhanden")),
+            ..default
+        };
+        assert_eq!(localized.t("owned"), "Vorhanden");
+        assert_eq!(localized.t("missing"), "Missing");
+        let mut args = FluentArgs::new();
+        args.set("count", 1);
+        assert!(
+            localized
+                .format("copy-count", Some(&args))
+                .ends_with("copy")
+        );
+        args.set("count", 3);
+        assert!(
+            localized
+                .format("copy-count", Some(&args))
+                .ends_with("copies")
+        );
+    }
+}
