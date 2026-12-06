@@ -194,6 +194,8 @@ async fn catalog_index(
         p.colors = None;
         p.factions.clear();
         p.oracle_text = None;
+        p.artists.clear();
+        p.release_year = None;
     }
     Ok(Json(index))
 }
@@ -322,7 +324,9 @@ mod tests {
                     && p.card_types.is_empty()
                     && p.colors.is_none()
                     && p.factions.is_empty()
-                    && p.oracle_text.is_none()));
+                    && p.oracle_text.is_none()
+                    && p.artists.is_empty()
+                    && p.release_year.is_none()));
                 let posted = Batch {
                     id: uuid::Uuid::new_v4(),
                     set: found.code,

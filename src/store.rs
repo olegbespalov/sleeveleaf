@@ -27,6 +27,64 @@ pub struct SavedSet {
     pub complete: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetailField {
+    Artists,
+    ReleaseYear,
+    OracleText,
+    Rarity,
+    Colors,
+    Factions,
+    CardTypes,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct DetailConflict {
+    pub previous: Printing,
+    pub proposed: Printing,
+    pub fields: Vec<DetailField>,
+}
+
+#[derive(Debug)]
+pub struct DetailRefresh {
+    pub catalog: Catalog,
+    pub changed: bool,
+    pub conflicts: Vec<DetailConflict>,
+}
+
+fn merge_details(
+    old: &mut Printing,
+    new: &Printing,
+    overwrite: bool,
+) -> (bool, bool, Vec<DetailField>) {
+    let mut available = false;
+    let mut changed = false;
+    let mut conflicts = Vec::new();
+    macro_rules! field {
+        ($name:ident, $kind:ident, $missing:ident) => {
+            if !new.$name.$missing() {
+                available = true;
+                if new.$name != old.$name {
+                    if overwrite || old.$name.$missing() {
+                        old.$name.clone_from(&new.$name);
+                        changed = true;
+                    } else {
+                        conflicts.push(DetailField::$kind);
+                    }
+                }
+            }
+        };
+    }
+    field!(artists, Artists, is_empty);
+    field!(release_year, ReleaseYear, is_none);
+    field!(oracle_text, OracleText, is_none);
+    field!(rarity, Rarity, is_none);
+    field!(colors, Colors, is_none);
+    field!(factions, Factions, is_empty);
+    field!(card_types, CardTypes, is_empty);
+    (available, changed, conflicts)
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let c = Self::connect(path, OpenFlags::default())?;
@@ -409,6 +467,8 @@ impl Store {
                 colors: None,
                 factions: vec![],
                 oracle_text: None,
+                artists: vec![],
+                release_year: None,
             },
             entry,
             set_name,
@@ -424,7 +484,23 @@ impl Store {
         Ok(())
     }
 
-    pub fn refresh_card_details(&mut self, fetched: &Catalog) -> Result<Catalog> {
+    pub fn refresh_card_details(&mut self, fetched: &Catalog) -> Result<DetailRefresh> {
+        self.update_card_details(fetched, None)
+    }
+
+    pub fn replace_card_details(
+        &mut self,
+        fetched: &Catalog,
+        reviewed: &[DetailConflict],
+    ) -> Result<DetailRefresh> {
+        self.update_card_details(fetched, Some(reviewed))
+    }
+
+    fn update_card_details(
+        &mut self,
+        fetched: &Catalog,
+        reviewed: Option<&[DetailConflict]>,
+    ) -> Result<DetailRefresh> {
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -434,29 +510,21 @@ impl Store {
         } = Self::read_set(&tx, &fetched.code)?.context("no loaded catalog")?;
         let by_id: HashMap<_, _> = fetched.printings.iter().map(|p| (&p.id, p)).collect();
         let mut found = false;
+        let mut changed = false;
+        let mut conflicts = Vec::new();
         // Only enrich the already stored printings, so this cannot remove a
         // printing referenced by the user's collection or Android outbox.
         for old in &mut cached.printings {
-            if let Some(new) = by_id.get(&old.id) {
-                if new.oracle_text.is_some() {
-                    old.oracle_text.clone_from(&new.oracle_text);
-                    found = true;
-                }
-                if let Some(rarity) = new.rarity {
-                    old.rarity = Some(rarity);
-                    found = true;
-                }
-                if let Some(colors) = &new.colors {
-                    old.colors = Some(colors.clone());
-                    found = true;
-                }
-                if !new.factions.is_empty() {
-                    old.factions.clone_from(&new.factions);
-                    found = true;
-                }
-                if !new.card_types.is_empty() {
-                    old.card_types.clone_from(&new.card_types);
-                    found = true;
+            if let Some(new) = by_id.get(&old.id).filter(|_| !old.is_manual()) {
+                let (available, filled, fields) = merge_details(old, new, false);
+                found |= available;
+                changed |= filled;
+                if !fields.is_empty() {
+                    conflicts.push(DetailConflict {
+                        previous: old.clone(),
+                        proposed: (*new).clone(),
+                        fields,
+                    });
                 }
             }
         }
@@ -464,9 +532,26 @@ impl Store {
             found,
             "fetched catalog did not contain details for cached printings"
         );
-        Self::write_set(&tx, &cached, complete)?;
+        // Confirm only the differences that were shown. If another writer
+        // changed them, keep its values and return the new review instead.
+        if !conflicts.is_empty() && reviewed == Some(conflicts.as_slice()) {
+            for old in &mut cached.printings {
+                if let Some(new) = by_id.get(&old.id).filter(|_| !old.is_manual()) {
+                    merge_details(old, new, true);
+                }
+            }
+            changed = true;
+            conflicts.clear();
+        }
+        if changed {
+            Self::write_set(&tx, &cached, complete)?;
+        }
         tx.commit()?;
-        Ok(cached)
+        Ok(DetailRefresh {
+            catalog: cached,
+            changed,
+            conflicts,
+        })
     }
 
     pub fn faction_labels(&self, set: &str) -> Result<HashMap<String, String>> {
@@ -832,6 +917,8 @@ mod tests {
             p.colors = None;
             p.factions.clear();
             p.oracle_text = None;
+            p.artists.clear();
+            p.release_year = None;
         }
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("collection.sqlite3");
@@ -841,6 +928,8 @@ mod tests {
             !legacy_json.contains("rarity")
                 && !legacy_json.contains("card_types")
                 && !legacy_json.contains("oracle_text")
+                && !legacy_json.contains("artists")
+                && !legacy_json.contains("release_year")
         );
         store.save_catalog(&serde_json::from_str(&legacy_json)?)?;
         let batch = Batch {
@@ -859,7 +948,9 @@ mod tests {
         fresh.printings[0].rarity = Some(Rarity::Uncommon);
         fresh.printings[0].card_types = vec![CardType::Artifact, CardType::Creature];
         fresh.printings[0].image = Some("not a metadata field being refreshed".into());
-        let refreshed = store.refresh_card_details(&fresh)?;
+        let result = store.refresh_card_details(&fresh)?;
+        assert!(result.conflicts.is_empty());
+        let refreshed = result.catalog;
         assert_eq!(refreshed.printings.len(), old.printings.len());
         let en = refreshed.printing("en-47a").unwrap();
         assert_eq!(en.rarity, Some(Rarity::Uncommon));
@@ -867,6 +958,8 @@ mod tests {
         assert!(en.image.is_none());
         assert_eq!(en.oracle_text, fresh.printings[0].oracle_text);
         assert!(en.oracle_text.is_some());
+        assert_eq!(en.artists, fresh.printings[0].artists);
+        assert_eq!(en.release_year, Some(2001));
         assert_eq!(refreshed.printing("ja-47a"), old.printing("ja-47a"));
         fresh.code = "wrong".into();
         assert!(store.refresh_card_details(&fresh).is_err());
@@ -875,6 +968,76 @@ mod tests {
         assert_eq!(reopened.apply(&refreshed, &batch)?, Receipt::Duplicate);
         assert_eq!(reopened.copies()?, batch.entries);
         assert_eq!(progress(&refreshed, &batch.entries), (1, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_fills_gaps_but_requires_current_review_to_replace_saved_details() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        let mut cached = catalog();
+        cached.printings[0].artists.clear();
+        store.cache_full_set(cached.clone())?;
+        store.set_faction_label(&cached.code, "47a", "Custom label")?;
+
+        let mut fetched = catalog();
+        fetched.printings.truncate(1);
+        fetched.printings[0].release_year = Some(2002);
+        fetched.printings[0].oracle_text = Some(vec![]);
+        fetched.printings[0].colors = None;
+        let review = store.refresh_card_details(&fetched)?;
+        let after_fill = Store::open(&path)?.catalog()?.context("saved catalog")?;
+        let card = after_fill
+            .printing("en-47a")
+            .context("refreshed printing")?;
+        assert_eq!(card.artists, fetched.printings[0].artists);
+        assert_eq!(card.release_year, Some(2001));
+        assert_eq!(card.oracle_text, cached.printings[0].oracle_text);
+        assert_eq!(card.colors, Some(vec![]));
+        assert_eq!(review.conflicts.len(), 1);
+        assert_eq!(
+            review.conflicts[0].fields,
+            [DetailField::ReleaseYear, DetailField::OracleText]
+        );
+
+        let mut newer_source = fetched.clone();
+        newer_source.printings[0].release_year = Some(2004);
+        let unreviewed = store.replace_card_details(&newer_source, &review.conflicts)?;
+        assert!(!unreviewed.changed);
+        assert_eq!(unreviewed.catalog.printings[0].release_year, Some(2001));
+        assert_eq!(unreviewed.conflicts[0].proposed.release_year, Some(2004));
+
+        // A second local process updates a detail before the first approval.
+        let mut other = Store::open(&path)?;
+        let mut later = after_fill;
+        later.printings[0].release_year = Some(2003);
+        other.cache_full_set(later)?;
+        let stale = store.replace_card_details(&fetched, &review.conflicts)?;
+        assert!(!stale.changed);
+        assert_eq!(stale.conflicts[0].previous.release_year, Some(2003));
+        assert_eq!(
+            stale.catalog.printings[0].oracle_text,
+            cached.printings[0].oracle_text
+        );
+
+        let confirmed = store.replace_card_details(&fetched, &stale.conflicts)?;
+        assert!(confirmed.conflicts.is_empty());
+        assert_eq!(confirmed.catalog.printings[0].release_year, Some(2002));
+        assert_eq!(confirmed.catalog.printings[0].oracle_text, Some(vec![]));
+        assert_eq!(confirmed.catalog.printings[0].colors, Some(vec![]));
+        assert_eq!(confirmed.catalog.printings[1..], cached.printings[1..]);
+        assert_eq!(
+            store
+                .faction_labels(&cached.code)?
+                .get("47a")
+                .map(String::as_str),
+            Some("Custom label")
+        );
+
+        let repeated = store.refresh_card_details(&fetched)?;
+        assert!(!repeated.changed);
+        assert!(repeated.conflicts.is_empty());
         Ok(())
     }
 

@@ -38,8 +38,9 @@ system light or dark theme.
    Combine rarity, type, color and faction with search. A card matches the types on either face.
    Single-color choices include multicolor cards of that color, and use card
    colors rather than Commander color identity. Set progress remains unchanged.
-   If a set was saved before filters were added, use **Refresh card details**
-   once while online. This updates metadata without replacing the collection.
+   If a set was saved before filters were added, use the refresh icon next to
+   the filters once while online. This fills in available metadata without
+   changing your collection.
 3. In a fully loaded set's **Add cards**, choose the language and finish once, then enter a printed
    title or collector number. Review the rows and choose **Save batch**.
    Manually selected languages keep the chosen reference printing and are
@@ -49,11 +50,15 @@ system light or dark theme.
    save a custom faction to override it for that collector number in every
    language. Clear the custom label and save to restore the catalog value.
 
-Card details include English **Oracle text** from Scryfall, separate from the
-language of the owned printing. It is cached on the desktop with the loaded
-set for offline reading. Use **Refresh card details** in Settings to fill an
-older catalog or update the cached wording. Oracle text is not part of the
-Android sync index and must not be included in the repository or builds.
+Card details include the printing's **artist credits** (by face when supplied),
+**release year**, and English **Oracle text** from Scryfall, separate from the
+language of the owned printing. These details are cached on the desktop for
+offline reading. Use the refresh icon on a card to update only that printing,
+or the icon in **Settings → Card data** to refresh the saved printings of the
+current set. Refresh fills missing details immediately and asks before
+replacing a saved value that differs. It does not change owned copies or
+custom faction labels. Unknown artist credits and release years stay unset.
+These details are not part of the Android sync index.
 
 The database and image cache follow per-user system directories. Saved copies
 remain editable offline. Use a fully loaded set to add batches offline.
@@ -110,6 +115,11 @@ already open desktop window picks up newly added copies automatically.
 
 Only register the server in a client you trust to read and add to your
 collection. The tools do not remove copies or change settings.
+
+`find_printings` and `search_cards` include `artists` (a list of credits
+with `name` and, when available, `face`) and `release_year` for each
+printing. Unknown credits are `[]` and an unknown release year is `null`.
+Artist and release year are metadata, not search filters.
 
 ### Optional prices
 

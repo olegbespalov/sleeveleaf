@@ -36,7 +36,17 @@ about-body = Sleeveleaf is unofficial Fan Content permitted under the Fan Conten
 about-data = Card information and images: Scryfall. Optional euro estimates: Cardmarket.
 settings = Settings
 card-data = Card data
-oracle-settings = Refresh the local card catalog and English Oracle text for this set.
+card-data-settings = Refresh the details of saved cards in the current set.
+detail-artists = Artist credit
+detail-release-year = Release year
+detail-oracle-text = English Oracle text
+detail-rarity = Rarity
+detail-colors = Colors
+detail-factions = Catalog factions
+detail-types = Card types
+artist-credit-face = { $artist } ({ $face })
+artist-credit-value = Illustrated by { $credit }
+release-year-value = Released in { $year }
 oracle-heading = ORACLE TEXT · ENGLISH
 oracle-source = Rules text via Scryfall
 oracle-not-cached = No English rules text is cached for this card.
@@ -77,10 +87,24 @@ filter-results =
 filter-empty = No cards match these filters.
 filter-empty-body = Try a different selection or clear the filters.
 filter-refresh = Refresh card details
+filter-refresh-set = Refresh saved details for this set
 filter-refresh-help = Refresh this saved set to load card details.
 filter-refreshing = Refreshing card details…
 filter-refresh-done = Card details updated. Your collection is unchanged.
+filter-refresh-current = No new card details. Your collection is unchanged.
+filter-refresh-kept = Saved values kept. Any missing details available from Scryfall were filled in.
 filter-refresh-error = Card details could not be updated. Your collection is unchanged.
+filter-refresh-review-title = Replace saved card details?
+filter-refresh-review-body =
+    { $count ->
+        [one] Scryfall has different details for one printing.
+       *[other] Scryfall has different details for { $count } printings.
+    } Missing details have been filled in. Replace the remaining differences or keep your saved values. Neither choice changes your copies.
+filter-refresh-preview = Showing the first { $count } printings. Replacing applies to all listed and unshown differences.
+filter-refresh-saved-column = Saved value
+filter-refresh-source-column = Scryfall value
+filter-refresh-keep = Keep saved values
+filter-refresh-replace = Replace saved values
 rarity-common = Common
 rarity-uncommon = Uncommon
 rarity-rare = Rare

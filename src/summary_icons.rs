@@ -9,6 +9,7 @@ pub enum Badge {
     Spell,
     Rarity(Rarity),
     Unknown,
+    Refresh,
 }
 
 /// Original line icons on a 16-unit grid, rasterized once at 3× for crisp
@@ -26,7 +27,7 @@ impl Icons {
                 .copied()
                 .map(Badge::Type)
                 .chain(rarities.iter().copied().map(Badge::Rarity))
-                .chain([Badge::Spell])
+                .chain([Badge::Spell, Badge::Refresh])
                 .map(|badge| (badge, draw(badge, dark)))
                 .collect(),
             unknown: draw(Badge::Unknown, dark),
@@ -281,6 +282,32 @@ fn raster(badge: Badge, dark: bool) -> Pixmap {
             ]],
         ),
         Badge::Rarity(rarity) => draw_rarity(&mut icon, rarity, dark),
+        Badge::Refresh => stroke(
+            &mut icon,
+            ink,
+            &[
+                &[
+                    (13.5, 6.1),
+                    (12.6, 4.4),
+                    (11.2, 3.2),
+                    (9.5, 2.5),
+                    (7.5, 2.4),
+                    (5.6, 2.9),
+                    (4.0, 4.0),
+                    (2.9, 5.6),
+                    (2.4, 7.5),
+                    (2.5, 9.5),
+                    (3.3, 11.3),
+                    (4.7, 12.7),
+                    (6.4, 13.5),
+                    (8.4, 13.7),
+                    (10.3, 13.3),
+                    (12.0, 12.2),
+                    (13.2, 10.7),
+                ],
+                &[(10.0, 6.0), (13.7, 6.5), (14.2, 2.8)],
+            ],
+        ),
         Badge::Unknown => {
             stroke(
                 &mut icon,
@@ -430,7 +457,7 @@ mod tests {
             .into_iter()
             .map(Badge::Type)
             .chain(RARITIES.into_iter().map(Badge::Rarity))
-            .chain([Badge::Spell, Badge::Unknown]);
+            .chain([Badge::Spell, Badge::Unknown, Badge::Refresh]);
         for badge in badges {
             for dark in [false, true] {
                 let pixels = raster(badge, dark);

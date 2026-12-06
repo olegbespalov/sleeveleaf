@@ -26,6 +26,17 @@ pub struct Printing {
     /// that have no rules text. Desktop cache only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oracle_text: Option<Vec<OracleSection>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artists: Vec<ArtistCredit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_year: Option<u16>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtistCredit {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -417,6 +428,11 @@ pub mod fixture {
                 heading: None,
                 text: "Synthetic Oracle text for a card fixture.".into(),
             }]),
+            artists: vec![ArtistCredit {
+                name: "Example Artist".into(),
+                face: None,
+            }],
+            release_year: Some(2001),
         };
         Catalog {
             code: "demo".into(),

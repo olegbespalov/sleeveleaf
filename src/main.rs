@@ -12,13 +12,13 @@ use iced::{
 use sleeveleaf::{
     album::{self, ColorFilter, FactionFilter, Filters, Scope as Filter, TypeFilter},
     catalog::{
-        Batch, CardColor, CardType, Catalog, CollectionSummary, Entry, Printing, Rarity,
-        language_key, normalize,
+        ArtistCredit, Batch, CardColor, CardType, Catalog, CollectionSummary, Entry, Printing,
+        Rarity, language_key, normalize,
     },
     i18n::I18n,
     receive,
     sources::{self, PriceSnapshot},
-    store::{self, SavedSet, Store},
+    store::{self, DetailConflict, DetailField, DetailRefresh, SavedSet, Store},
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -180,8 +180,10 @@ enum Message {
     OpenSavedSet(String),
     LoadFullSet,
     Loaded(Result<Catalog, String>),
-    RefreshCardDetails,
+    RefreshCardDetails(Option<uuid::Uuid>),
     CardDetailsRefreshed(Result<Catalog, String>),
+    KeepSavedDetails,
+    ReplaceSavedDetails,
     Filter(Filter),
     Search(String),
     Rarity(Choice<Option<Rarity>>),
@@ -239,6 +241,12 @@ impl std::fmt::Debug for View {
 }
 
 type Prices = HashMap<(u64, String), (i64, String)>;
+
+struct RefreshReview {
+    fetched: Catalog,
+    conflicts: Vec<DetailConflict>,
+}
+
 struct App {
     l: I18n,
     db: Option<Store>,
@@ -263,6 +271,7 @@ struct App {
     faction_input: String,
     code: String,
     loading: bool,
+    refresh_review: Option<RefreshReview>,
     notice: Option<&'static str>,
     page: usize,
     detail: String,
@@ -360,6 +369,7 @@ impl App {
             faction_input: String::new(),
             code: String::new(),
             loading: false,
+            refresh_review: None,
             notice,
             page: PAGE,
             detail: String::new(),
@@ -662,6 +672,54 @@ impl App {
         )
     }
 
+    fn finish_refresh(
+        &mut self,
+        fetched: Catalog,
+        reviewed: Option<&[DetailConflict]>,
+    ) -> Task<Message> {
+        let result = self.db.as_mut().map(|db| match reviewed {
+            Some(conflicts) => db.replace_card_details(&fetched, conflicts),
+            None => db.refresh_card_details(&fetched),
+        });
+        match result {
+            Some(Ok(DetailRefresh {
+                catalog,
+                changed,
+                conflicts,
+            })) => {
+                if self
+                    .catalog
+                    .as_ref()
+                    .is_some_and(|c| c.code == catalog.code)
+                {
+                    self.catalog = Some(catalog);
+                }
+                self.notice = None;
+                if changed && !self.reload_inventory() {
+                    self.notice = Some("filter-refresh-error");
+                } else if conflicts.is_empty() {
+                    self.notice = Some(if changed {
+                        "filter-refresh-done"
+                    } else {
+                        "filter-refresh-current"
+                    });
+                }
+                if !conflicts.is_empty() {
+                    self.refresh_review = Some(RefreshReview { fetched, conflicts });
+                }
+                if changed {
+                    return self.load_art();
+                }
+            }
+            Some(Err(error)) => {
+                eprintln!("Card details refresh: {error}");
+                self.notice = Some("filter-refresh-error");
+            }
+            None => self.notice = Some("filter-refresh-error"),
+        }
+        Task::none()
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Card(action) => return self.update_card_search(action),
@@ -727,42 +785,50 @@ impl App {
                     }
                 }
             }
-            Message::RefreshCardDetails => {
+            Message::RefreshCardDetails(printing_id) => {
                 let Some(catalog) = &self.catalog else {
                     return Task::none();
                 };
-                if self.loading || self.db.is_none() {
+                if self.loading || self.db.is_none() || self.refresh_review.is_some() {
                     return Task::none();
                 }
                 self.loading = true;
-                self.notice = None;
-                return Self::fetch_set(catalog.code.clone(), Message::CardDetailsRefreshed);
+                self.notice = Some("filter-refreshing");
+                return match printing_id {
+                    None => Self::fetch_set(catalog.code.clone(), Message::CardDetailsRefreshed),
+                    Some(id) => Task::perform(
+                        async move {
+                            let card = sources::find_printing(id)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            Ok(Catalog {
+                                code: card.printing.set.clone(),
+                                name: card.set_name,
+                                printings: vec![card.printing],
+                            })
+                        },
+                        Message::CardDetailsRefreshed,
+                    ),
+                };
             }
             Message::CardDetailsRefreshed(result) => {
                 self.loading = false;
                 match result {
-                    Ok(fetched) => {
-                        match self.db.as_mut().map(|db| db.refresh_card_details(&fetched)) {
-                            Some(Ok(catalog)) => {
-                                if self
-                                    .catalog
-                                    .as_ref()
-                                    .is_some_and(|c| c.code == catalog.code)
-                                {
-                                    self.catalog = Some(catalog);
-                                }
-                                self.reload_inventory();
-                                self.page = PAGE;
-                                self.notice = Some("filter-refresh-done");
-                                return self.load_art();
-                            }
-                            _ => self.notice = Some("filter-refresh-error"),
-                        }
-                    }
+                    Ok(fetched) => return self.finish_refresh(fetched, None),
                     Err(e) => {
                         eprintln!("Card details refresh: {e}");
                         self.notice = Some("filter-refresh-error");
                     }
+                }
+            }
+            Message::KeepSavedDetails => {
+                if self.refresh_review.take().is_some() {
+                    self.notice = Some("filter-refresh-kept");
+                }
+            }
+            Message::ReplaceSavedDetails => {
+                if let Some(RefreshReview { fetched, conflicts }) = self.refresh_review.take() {
+                    return self.finish_refresh(fetched, Some(&conflicts));
                 }
             }
             Message::View(view) => {
@@ -1157,6 +1223,9 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        if let Some(review) = &self.refresh_review {
+            return self.refresh_review_view(review);
+        }
         let header = row![
             text(self.l.t("app-name")).size(24),
             space().width(Length::Fill),
@@ -1321,7 +1390,7 @@ impl App {
             if self.album_complete() {
                 controls = controls
                     .push(text(self.l.t("filter-refresh-help")).size(14))
-                    .push(self.refresh_details_button());
+                    .push(self.refresh_details_button(None));
             }
         } else {
             if !options.is_empty() {
@@ -1877,20 +1946,166 @@ impl App {
         )
     }
 
-    fn refresh_details_button(&self) -> iced::widget::Button<'_, Message> {
-        button(
-            text(self.l.t(if self.loading {
-                "filter-refreshing"
-            } else {
-                "filter-refresh"
-            }))
-            .size(14),
+    fn refresh_details_button(&self, printing: Option<uuid::Uuid>) -> Element<'_, Message> {
+        let label = if self.loading {
+            "filter-refreshing"
+        } else if printing.is_some() {
+            "filter-refresh"
+        } else {
+            "filter-refresh-set"
+        };
+        tooltip(
+            button(
+                image(self.summary_icons.get(Badge::Refresh))
+                    .width(18)
+                    .height(18),
+            )
+            .style(button::secondary)
+            .padding(8)
+            .on_press_maybe(
+                (!self.loading && self.db.is_some() && self.catalog.is_some())
+                    .then_some(Message::RefreshCardDetails(printing)),
+            ),
+            container(text(self.l.t(label)).size(13))
+                .padding([5, 8])
+                .style(container::rounded_box),
+            tooltip::Position::Bottom,
         )
-        .padding([7, 11])
-        .on_press_maybe(
-            (!self.loading && self.db.is_some() && self.catalog.is_some())
-                .then_some(Message::RefreshCardDetails),
+        .into()
+    }
+
+    fn artist_credit(&self, artist: &ArtistCredit) -> String {
+        match &artist.face {
+            Some(face) => self.fmt(
+                "artist-credit-face",
+                &[("artist", artist.name.clone()), ("face", face.clone())],
+            ),
+            None => artist.name.clone(),
+        }
+    }
+
+    fn detail_value(&self, p: &Printing, field: DetailField) -> String {
+        match field {
+            DetailField::Artists => p
+                .artists
+                .iter()
+                .map(|a| self.artist_credit(a))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            DetailField::ReleaseYear => p
+                .release_year
+                .map_or_else(String::new, |year| year.to_string()),
+            DetailField::OracleText => match p.oracle_text.as_deref() {
+                None => self.l.t("oracle-not-cached"),
+                Some([]) => self.l.t("oracle-empty"),
+                Some(sections) => sections
+                    .iter()
+                    .map(|section| {
+                        section.heading.as_ref().map_or_else(
+                            || section.text.clone(),
+                            |heading| format!("{heading}\n{}", section.text),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            },
+            DetailField::Rarity => p
+                .rarity
+                .map_or_else(String::new, |r| self.l.t(rarity_label(r))),
+            DetailField::Colors => match p.colors.as_deref() {
+                None => String::new(),
+                Some([]) => self.l.t("color-colorless"),
+                Some(colors) => colors
+                    .iter()
+                    .map(|&c| self.l.t(color_label(c)))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            },
+            DetailField::Factions => p.factions.join(", "),
+            DetailField::CardTypes => p
+                .card_types
+                .iter()
+                .map(|&t| self.l.t(type_label(t)))
+                .collect::<Vec<_>>()
+                .join(", "),
+        }
+    }
+
+    fn refresh_review_view<'a>(&'a self, review: &'a RefreshReview) -> Element<'a, Message> {
+        const PREVIEW: usize = 20;
+        let mut args = FluentArgs::new();
+        args.set(
+            "count",
+            u32::try_from(review.conflicts.len()).unwrap_or(u32::MAX),
+        );
+        let rows = review.conflicts.iter().take(PREVIEW).map(|conflict| {
+            let old = &conflict.previous;
+            let new = &conflict.proposed;
+            let mut fields = column![
+                text(old.display_name()).size(19),
+                text(self.printing_caption(&review.fetched.name, old, &old.lang)).size(13),
+            ]
+            .spacing(6);
+            for &field in &conflict.fields {
+                let label = match field {
+                    DetailField::Artists => "detail-artists",
+                    DetailField::ReleaseYear => "detail-release-year",
+                    DetailField::OracleText => "detail-oracle-text",
+                    DetailField::Rarity => "detail-rarity",
+                    DetailField::Colors => "detail-colors",
+                    DetailField::Factions => "detail-factions",
+                    DetailField::CardTypes => "detail-types",
+                };
+                fields = fields.push(text(self.l.t(label)).size(14)).push(
+                    row![
+                        text(self.detail_value(old, field)).width(Length::Fill),
+                        text(self.detail_value(new, field)).width(Length::Fill),
+                    ]
+                    .spacing(18),
+                );
+            }
+            container(fields)
+                .padding(12)
+                .width(Length::Fill)
+                .style(container::rounded_box)
+        });
+        let list = rows.fold(Column::new().spacing(8), |list, row| list.push(row));
+        let more = (review.conflicts.len() > PREVIEW).then(|| {
+            let mut preview = FluentArgs::new();
+            preview.set("count", u32::try_from(PREVIEW).unwrap_or(u32::MAX));
+            text(self.l.format("filter-refresh-preview", Some(&preview))).size(13)
+        });
+        let body = column![
+            text(self.l.t("filter-refresh-review-title")).size(28),
+            text(self.l.format("filter-refresh-review-body", Some(&args))),
+        ]
+        .push_maybe(more)
+        .push(
+            container(
+                row![
+                    text(self.l.t("filter-refresh-saved-column")).width(Length::Fill),
+                    text(self.l.t("filter-refresh-source-column")).width(Length::Fill),
+                ]
+                .spacing(18),
+            )
+            .padding([0, 12]),
         )
+        .push(scrollable(list).height(Length::Fill))
+        .push(
+            row![
+                self.action("filter-refresh-keep", Message::KeepSavedDetails),
+                self.action("filter-refresh-replace", Message::ReplaceSavedDetails)
+                    .style(button::danger),
+            ]
+            .spacing(10),
+        )
+        .spacing(12)
+        .padding(24)
+        .max_width(850);
+        container(body)
+            .center_x(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     fn settings(&self) -> Element<'_, Message> {
@@ -1910,18 +2125,27 @@ impl App {
                     "price-off"
                 })),
             ]
-            .push_maybe(self.album_complete().then(|| {
-                column![
-                    text(self.l.t("card-data")).size(22),
-                    text(self.l.t("oracle-settings")).size(14),
-                    self.refresh_details_button(),
-                ]
-                .spacing(8)
-                .padding(iced::Padding {
-                    top: 10.0,
-                    ..iced::Padding::ZERO
-                })
-            }))
+            .push_maybe(
+                self.catalog
+                    .as_ref()
+                    .is_some_and(|c| c.printings.iter().any(|p| !p.is_manual()))
+                    .then(|| {
+                        column![
+                            text(self.l.t("card-data")).size(22),
+                            row![
+                                self.refresh_details_button(None),
+                                text(self.l.t("card-data-settings")).size(14)
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        ]
+                        .spacing(8)
+                        .padding(iced::Padding {
+                            top: 10.0,
+                            ..iced::Padding::ZERO
+                        })
+                    }),
+            )
             .spacing(12)
             .max_width(620)
             .into(),
@@ -1966,9 +2190,7 @@ impl App {
     fn oracle_view<'a>(&'a self, p: &'a Printing) -> Element<'a, Message> {
         let header = column![text(self.l.t("oracle-heading")).size(13)].spacing(8);
         let body = match p.oracle_text.as_deref() {
-            None => header
-                .push(text(self.l.t("oracle-not-cached")).size(14))
-                .push(self.refresh_details_button()),
+            None => header.push(text(self.l.t("oracle-not-cached")).size(14)),
             Some([]) => header.push(text(self.l.t("oracle-empty")).size(14)),
             Some(sections) => {
                 let contents = sections.iter().fold(header, |c, section| {
@@ -2053,23 +2275,44 @@ impl App {
             text(self.l.t("faction-hint")).size(13),
         ]
         .spacing(4);
-        let details = column![
-            text(p.display_name().to_owned()).size(30),
-            text(self.printing_caption(&c.name, p, &p.lang)),
-        ]
-        .push_maybe(
-            p.is_manual()
-                .then(|| text(self.l.t("manual-card-details")).size(13)),
-        )
-        .push_maybe(
-            (p.rarity.is_some()
-                || !p.card_types.is_empty()
-                || p.colors.is_some()
-                || by_number.contains_key(p.number.as_str()))
-            .then(|| tags.wrap()),
-        )
-        .push_maybe(uncertain_image.then(|| text(self.l.t("representative-image")).size(13)))
-        .push(self.oracle_view(p));
+        let mut title = row![text(p.display_name()).size(30).width(Length::Fill)]
+            .spacing(10)
+            .align_y(Alignment::Center);
+        if !p.is_manual()
+            && let Ok(id) = uuid::Uuid::parse_str(&p.id)
+        {
+            title = title.push(self.refresh_details_button(Some(id)));
+        }
+        let details = column![title, text(self.printing_caption(&c.name, p, &p.lang)),]
+            .push_maybe(p.release_year.map(|year| {
+                text(self.fmt("release-year-value", &[("year", year.to_string())])).size(14)
+            }))
+            .push_maybe((!p.artists.is_empty()).then(|| {
+                p.artists
+                    .iter()
+                    .fold(Column::new().spacing(3), |body, artist| {
+                        body.push(
+                            text(self.fmt(
+                                "artist-credit-value",
+                                &[("credit", self.artist_credit(artist))],
+                            ))
+                            .size(14),
+                        )
+                    })
+            }))
+            .push_maybe(
+                p.is_manual()
+                    .then(|| text(self.l.t("manual-card-details")).size(13)),
+            )
+            .push_maybe(
+                (p.rarity.is_some()
+                    || !p.card_types.is_empty()
+                    || p.colors.is_some()
+                    || by_number.contains_key(p.number.as_str()))
+                .then(|| tags.wrap()),
+            )
+            .push_maybe(uncertain_image.then(|| text(self.l.t("representative-image")).size(13)))
+            .push(self.oracle_view(p));
         let copies_view = copies.into_iter().fold(details, |c, e| {
             c.push(
                 row![
@@ -2252,6 +2495,8 @@ mod tests {
                     colors: None,
                     factions: vec![],
                     oracle_text: None,
+                    artists: vec![],
+                    release_year: None,
                 },
             };
             let query = translated.unwrap_or(name).to_owned();
@@ -2331,6 +2576,8 @@ mod tests {
                 colors: None,
                 factions: vec![],
                 oracle_text: None,
+                artists: vec![],
+                release_year: None,
             }],
         };
         external.save_catalog(&catalog)?;
@@ -2385,6 +2632,8 @@ mod tests {
             colors: None,
             factions: vec![],
             oracle_text: None,
+            artists: vec![],
+            release_year: None,
         };
         let catalog = Catalog {
             code: "demo".into(),
@@ -2553,6 +2802,55 @@ mod tests {
     }
 
     #[test]
+    fn card_detail_refresh_reviews_conflicts_and_honors_either_choice() -> anyhow::Result<()> {
+        use anyhow::Context;
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let id = uuid::Uuid::new_v4().to_string();
+        let old: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [{
+                "id": id, "set": "demo", "number": "12", "name": "Paper Lantern",
+                "lang": "en", "finishes": ["nonfoil"], "release_year": 2001
+            }]
+        }))?;
+        Store::open(&path)?.save_catalog(&old)?;
+        let (mut app, _) = App::open_at(path.clone(), tmp.path().join("art"), false);
+        let _ = app.update(Message::InspectCollection("demo".into(), id.clone()));
+        let _ = app.view();
+
+        let mut fetched = old;
+        let p = fetched.printings.first_mut().context("fetched printing")?;
+        p.release_year = Some(2002);
+        p.artists = vec![ArtistCredit {
+            name: "Example Artist".into(),
+            face: None,
+        }];
+        let _ = app.update(Message::CardDetailsRefreshed(Ok(fetched.clone())));
+        assert!(app.refresh_review.is_some());
+        let _ = app.view();
+        let _ = app.update(Message::KeepSavedDetails);
+        assert!(app.refresh_review.is_none());
+        assert_eq!(app.view, View::Details);
+        let stored = Store::open(&path)?.catalog()?.context("cached catalog")?;
+        let p = stored.printing(&id).context("saved printing")?;
+        assert_eq!(p.release_year, Some(2001));
+        assert_eq!(p.artists, fetched.printings[0].artists);
+
+        let _ = app.update(Message::CardDetailsRefreshed(Ok(fetched)));
+        let _ = app.update(Message::ReplaceSavedDetails);
+        assert!(app.refresh_review.is_none());
+        assert_eq!(app.view, View::Details);
+        let stored = Store::open(&path)?.catalog()?.context("cached catalog")?;
+        assert_eq!(
+            stored.printing(&id).context("saved printing")?.release_year,
+            Some(2002)
+        );
+        let _ = app.view();
+        Ok(())
+    }
+
+    #[test]
     fn album_batch_preview_commits_without_merging_languages() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("collection.sqlite3");
@@ -2571,6 +2869,8 @@ mod tests {
             colors: None,
             factions: vec![],
             oracle_text: None,
+            artists: vec![],
+            release_year: None,
         };
         Store::open(&path)?.save_catalog(&Catalog {
             code: "demo".into(),

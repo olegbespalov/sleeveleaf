@@ -22,6 +22,7 @@
 ## Data and synchronization
 
 - Fetch catalog data and unmodified images through Scryfall. Cache data locally and respect the provider's API rules and the Wizards Fan Content Policy. The English Oracle wording is cached with the loaded set for offline reading. **Refresh card details** updates metadata without replacing inventory. Do not substitute localized printed text for Oracle text.
+- Cache artist credits and release year per printing. The refresh icon fills missing details without confirmation and requires confirmation before replacing different cached values. Keep inventory and local overrides unchanged.
 - Do not put downloaded card data, Oracle text, card art, prices, collection databases, or photos into Git or distributed builds. Use synthetic data for checked-in tests. Keep third-party notices and keep application licensing separate from card data rights. Do not publish a repository or release without explicit authorization.
 - Cardmarket price sync is off by default. Use the official public guide when enabled, at most once in 24 hours while desktop is open. Display dated EUR estimates separately by finish, not language. A failed refresh must keep the previous quotes.
 - Android can recognize collector numbers and suffixes offline after receiving the set index. English and German titles are secondary signals. Allow manual corrections and keep photographs in memory only.

@@ -153,6 +153,7 @@ impl Mcp {
                         "printing_id": p.id, "set": p.set, "set_name": card.set_name,
                         "collector_number": p.number, "name": p.name, "printed_name": p.printed_name,
                         "language": p.lang, "finishes": p.finishes,
+                        "artists": p.artists, "release_year": p.release_year,
                     })
                 }).collect::<Vec<_>>(),
             })),
@@ -393,6 +394,8 @@ fn search(db: &Store, input: SearchCards) -> Result<Value> {
                         "language": p.lang,
                         "printed_name": p.printed_name,
                         "finishes": p.finishes,
+                        "artists": p.artists,
+                        "release_year": p.release_year,
                     })
                 })
                 .collect();
@@ -565,6 +568,42 @@ mod tests {
                 unassigned["structuredContent"]["cards"][0]["collector_number"],
                 "122"
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn cached_printings_expose_artist_credits_and_their_own_release_year() -> Result<()> {
+        protocol(async |mut client, path| {
+            let db = Store::open(&path)?;
+            let mut catalog = fixture::catalog();
+            catalog.printings[0].artists = vec![crate::catalog::ArtistCredit {
+                name: "Front Artist".into(),
+                face: Some("First".into()),
+            }];
+            catalog.printings[1].artists.clear();
+            catalog.printings[1].release_year = None;
+            db.save_catalog(&catalog)?;
+
+            let result = client.call("search_cards", json!({"query": "47a"})).await?;
+            let variants = result["structuredContent"]["cards"][0]["printings"]
+                .as_array()
+                .context("printing variants")?;
+            let english = variants
+                .iter()
+                .find(|p| p["printing_id"] == "en-47a")
+                .context("English printing")?;
+            let japanese = variants
+                .iter()
+                .find(|p| p["printing_id"] == "ja-47a")
+                .context("Japanese printing")?;
+            assert_eq!(
+                english["artists"],
+                json!([{"name":"Front Artist","face":"First"}])
+            );
+            assert_eq!(english["release_year"], 2001);
+            assert_eq!(japanese["artists"], json!([]));
+            assert_eq!(japanese["release_year"], Value::Null);
             Ok(())
         })
     }

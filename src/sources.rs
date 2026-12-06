@@ -1,4 +1,4 @@
-use crate::catalog::{CardColor, CardType, Catalog, OracleSection, Printing, Rarity};
+use crate::catalog::{ArtistCredit, CardColor, CardType, Catalog, OracleSection, Printing, Rarity};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Url};
 use serde::Deserialize;
@@ -90,6 +90,8 @@ struct Card {
     colors: Option<Vec<String>>,
     watermark: Option<String>,
     oracle_text: Option<String>,
+    artist: Option<String>,
+    released_at: Option<String>,
     image_uris: Option<Images>,
     #[serde(default)]
     card_faces: Vec<Face>,
@@ -104,6 +106,8 @@ struct Images {
 struct Face {
     name: Option<String>,
     oracle_text: Option<String>,
+    artist: Option<String>,
+    released_at: Option<String>,
     image_uris: Option<Images>,
     type_line: Option<String>,
     colors: Option<Vec<String>>,
@@ -128,6 +132,8 @@ impl Card {
             return None;
         }
         let oracle_text = self.english_oracle();
+        let artists = self.artist_credits();
+        let release_year = self.release_year();
         let colors = self.card_colors();
         let factions = self.factions();
         let card_types = CardType::from_type_lines(
@@ -159,7 +165,62 @@ impl Card {
                 colors,
                 factions,
                 oracle_text,
+                artists,
+                release_year,
             },
+        })
+    }
+
+    fn artist_credits(&self) -> Vec<ArtistCredit> {
+        fn credit(artist: Option<&str>, face: Option<String>) -> Option<ArtistCredit> {
+            let name = artist?.trim();
+            (!name.is_empty()).then(|| ArtistCredit {
+                name: name.to_owned(),
+                face,
+            })
+        }
+
+        let faces: Vec<_> = self
+            .card_faces
+            .iter()
+            .filter_map(|face| credit(face.artist.as_deref(), face.name.clone()))
+            .collect();
+        // Use explicit face credits when complete. Otherwise a card-wide
+        // credit is preferable to guessing which artist painted a face.
+        if !faces.is_empty() && faces.len() == self.card_faces.len() {
+            faces
+        } else if let Some(artist) = credit(self.artist.as_deref(), None) {
+            vec![artist]
+        } else {
+            faces
+        }
+    }
+
+    fn release_year(&self) -> Option<u16> {
+        fn year(date: &str) -> Option<u16> {
+            let bytes = date.as_bytes();
+            let [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = bytes else {
+                return None;
+            };
+            if ![y1, y2, y3, y4, m1, m2, d1, d2]
+                .into_iter()
+                .all(u8::is_ascii_digit)
+            {
+                return None;
+            }
+            let year: u16 = date.get(..4)?.parse().ok()?;
+            let month: u8 = date.get(5..7)?.parse().ok()?;
+            let day: u8 = date.get(8..)?.parse().ok()?;
+            (year > 0 && (1..=12).contains(&month) && (1..=31).contains(&day)).then_some(year)
+        }
+
+        self.released_at.as_deref().and_then(year).or_else(|| {
+            let mut years = self
+                .card_faces
+                .iter()
+                .map(|f| f.released_at.as_deref().and_then(year));
+            let first = years.next().flatten()?;
+            years.all(|other| other == Some(first)).then_some(first)
         })
     }
 
@@ -580,6 +641,72 @@ mod tests {
                 .paper_printing()
                 .is_none()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn artist_credits_and_release_year_belong_to_the_printing() -> Result<()> {
+        let mut data = serde_json::json!({
+            "id": "first", "set": "demo", "set_name": "Test", "name": "First // Second",
+            "collector_number": "1", "lang": "en", "games": ["paper"],
+            "finishes": ["nonfoil"], "artist": "A. Example & B. Example",
+            "released_at": "2001-02-14",
+            "card_faces": [
+                {"name": "First", "artist": "A. Example"},
+                {"name": "Second", "artist": "B. Example"}
+            ]
+        });
+        let parse = |value| -> Result<Printing> {
+            Ok(serde_json::from_value::<Card>(value)?
+                .paper_printing()
+                .context("paper printing")?
+                .printing)
+        };
+        let first = parse(data.clone())?;
+        assert_eq!(first.release_year, Some(2001));
+        assert_eq!(
+            first.artists,
+            [
+                ArtistCredit {
+                    name: "A. Example".into(),
+                    face: Some("First".into())
+                },
+                ArtistCredit {
+                    name: "B. Example".into(),
+                    face: Some("Second".into())
+                },
+            ]
+        );
+
+        data["id"] = serde_json::json!("reprint");
+        data["released_at"] = serde_json::json!("2020-07-04");
+        data["artist"] = serde_json::json!("C. Example");
+        data.as_object_mut().unwrap().remove("card_faces");
+        let reprint = parse(data.clone())?;
+        assert_eq!(reprint.release_year, Some(2020));
+        assert_eq!(
+            reprint.artists,
+            [ArtistCredit {
+                name: "C. Example".into(),
+                face: None
+            }]
+        );
+
+        data["released_at"] = serde_json::json!("200X-01-03");
+        data["artist"] = serde_json::json!(" ");
+        let unknown = parse(data.clone())?;
+        assert_eq!(unknown.release_year, None);
+        assert!(unknown.artists.is_empty());
+
+        data["card_faces"] = serde_json::json!([
+            {"name": "First", "artist": "A. Example", "released_at": "2012-01-03"},
+            {"name": "Second", "released_at": "2012-01-04"}
+        ]);
+        let agreed_year = parse(data.clone())?;
+        assert_eq!(agreed_year.release_year, Some(2012));
+        assert_eq!(agreed_year.artists, [first.artists[0].clone()]);
+        data["card_faces"][1]["released_at"] = serde_json::json!("2013-01-04");
+        assert_eq!(parse(data)?.release_year, None);
         Ok(())
     }
 
