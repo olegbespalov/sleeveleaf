@@ -183,27 +183,26 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
             notice(R.string.pair_error)
             return
         }
-        val draft = s.draft.copy(pending = true)
-        save(draft, R.string.waiting) {
-            mutable.value = mutable.value.copy(busy = true)
-            viewModelScope.launch {
-                val result = withContext(Dispatchers.IO) { runCatching { PairClient(token).send(draft) } }
-                when {
-                    result.isSuccess -> save(
-                        draft.copy(
-                            lines = emptyList(),
-                            pending = false,
-                            id = UUID.randomUUID().toString()
-                        ),
-                        R.string.sent
-                    )
-                    result.exceptionOrNull() is BadBatch -> save(draft.copy(pending = false), R.string.send_rejected)
-                    else -> {
-                        pairing = null
-                        mutable.value = mutable.value.copy(busy = false, paired = false, notice = R.string.send_error)
-                    }
-                }
+        mutable.value = s.copy(busy = true)
+        viewModelScope.launch {
+            suspend fun persist(draft: SavedDraft) = withContext(Dispatchers.IO) { file.write(draft) }
+            val delivery = deliverDraft(s.draft, ::persist) { draft ->
+                mutable.value = mutable.value.copy(draft = draft, notice = R.string.waiting, review = null)
+                withContext(Dispatchers.IO) { PairClient(token).send(draft) }
             }
+            val notice = when (delivery.status) {
+                DeliveryStatus.ACKNOWLEDGED -> R.string.sent
+                DeliveryStatus.REJECTED -> R.string.send_rejected
+                DeliveryStatus.UNCONFIRMED -> R.string.send_error
+                DeliveryStatus.STORAGE_ERROR -> R.string.local_error
+            }
+            if (delivery.status == DeliveryStatus.UNCONFIRMED) pairing = null
+            mutable.value = mutable.value.copy(
+                draft = delivery.draft,
+                busy = false,
+                paired = pairing != null,
+                notice = notice
+            )
         }
     }
 }
