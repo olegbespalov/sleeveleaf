@@ -175,6 +175,53 @@ pub struct FinishCard<'a> {
     pub reference_art: bool,
 }
 
+impl<'a> FinishCard<'a> {
+    pub fn display_name(&self) -> &'a str {
+        if self.reference_art {
+            &self.printing.name
+        } else {
+            self.printing.display_name()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GallerySort {
+    #[default]
+    Default,
+    Name,
+    PriceAsc,
+    PriceDesc,
+}
+
+impl GallerySort {
+    pub fn by_price(self) -> bool {
+        matches!(self, Self::PriceAsc | Self::PriceDesc)
+    }
+
+    /// Keep the gallery's established order for ties and put unquoted finishes
+    /// last in both price directions. A missing quote is not zero.
+    pub fn apply(
+        self,
+        rows: &mut [FinishCard<'_>],
+        quote: impl Fn(&FinishCard<'_>) -> Option<i64>,
+    ) {
+        match self {
+            Self::Default => {}
+            Self::Name => rows.sort_by_cached_key(|row| normalize(row.display_name())),
+            Self::PriceAsc => rows.sort_by_cached_key(|row| {
+                let price = quote(row);
+                (price.is_none(), price)
+            }),
+            Self::PriceDesc => rows.sort_by_cached_key(|row| {
+                let price = quote(row);
+                (price.is_none(), Reverse(price))
+            }),
+        }
+    }
+}
+
 type Inventory<'a> = HashMap<&'a str, Vec<&'a Entry>>;
 
 fn index_inventory(entries: &[Entry]) -> Inventory<'_> {

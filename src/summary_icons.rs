@@ -13,6 +13,8 @@ pub enum Badge {
     Etched,
     Unknown,
     Refresh,
+    Sun,
+    Moon,
 }
 
 const CARD_COLORS: [CardColor; 5] = [
@@ -33,6 +35,8 @@ fn extra_badges() -> impl Iterator<Item = Badge> {
             Badge::Etched,
             Badge::Spell,
             Badge::Refresh,
+            Badge::Sun,
+            Badge::Moon,
         ])
 }
 
@@ -349,6 +353,34 @@ fn raster(badge: Badge, dark: bool) -> Pixmap {
                 &[(10.0, 6.0), (13.7, 6.5), (14.2, 2.8)],
             ],
         ),
+        Badge::Sun => {
+            oval(&mut icon, ink, 8., 8., 3.2, 3.2);
+            stroke(
+                &mut icon,
+                ink,
+                &[
+                    &[(8., 1.5), (8., 2.8)],
+                    &[(8., 13.2), (8., 14.5)],
+                    &[(1.5, 8.), (2.8, 8.)],
+                    &[(13.2, 8.), (14.5, 8.)],
+                    &[(3.4, 3.4), (4.3, 4.3)],
+                    &[(11.7, 11.7), (12.6, 12.6)],
+                    &[(3.4, 12.6), (4.3, 11.7)],
+                    &[(11.7, 4.3), (12.6, 3.4)],
+                ],
+            );
+        }
+        Badge::Moon => {
+            let mut crescent = PathBuilder::new();
+            crescent.move_to(7.7, 1.8);
+            crescent.cubic_to(1.7, 2.4, 0.1, 10.1, 5.2, 13.3);
+            crescent.cubic_to(8.7, 15.6, 13.5, 13.7, 14.4, 9.5);
+            crescent.cubic_to(9.4, 12.1, 4.5, 6.7, 7.7, 1.8);
+            crescent.close();
+            if let Some(path) = crescent.finish() {
+                icon.fill_path(&path, &paint(ink), FillRule::Winding, scale(), None);
+            }
+        }
         Badge::Unknown => {
             stroke(
                 &mut icon,

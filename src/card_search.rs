@@ -1,4 +1,4 @@
-use super::{App, Choice, Message, OptionalChild, View, card_surface, printing_badges};
+use super::{App, Choice, Message, OptionalChild, View, brand, card_surface, printing_badges};
 use iced::{
     Alignment, Element, Length, Task,
     widget::{
@@ -418,6 +418,7 @@ impl App {
             } else {
                 "add-cards"
             }))
+            .font(brand::TITLE_FONT)
             .size(38),
             text(self.l.t("welcome-body")).size(17),
         ]
@@ -425,7 +426,12 @@ impl App {
         let content = if let Some(selection) = &lookup.selected {
             let p = &selection.card.printing;
             content
-                .push(text(p.display_name()).size(24))
+                .push(
+                    text(p.display_name())
+                        .font(brand::TITLE_FONT)
+                        .shaping(text::Shaping::Advanced)
+                        .size(24),
+                )
                 .push(text(self.printing_caption(
                     &selection.card.set_name,
                     p,

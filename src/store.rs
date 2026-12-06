@@ -42,6 +42,11 @@ struct ProductPrices {
 }
 
 impl SavedPrices {
+    pub fn finish_cents(&self, printing: &Printing, finish: &str) -> Option<i64> {
+        self.quote(printing.marketplace_id?, finish)
+            .map(|(cents, _)| cents)
+    }
+
     pub fn quote(&self, product: u64, finish: &str) -> Option<(i64, &str)> {
         let prices = self.products.get(&product)?;
         let cents = match finish {

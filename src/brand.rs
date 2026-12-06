@@ -1,8 +1,15 @@
-use iced::{Size, widget::image, window};
+use iced::{Font, Size, font, widget::image, window};
 use std::sync::LazyLock;
 
 const LOGO: &[u8] = include_bytes!("../assets/brand/sleeveleaf.png");
 const HEADER_LOGO: f32 = 34.0;
+pub const BODY_FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/alegreya/Alegreya-Regular.ttf");
+pub const TITLE_FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/alegreya/Alegreya-Bold.ttf");
+pub const BODY_FONT: Font = Font::with_name("Alegreya");
+pub const TITLE_FONT: Font = Font {
+    weight: font::Weight::Bold,
+    ..BODY_FONT
+};
 
 pub fn header_logo() -> image::Image {
     static HANDLE: LazyLock<image::Handle> = LazyLock::new(|| image::Handle::from_bytes(LOGO));

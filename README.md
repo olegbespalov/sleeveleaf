@@ -14,8 +14,10 @@ Build and open the native Iced application with:
 
 Use a recent stable Rust toolchain and a working C toolchain for bundled SQLite.
 On Windows use an MSVC Rust toolchain. On macOS install Xcode Command Line Tools.
-On Linux a working Wayland or X11 desktop is required. The album follows the
-system light or dark theme.
+On Linux a working Wayland or X11 desktop is required. Click the sun or moon
+next to **Settings** to switch between light and dark. Sleeveleaf remembers
+your choice. Choose **System** under **Settings → Appearance** to use the
+desktop preference detected at startup.
 
 1. On the first screen, search by card name. Find the printing by set,
    collector number, and language. Results include icons for known rarity,
@@ -31,12 +33,17 @@ system light or dark theme.
    album. Choose **Any set** to limit the gallery to one set or to cards with
    no set recorded. Each tile groups copies of a collector number and finish
    within its set. Foil and etched finishes have their own icons. Rare cards
-   have a gold glow and Uncommon cards have a silver glow. Foil copies keep
-   an iridescent sweep even on those metallic outlines. The glow animates
-   while you hover over the gallery artwork and continuously while card
-   details are open. Newest additions appear first,
-   including when you add another copy of that finish.
-   Older copies with no recorded date appear last.
+   have a gold outline and Uncommon cards have a silver outline. In light
+   mode the outlines are static, with a fixed iridescent tint for Foil. In
+   dark mode they glow, and Foil copies have an iridescent sweep even on
+   metallic outlines. These dark-mode accents animate while you hover over
+   gallery artwork and continuously while card details are open. Newest
+   additions appear first by default, including when you add another copy of
+   that finish. Older copies with no recorded date appear last. Search comes
+   first in the filter bar and the sort menu comes last. Sort by name or by
+   the saved Cardmarket Trend per copy for the tile's finish. Cards without a
+   quote come last in both price directions. Set albums use collector number
+   as their default order.
    Choose **Add manually** on either add screen to save a card offline.
    Enter the name, actual language, finish and quantity. The set code and
    collector number can be left blank when unknown. Sleeveleaf uses an
@@ -174,6 +181,11 @@ already open desktop window picks up newly added copies automatically.
   (UTC Unix milliseconds, or `null` if unknown). Quantities, copies and
   printing options in each row are for that finish. With an artist filter,
   only printings credited to that artist contribute to a collection row.
+  With `collection: true`, `sort` accepts `name`, `price_asc`, `price_desc`,
+  or `default` (newest additions). Name sorts by the gallery's display name.
+  Price sorting uses the saved per-copy Trend quote for that row's finish,
+  without a refresh. Unquoted rows come last in either direction and ties
+  keep their default order. Sorting runs before pagination.
 - **`add_cards`** writes a batch from a cached set to the collection. Pass the `set` and
   `printing_id` values from search, a new UUID as `batch_id`, and an
   `entries` array with `printing_id`, `language`, `finish`, and `quantity`
@@ -288,6 +300,10 @@ property of Wizards of the Coast. © Wizards of the Coast LLC.
 
 - Card information and unmodified images are retrieved from [Scryfall](https://scryfall.com/docs/api).
 - Optional reference prices use the [public Cardmarket price guide](https://insight.cardmarket.com/en/Articles/scryfall-x-cardmarket).
+- The desktop interface uses the unmodified Alegreya Regular and Bold fonts by
+  Juan Pablo del Peral for Huerta Tipográfica, from [Alegreya v2.008](https://github.com/huertatipografica/Alegreya/tree/v2.008).
+  The fonts are licensed under the [SIL Open Font License 1.1](assets/fonts/alegreya/OFL.txt).
+  Include that notice with any distributed desktop binary.
 - The bundled English and German OCR models come from
   [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast/tree/87416418657359cb625c412a48b6e1d6d41c29bd).
   They carry their own Apache 2.0 license, included with the models.

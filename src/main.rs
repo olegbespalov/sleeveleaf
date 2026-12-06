@@ -15,7 +15,7 @@ use iced::{
 use sleeveleaf::{
     album::{
         self, ColorFilter, FactionFilter, FactionOverrides, Filters, FinishCard, FinishDates,
-        Scope as Filter, TypeFilter,
+        GallerySort, Scope as Filter, TypeFilter,
     },
     catalog::{
         ArtistCredit, Batch, CardColor, CardType, Catalog, CollectionSummary, Entry, Printing,
@@ -38,6 +38,10 @@ const PAGE: usize = 18;
 const QUERY_ID: &str = "batch-query";
 const NOTE_ID: &str = "card-note";
 const FACTION_ID: &str = "card-faction";
+const GALLERY_ID: &str = "card-gallery";
+const FILTER_SIZE: u32 = 13;
+const FILTER_PADDING: [u16; 2] = [5, 8];
+const APPEARANCE_SETTING: &str = "appearance";
 
 trait OptionalChild<'a> {
     fn push_maybe(self, child: Option<impl Into<Element<'a, Message>>>) -> Self;
@@ -64,6 +68,9 @@ fn main() -> anyhow::Result<()> {
     iced::application(App::open, App::update, App::view)
         .title("Sleeveleaf")
         .theme(App::theme)
+        .default_font(brand::BODY_FONT)
+        .font(brand::BODY_FONT_BYTES)
+        .font(brand::TITLE_FONT_BYTES)
         .window(brand::window_settings()?)
         .subscription(App::subscriptions)
         .run()?;
@@ -211,6 +218,114 @@ impl<K> std::fmt::Display for Choice<K> {
     }
 }
 
+impl<K> Choice<K> {
+    fn with_icon(key: K, label: String, icon: &str) -> Self {
+        Self {
+            key,
+            label: format!("{icon}  {label}"),
+        }
+    }
+}
+
+type FilterPicker<'a, K> =
+    iced::widget::PickList<'a, Choice<K>, Vec<Choice<K>>, Choice<K>, Message>;
+
+fn filter_picker<'a, K: Clone + Eq + 'a>(
+    choices: Vec<Choice<K>>,
+    selected: Option<Choice<K>>,
+    select: impl Fn(Choice<K>) -> Message + 'a,
+) -> FilterPicker<'a, K> {
+    pick_list(choices, selected, select)
+        .text_size(FILTER_SIZE)
+        .text_shaping(text::Shaping::Advanced)
+        .padding(FILTER_PADDING)
+}
+
+fn rarity_glyph(rarity: Option<Rarity>) -> &'static str {
+    match rarity {
+        None | Some(Rarity::Common) => "◇",
+        Some(Rarity::Uncommon) => "◈",
+        Some(Rarity::Rare) => "◆",
+        Some(Rarity::Mythic) => "✦",
+        Some(Rarity::Special) => "✧",
+        Some(Rarity::Bonus) => "✚",
+    }
+}
+
+fn type_glyph(mode: TypeFilter) -> &'static str {
+    match mode {
+        TypeFilter::Any => "▦",
+        TypeFilter::InstantOrSorcery | TypeFilter::Exact(CardType::Instant) => "ϟ",
+        TypeFilter::Exact(CardType::Sorcery) => "✦",
+        TypeFilter::Exact(CardType::Creature) => "♞",
+        TypeFilter::Exact(CardType::Artifact) => "⬡",
+        TypeFilter::Exact(CardType::Enchantment) => "✧",
+        TypeFilter::Exact(CardType::Land) => "△",
+        TypeFilter::Exact(CardType::Planeswalker) => "♜",
+        TypeFilter::Exact(CardType::Battle) => "⚔",
+        TypeFilter::Exact(_) => "▤",
+    }
+}
+
+fn color_glyph(mode: ColorFilter) -> &'static str {
+    match mode {
+        ColorFilter::Any => "◉",
+        ColorFilter::Includes(CardColor::White) => "☀",
+        ColorFilter::Includes(CardColor::Blue) => "💧",
+        ColorFilter::Includes(CardColor::Black) => "☠",
+        ColorFilter::Includes(CardColor::Red) => "♨",
+        ColorFilter::Includes(CardColor::Green) => "♣",
+        ColorFilter::Multicolor => "◈",
+        ColorFilter::Colorless => "◇",
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    const OPTIONS: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    fn from_setting(value: &str) -> Self {
+        Self::OPTIONS
+            .into_iter()
+            .find(|option| option.key() == value)
+            .unwrap_or_default()
+    }
+
+    fn choice(self, l: &I18n) -> Choice<Self> {
+        Choice {
+            key: self,
+            label: l.t(match self {
+                Self::System => "theme-system",
+                Self::Light => "theme-light",
+                Self::Dark => "theme-dark",
+            }),
+        }
+    }
+
+    fn dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::System => system_dark,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Message {
     Card(card_search::Action),
@@ -231,6 +346,7 @@ enum Message {
     BrowseArtist(String),
     ClearArtist,
     CollectionSet(Choice<Option<String>>),
+    GallerySort(Choice<GallerySort>),
     ClearFilters,
     ToggleCardActions,
     OpenCardNote,
@@ -262,6 +378,7 @@ enum Message {
     KeepEditing,
     ConfirmDiscard,
     CopyQty(Entry, bool),
+    SetAppearance(Appearance),
     TogglePrices(bool),
     Prices(Result<Option<PriceCheck>, String>),
     Tick,
@@ -333,6 +450,8 @@ struct App {
     filters: Filters,
     collection_filters: Filters,
     collection_set: Option<String>,
+    collection_sort: GallerySort,
+    album_sort: GallerySort,
     collection_page: usize,
     faction_labels: FactionOverrides,
     code: String,
@@ -361,7 +480,8 @@ struct App {
     pairing_busy: bool,
     pairing: Option<Arc<receive::Session>>,
     qr: Option<image::Handle>,
-    dark: bool,
+    appearance: Appearance,
+    system_dark: bool,
 }
 
 impl App {
@@ -375,11 +495,11 @@ impl App {
                 )
             })
             .unwrap_or_default();
-        let dark = !matches!(dark_light::detect(), Ok(dark_light::Mode::Light));
-        Self::open_at(db_path, cache, dark)
+        let system_dark = !matches!(dark_light::detect(), Ok(dark_light::Mode::Light));
+        Self::open_at(db_path, cache, system_dark)
     }
 
-    fn open_at(db_path: PathBuf, cache: PathBuf, dark: bool) -> (Self, Task<Message>) {
+    fn open_at(db_path: PathBuf, cache: PathBuf, system_dark: bool) -> (Self, Task<Message>) {
         let db = db_path.parent().and_then(|p| {
             std::fs::create_dir_all(p).ok()?;
             Store::open(&db_path).ok()
@@ -397,6 +517,10 @@ impl App {
         let s = |k| db.as_ref().and_then(|d| d.setting(k).ok().flatten());
         let draft_lang = s("batch-language").unwrap_or_else(|| "en".into());
         let prices_on = s("price-sync").as_deref() == Some("on");
+        let appearance = s(APPEARANCE_SETTING)
+            .as_deref()
+            .map(Appearance::from_setting)
+            .unwrap_or_default();
         let prices = db
             .as_ref()
             .and_then(|d| d.prices().ok())
@@ -417,7 +541,7 @@ impl App {
             owned_by_number: HashMap::new(),
             summary: CollectionSummary::default(),
             collection_summary: CollectionSummary::default(),
-            summary_icons: Icons::new(dark, &CARD_TYPES, &RARITIES),
+            summary_icons: Icons::new(appearance.dark(system_dark), &CARD_TYPES, &RARITIES),
             art: HashMap::new(),
             art_in_flight: HashSet::new(),
             art_unavailable: HashSet::new(),
@@ -431,6 +555,8 @@ impl App {
                 ..Filters::default()
             },
             collection_set: None,
+            collection_sort: GallerySort::Default,
+            album_sort: GallerySort::Default,
             collection_page: PAGE,
             faction_labels: HashMap::new(),
             code: String::new(),
@@ -459,7 +585,8 @@ impl App {
             pairing_busy: false,
             pairing: None,
             qr: None,
-            dark,
+            appearance,
+            system_dark,
         };
         app.reload_inventory();
         let initial = Task::batch([
@@ -475,7 +602,7 @@ impl App {
     }
 
     fn theme(&self) -> Theme {
-        let (background, text, primary) = if self.dark {
+        let (background, text, primary) = if self.appearance.dark(self.system_dark) {
             (rgb(22, 27, 24), rgb(233, 239, 230), rgb(150, 203, 160))
         } else {
             (rgb(246, 248, 243), rgb(32, 46, 37), rgb(41, 106, 65))
@@ -578,7 +705,7 @@ impl App {
 
     fn album_cards(&self) -> Vec<FinishCard<'_>> {
         let empty = HashMap::new();
-        self.catalog.as_ref().map_or_else(Vec::new, |c| {
+        let mut cards = self.catalog.as_ref().map_or_else(Vec::new, |c| {
             album::finish_cards(
                 c,
                 &self.filters,
@@ -586,29 +713,53 @@ impl App {
                 &self.latest_additions,
                 self.faction_labels.get(&c.code).unwrap_or(&empty),
             )
-        })
+        });
+        self.sort_cards(self.album_sort, &mut cards);
+        cards
     }
 
     fn collection_cards(&self) -> Vec<FinishCard<'_>> {
-        album::collection_cards(
+        let mut cards = album::collection_cards(
             self.sets.iter().map(|set| &set.catalog),
             self.collection_set.as_deref(),
             &self.collection_filters,
             &self.copies,
             &self.latest_additions,
             &self.faction_labels,
-        )
+        );
+        self.sort_cards(self.collection_sort, &mut cards);
+        cards
+    }
+
+    fn sort_cards(&self, sort: GallerySort, cards: &mut [FinishCard<'_>]) {
+        sort.apply(cards, |row| {
+            self.prices.finish_cents(row.printing, row.finish)
+        });
+    }
+
+    fn restart_gallery(&mut self) -> Task<Message> {
+        if self.view == View::Collection {
+            self.collection_page = PAGE;
+        } else {
+            self.page = PAGE;
+        }
+        Task::batch([
+            self.load_art(),
+            iced::widget::operation::snap_to(
+                GALLERY_ID,
+                iced::widget::operation::RelativeOffset::START,
+            ),
+        ])
     }
 
     fn apply_gallery_filter(&mut self, update: impl FnOnce(&mut Filters)) -> Task<Message> {
-        let (filters, page) = if self.view == View::Collection {
-            (&mut self.collection_filters, &mut self.collection_page)
+        let filters = if self.view == View::Collection {
+            &mut self.collection_filters
         } else {
-            (&mut self.filters, &mut self.page)
+            &mut self.filters
         };
         update(filters);
-        *page = PAGE;
-        self.load_art()
+        self.restart_gallery()
     }
 
     fn load_art(&mut self) -> Task<Message> {
@@ -1072,8 +1223,15 @@ impl App {
             Message::ClearArtist => return self.apply_gallery_filter(|f| f.artist = None),
             Message::CollectionSet(choice) => {
                 self.collection_set = choice.key;
-                self.collection_page = PAGE;
-                return self.load_art();
+                return self.restart_gallery();
+            }
+            Message::GallerySort(choice) => {
+                if self.view == View::Collection {
+                    self.collection_sort = choice.key;
+                } else {
+                    self.album_sort = choice.key;
+                }
+                return self.restart_gallery();
             }
             Message::ToggleCardActions => match self.detail_panel {
                 DetailPanel::Closed => self.detail_panel = DetailPanel::Actions,
@@ -1384,6 +1542,24 @@ impl App {
                     return self.update(Message::View(self.detail_back));
                 }
             }
+            Message::SetAppearance(appearance) => {
+                if self.appearance != appearance {
+                    let was_dark = self.appearance.dark(self.system_dark);
+                    self.appearance = appearance;
+                    let dark = appearance.dark(self.system_dark);
+                    if was_dark != dark {
+                        self.summary_icons = Icons::new(dark, &CARD_TYPES, &RARITIES);
+                    }
+                    if self.db.as_ref().is_none_or(|db| {
+                        db.set_setting(APPEARANCE_SETTING, appearance.key())
+                            .is_err()
+                    }) {
+                        self.notice = Some("theme-save-error");
+                    } else if self.notice == Some("theme-save-error") {
+                        self.notice = None;
+                    }
+                }
+            }
             Message::TogglePrices(enabled) => {
                 if self.db.as_ref().is_some_and(|db| {
                     db.set_setting("price-sync", if enabled { "on" } else { "off" })
@@ -1418,6 +1594,12 @@ impl App {
                                     "price-refresh-current"
                                 },
                             );
+                        }
+                        if changed
+                            && ((self.view == View::Collection && self.collection_sort.by_price())
+                                || (self.view == View::Album && self.album_sort.by_price()))
+                        {
+                            return self.load_art();
                         }
                     }
                     Ok(None) => {}
@@ -1524,19 +1706,44 @@ impl App {
         self.action(key, msg).style(button::text)
     }
 
+    fn theme_button(&self) -> Element<'_, Message> {
+        let (icon, label, next) = if self.appearance.dark(self.system_dark) {
+            (Badge::Sun, "theme-switch-light", Appearance::Light)
+        } else {
+            (Badge::Moon, "theme-switch-dark", Appearance::Dark)
+        };
+        tooltip(
+            button(image(self.summary_icons.get(icon)).width(18).height(18))
+                .style(button::text)
+                .padding(8)
+                .on_press(Message::SetAppearance(next)),
+            text(self.l.t(label)).size(13),
+            tooltip::Position::Bottom,
+        )
+        .gap(5)
+        .padding(7)
+        .delay(Duration::from_millis(220))
+        .style(container::bordered_box)
+        .into()
+    }
+
     fn view(&self) -> Element<'_, Message> {
         if let Some(review) = &self.refresh_review {
             return self.refresh_review_view(review);
         }
         let header = row![
-            row![brand::header_logo(), text(self.l.t("app-name")).size(24)]
-                .spacing(9)
-                .align_y(Alignment::Center),
+            row![
+                brand::header_logo(),
+                text(self.l.t("app-name")).font(brand::TITLE_FONT).size(24)
+            ]
+            .spacing(9)
+            .align_y(Alignment::Center),
             space().width(Length::Fill),
             self.quiet("collection", Message::View(View::Collection)),
             self.quiet("sets", Message::View(View::Sets)),
             self.quiet("about", Message::View(View::About)),
             self.quiet("settings", Message::View(View::Settings)),
+            self.theme_button(),
         ]
         .align_y(Alignment::Center)
         .spacing(8);
@@ -1647,9 +1854,12 @@ impl App {
                     || c.printings.iter().any(|p| ids.contains(p.id.as_str()))
             })
             .collect();
-        let choice = |catalog: Option<&Catalog>| Choice {
-            label: catalog.map_or_else(|| self.l.t("filter-any-set"), |c| self.set_label(c)),
-            key: catalog.map(|c| c.code.clone()),
+        let choice = |catalog: Option<&Catalog>| {
+            Choice::with_icon(
+                catalog.map(|c| c.code.clone()),
+                catalog.map_or_else(|| self.l.t("filter-any-set"), |c| self.set_label(c)),
+                "▤",
+            )
         };
         let choices: Vec<_> = std::iter::once(None)
             .chain(catalogs.iter().copied().map(Some))
@@ -1659,11 +1869,9 @@ impl App {
             .iter()
             .find(|c| c.key == self.collection_set)
             .cloned();
-        let set_picker = pick_list(choices, selected, Message::CollectionSet)
+        let set_picker = filter_picker(choices, selected, Message::CollectionSet)
             .placeholder(self.l.t("filter-any-set"))
-            .text_size(14)
-            .padding([7, 10])
-            .width(205);
+            .width(151);
         let filters = &self.collection_filters;
         let cards = self.collection_cards();
         let active = filters.active() || self.collection_set.is_some();
@@ -1692,7 +1900,6 @@ impl App {
             ]
             .align_y(Alignment::Center),
             self.collection_breakdown(summary),
-            self.gallery_search(filters),
             controls,
             self.gallery(
                 cells,
@@ -1735,36 +1942,48 @@ impl App {
             .into_iter()
             .filter(|&t| printings().any(|p| p.card_types.contains(&t)))
             .collect();
-        let mut controls = Row::new().spacing(10).align_y(Alignment::Center);
+        let show_refresh = refresh && options.is_empty() && types.is_empty();
+        let mut controls = row![
+            text_input(&self.l.t("search-album"), &filters.query)
+                .on_input(Message::Search)
+                .size(FILTER_SIZE)
+                .padding(FILTER_PADDING)
+                .width(205)
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center);
+        let mut context = Row::new().spacing(7).align_y(Alignment::Center);
         if let Some(set_picker) = set_picker {
             controls = controls.push(set_picker);
         }
         if options.is_empty() && types.is_empty() {
-            if refresh {
-                controls = controls
-                    .push(text(self.l.t("filter-refresh-help")).size(14))
+            if show_refresh {
+                context = context
+                    .push(text(self.l.t("filter-refresh-help")).size(FILTER_SIZE))
                     .push(self.refresh_details_button(None));
             }
         } else {
             if !options.is_empty() {
-                let choice = |r: Option<Rarity>| Choice {
-                    key: r,
-                    label: self.l.t(r.map_or("filter-any-rarity", rarity_label)),
+                let choice = |r: Option<Rarity>| {
+                    Choice::with_icon(
+                        r,
+                        self.l.t(r.map_or("filter-any-rarity", rarity_label)),
+                        rarity_glyph(r),
+                    )
                 };
                 let choices: Vec<_> = std::iter::once(None)
                     .chain(options.into_iter().map(Some))
                     .map(choice)
                     .collect();
-                controls = controls.push(
-                    pick_list(choices, Some(choice(filters.rarity)), Message::Rarity)
-                        .text_size(14)
-                        .padding([7, 10]),
-                );
+                controls = controls.push(filter_picker(
+                    choices,
+                    Some(choice(filters.rarity)),
+                    Message::Rarity,
+                ));
             }
             if !types.is_empty() {
-                let choice = |t: TypeFilter| Choice {
-                    key: t,
-                    label: self.l.t(type_filter_label(t)),
+                let choice = |t: TypeFilter| {
+                    Choice::with_icon(t, self.l.t(type_filter_label(t)), type_glyph(t))
                 };
                 let spells =
                     types.contains(&CardType::Instant) || types.contains(&CardType::Sorcery);
@@ -1773,17 +1992,16 @@ impl App {
                     .chain(types.into_iter().map(TypeFilter::Exact))
                     .map(choice)
                     .collect();
-                controls = controls.push(
-                    pick_list(choices, Some(choice(filters.card_type)), Message::CardType)
-                        .text_size(14)
-                        .padding([7, 10]),
-                );
+                controls = controls.push(filter_picker(
+                    choices,
+                    Some(choice(filters.card_type)),
+                    Message::CardType,
+                ));
             }
         }
         if printings().any(|p| p.colors.is_some()) {
-            let choice = |mode: ColorFilter| Choice {
-                key: mode,
-                label: self.l.t(color_filter_label(mode)),
+            let choice = |mode: ColorFilter| {
+                Choice::with_icon(mode, self.l.t(color_filter_label(mode)), color_glyph(mode))
             };
             let options = [
                 ColorFilter::Any,
@@ -1798,11 +2016,11 @@ impl App {
             .into_iter()
             .map(choice)
             .collect::<Vec<_>>();
-            controls = controls.push(
-                pick_list(options, Some(choice(filters.color)), Message::CardColor)
-                    .text_size(14)
-                    .padding([7, 10]),
-            );
+            controls = controls.push(filter_picker(
+                options,
+                Some(choice(filters.color)),
+                Message::CardColor,
+            ));
         }
         let mut labels = BTreeMap::<String, &str>::new();
         let empty = HashMap::new();
@@ -1816,16 +2034,15 @@ impl App {
                 .and_modify(|saved| *saved = (*saved).min(name))
                 .or_insert(name);
         }
-        let choice = |key| Choice {
-            label: match &key {
-                FactionFilter::Any => self.l.t("filter-any-faction"),
-                FactionFilter::Unassigned => self.l.t("filter-no-faction"),
+        let choice = |key| {
+            let (label, icon) = match &key {
+                FactionFilter::Any => (self.l.t("filter-any-faction"), "⚑"),
+                FactionFilter::Unassigned => (self.l.t("filter-no-faction"), "⚐"),
                 FactionFilter::Named(key) => labels
                     .get(key)
-                    .map(|name| (*name).to_owned())
-                    .unwrap_or_else(|| key.clone()),
-            },
-            key,
+                    .map_or_else(|| (key.clone(), "⚑"), |name| ((*name).to_owned(), "⚑")),
+            };
+            Choice::with_icon(key, label, icon)
         };
         let options: Vec<_> = [FactionFilter::Any, FactionFilter::Unassigned]
             .into_iter()
@@ -1833,24 +2050,25 @@ impl App {
             .map(choice)
             .collect();
         controls = controls.push(
-            pick_list(
+            filter_picker(
                 options,
                 Some(choice(filters.faction.clone())),
                 Message::Faction,
             )
-            .text_size(14)
-            .padding([7, 10]),
+            .width(125),
         );
+        controls = controls.push(self.gallery_sort_picker());
         if let Some(key) = &filters.artist {
             let artist = printings()
                 .flat_map(|p| &p.artists)
                 .find(|a| normalize(&a.name) == *key)
                 .map_or(key, |a| &a.name);
-            controls = controls.push(
+            context = context.push(
                 button(
-                    text(self.fmt("filter-artist-chip", &[("artist", artist.clone())])).size(14),
+                    text(self.fmt("filter-artist-chip", &[("artist", artist.clone())]))
+                        .size(FILTER_SIZE),
                 )
-                .padding([7, 10])
+                .padding(FILTER_PADDING)
                 .style(button::secondary)
                 .on_press(Message::ClearArtist),
             );
@@ -1858,11 +2076,48 @@ impl App {
         if active {
             let mut args = FluentArgs::new();
             args.set("count", i64::try_from(result_count).unwrap_or(i64::MAX));
-            controls = controls
-                .push(self.quiet("filter-clear", Message::ClearFilters))
-                .push(text(self.l.format("filter-results", Some(&args))).size(13));
+            context = context
+                .push(
+                    button(text(self.l.t("filter-clear")).size(FILTER_SIZE))
+                        .padding(FILTER_PADDING)
+                        .style(button::text)
+                        .on_press(Message::ClearFilters),
+                )
+                .push(text(self.l.format("filter-results", Some(&args))).size(FILTER_SIZE));
         }
-        controls.wrap().into()
+        column![controls.wrap()]
+            .push_maybe((active || show_refresh).then(|| context.wrap()))
+            .spacing(5)
+            .into()
+    }
+
+    fn gallery_sort_picker(&self) -> FilterPicker<'_, GallerySort> {
+        let collection = self.view == View::Collection;
+        let choice = |key| {
+            let (label, icon) = match key {
+                GallerySort::Default if collection => ("sort-recent", "⇅"),
+                GallerySort::Default => ("sort-number", "⇅"),
+                GallerySort::Name => ("sort-name", "⇅"),
+                GallerySort::PriceAsc => ("sort-price-asc", "↑"),
+                GallerySort::PriceDesc => ("sort-price-desc", "↓"),
+            };
+            Choice::with_icon(key, self.l.t(label), icon)
+        };
+        let selected = if collection {
+            self.collection_sort
+        } else {
+            self.album_sort
+        };
+        let options = [
+            GallerySort::Default,
+            GallerySort::Name,
+            GallerySort::PriceAsc,
+            GallerySort::PriceDesc,
+        ]
+        .into_iter()
+        .map(choice)
+        .collect();
+        filter_picker(options, Some(choice(selected)), Message::GallerySort)
     }
 
     fn collection_breakdown(&self, summary: &CollectionSummary) -> Element<'_, Message> {
@@ -2047,6 +2302,8 @@ impl App {
                 } else {
                     c.name.clone()
                 })
+                .font(brand::TITLE_FONT)
+                .shaping(text::Shaping::Advanced)
                 .size(37),
                 self.summary_facts(Some(progress), &self.summary, value),
             ]
@@ -2072,7 +2329,6 @@ impl App {
                 complete.then(|| progress_bar(0.0..=(total.max(1) as f32), n as f32).girth(3)),
             )
             .push_maybe((self.summary.copies > 0).then(|| self.collection_breakdown(&self.summary)))
-            .push(self.gallery_search(filters))
             .push(self.gallery_filters(
                 std::iter::once(c),
                 filters,
@@ -2091,19 +2347,6 @@ impl App {
             .spacing(15)
             .height(Length::Fill)
             .into()
-    }
-
-    fn gallery_search(&self, filters: &Filters) -> Element<'_, Message> {
-        row![
-            space().width(Length::Fill),
-            text_input(&self.l.t("search-album"), &filters.query)
-                .on_input(Message::Search)
-                .padding(9)
-                .width(265),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .into()
     }
 
     fn gallery<'a>(
@@ -2143,6 +2386,7 @@ impl App {
                     .push_maybe((count > page).then(|| self.action("more", Message::More)))
                     .spacing(15),
             )
+            .id(GALLERY_ID)
             .height(Length::Fill)
             .into()
         }
@@ -2156,6 +2400,7 @@ impl App {
         motion: card_rim::Motion,
     ) -> Element<'_, Message> {
         let art = self.art.get(&p.id);
+        let motion = motion.in_theme(self.appearance.dark(self.system_dark));
         card_rim::frame(p.rarity, finish, motion, height, art, |height| {
             if let Some(image) = art {
                 iced::widget::image(image.clone())
@@ -2180,6 +2425,7 @@ impl App {
     }
 
     fn tile<'a>(&'a self, card: FinishCard<'a>, collection: bool) -> Element<'a, Message> {
+        let name = card.display_name();
         let FinishCard {
             catalog,
             printing: p,
@@ -2188,11 +2434,6 @@ impl App {
             reference_art,
             ..
         } = card;
-        let name = if reference_art {
-            &p.name
-        } else {
-            p.display_name()
-        };
         let mut title = row![text(name).size(15)]
             .spacing(6)
             .align_y(Alignment::Center);
@@ -2249,7 +2490,7 @@ impl App {
         column![
             row![
                 self.quiet("back", Message::View(back)),
-                text(self.l.t(key)).size(28)
+                text(self.l.t(key)).font(brand::TITLE_FONT).size(28)
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -2577,9 +2818,20 @@ impl App {
     }
 
     fn settings(&self) -> Element<'_, Message> {
+        let appearances = Appearance::OPTIONS.map(|option| option.choice(&self.l));
         self.panel(
             "settings",
             column![
+                row![
+                    text(self.l.t("appearance")).size(22),
+                    pick_list(
+                        appearances,
+                        Some(self.appearance.choice(&self.l)),
+                        |choice: Choice<Appearance>| Message::SetAppearance(choice.key),
+                    )
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
                 text(self.l.t("pricing")).size(22),
                 toggler(self.prices_on)
                     .label(self.l.t("price-toggle"))
@@ -2943,9 +3195,15 @@ impl App {
         } else {
             p.display_name()
         };
-        let mut title = row![text(name).size(30).width(Length::Fill)]
-            .spacing(10)
-            .align_y(Alignment::Center);
+        let mut title = row![
+            text(name)
+                .font(brand::TITLE_FONT)
+                .shaping(text::Shaping::Advanced)
+                .size(30)
+                .width(Length::Fill)
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
         if !p.is_manual()
             && let Ok(id) = uuid::Uuid::parse_str(&p.id)
         {
@@ -3097,6 +3355,144 @@ fn make_qr(pairing: &receive::Pairing) -> Option<image::Handle> {
 mod tests {
     use super::*;
     use sleeveleaf::sources::PriceSnapshot;
+
+    #[test]
+    fn gallery_sort_uses_saved_finish_prices_and_keeps_search_and_defaults() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "lamp", "set": "demo", "number": "1", "name": "Paper Lantern",
+                 "lang": "en", "finishes": ["nonfoil", "foil"], "marketplace_id": 9},
+                {"id": "kite", "set": "demo", "number": "2", "name": "Paper Kite",
+                 "lang": "en", "finishes": ["nonfoil"]},
+                {"id": "boat", "set": "demo", "number": "3", "name": "Toy Boat",
+                 "lang": "en", "finishes": ["nonfoil"]}
+            ]
+        }))?;
+        store.cache_full_set(catalog.clone())?;
+        store.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: [
+                    ("lamp", "nonfoil", 30),
+                    ("lamp", "foil", 1),
+                    ("kite", "nonfoil", 1),
+                    ("boat", "nonfoil", 1),
+                ]
+                .into_iter()
+                .map(|(id, finish, quantity)| Entry {
+                    printing_id: id.into(),
+                    language: "en".into(),
+                    finish: finish.into(),
+                    quantity,
+                })
+                .collect(),
+            },
+        )?;
+        store.save_prices(&PriceSnapshot {
+            date: "2026-01-01".into(),
+            quotes: vec![
+                sources::Quote {
+                    id: 9,
+                    finish: "nonfoil",
+                    cents: 100,
+                },
+                sources::Quote {
+                    id: 9,
+                    finish: "foil",
+                    cents: 500,
+                },
+            ],
+        })?;
+        // Keep the relative addition order independent of the test clock.
+        rusqlite::Connection::open(&path)?.execute(
+            "UPDATE inventory_dates SET last_added_at = CASE finish WHEN 'foil' THEN 5 ELSE 10 END",
+            [],
+        )?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("images"), true);
+        let sort = |app: &mut App, key| {
+            app.update(Message::GallerySort(Choice {
+                key,
+                label: String::new(),
+            }))
+        };
+        let rows = |cards: Vec<FinishCard<'_>>| {
+            cards
+                .into_iter()
+                .map(|row| format!("{} {}", row.printing.id, row.finish))
+                .collect::<Vec<_>>()
+        };
+        let _ = app.update(Message::Search("Paper".into()));
+        let _ = sort(&mut app, GallerySort::PriceDesc);
+        assert_eq!(
+            rows(app.collection_cards()),
+            ["lamp foil", "lamp nonfoil", "kite nonfoil"]
+        );
+        let _ = sort(&mut app, GallerySort::PriceAsc);
+        assert_eq!(
+            rows(app.collection_cards()),
+            ["lamp nonfoil", "lamp foil", "kite nonfoil"]
+        );
+        let _ = sort(&mut app, GallerySort::Name);
+        assert_eq!(
+            rows(app.collection_cards()),
+            ["kite nonfoil", "lamp nonfoil", "lamp foil"]
+        );
+
+        let _ = app.update(Message::OpenSavedSet(catalog.code));
+        assert_eq!(
+            rows(app.album_cards()),
+            ["lamp nonfoil", "lamp foil", "kite nonfoil", "boat nonfoil"]
+        );
+        let _ = sort(&mut app, GallerySort::PriceDesc);
+        assert_eq!(
+            rows(app.album_cards()),
+            ["lamp foil", "lamp nonfoil", "kite nonfoil", "boat nonfoil"]
+        );
+        assert_eq!(
+            rows(app.collection_cards()),
+            ["kite nonfoil", "lamp nonfoil", "lamp foil"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn appearance_switches_in_place_and_survives_restart() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("collection.sqlite3");
+        let cache = dir.path().join("images");
+        let open = |system_dark| App::open_at(db_path.clone(), cache.clone(), system_dark).0;
+        let light = rgb(246, 248, 243);
+        let dark = rgb(22, 27, 24);
+
+        let mut app = open(false);
+        assert_eq!(app.theme().palette().background, light);
+        let _ = app.update(Message::View(View::Manual));
+        let _ = app.update(Message::SetAppearance(Appearance::Dark));
+        assert_eq!(app.theme().palette().background, dark);
+        assert_eq!(app.view, View::Manual);
+        drop(app);
+
+        let mut app = open(false);
+        assert_eq!(app.theme().palette().background, dark);
+        let _ = app.update(Message::SetAppearance(Appearance::Light));
+        assert_eq!(app.theme().palette().background, light);
+        drop(app);
+
+        let mut app = open(true);
+        assert_eq!(app.theme().palette().background, light);
+        let _ = app.update(Message::SetAppearance(Appearance::System));
+        assert_eq!(app.theme().palette().background, dark);
+        drop(app);
+
+        assert_eq!(open(false).theme().palette().background, light);
+        assert_eq!(open(true).theme().palette().background, dark);
+        Ok(())
+    }
 
     #[test]
     fn first_card_can_be_added_manually_without_a_set_or_catalog() -> anyhow::Result<()> {

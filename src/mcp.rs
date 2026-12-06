@@ -1,5 +1,5 @@
 use crate::{
-    album::{self, ColorFilter, FactionFilter, Filters, Scope, TypeFilter},
+    album::{self, ColorFilter, FactionFilter, Filters, GallerySort, Scope, TypeFilter},
     catalog::{Batch, Catalog, Entry, ManualCard, Printing, Rarity, normalize},
     sources::{self, CardMatch, PrintingPage},
     store::{MAX_BATCH, Receipt, SavedPrices, Store},
@@ -23,7 +23,7 @@ const NO_SET: &str = "No set loaded. Load a set in Sleeveleaf first.";
 #[derive(Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct SearchCards {
-    /// Search only owned cards across all sets, newest additions first. Cannot use scope "missing".
+    /// Search only owned cards across all sets, newest additions first by default. Cannot use scope "missing".
     collection: bool,
     /// Optional set code. With collection: true, it narrows the collection ("" means no set).
     /// Otherwise omit it to use the original set or the first cached set.
@@ -41,6 +41,9 @@ struct SearchCards {
     no_faction: bool,
     /// Exact artist name, case-insensitive, including face-specific credits.
     artist: Option<String>,
+    /// Optional owned-gallery order: default, name, price_asc or price_desc.
+    /// Non-default values require collection: true. Unquoted finishes sort last.
+    sort: GallerySort,
     /// Skip this many result rows.
     offset: usize,
     #[schemars(range(min = 1, max = MAX_PAGE))]
@@ -60,6 +63,7 @@ impl Default for SearchCards {
             faction: None,
             no_faction: false,
             artist: None,
+            sort: GallerySort::Default,
             offset: 0,
             limit: 20,
         }
@@ -156,7 +160,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Search a cached set, or search owned cards across sets in latest-addition order with collection: true. Collection results are split by finish. Combine search, set, rarity, type, color, faction and exact artist name. Returns printing IDs and owned copies.",
+        description = "Search a cached set, or search owned cards across sets with collection: true. Owned gallery results are split by finish and can sort by latest addition, name or saved unit price. Combine search, set, rarity, type, color, faction and exact artist name. Returns printing IDs and owned copies.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
@@ -515,8 +519,19 @@ fn search(db: &Store, input: SearchCards) -> Result<Value> {
             filters.scope != Scope::Missing,
             "Collection search only includes owned cards."
         );
-        return search_collection(db, input.set.as_deref(), filters, input.offset, input.limit);
+        return search_collection(
+            db,
+            input.set.as_deref(),
+            filters,
+            input.sort,
+            input.offset,
+            input.limit,
+        );
     }
+    ensure!(
+        input.sort == GallerySort::Default,
+        "Gallery sorting requires collection: true."
+    );
     let catalog = set_catalog(db, input.set.as_deref())?;
     let copies = db.copies()?;
     let overrides = db.faction_labels(&catalog.code)?;
@@ -560,6 +575,7 @@ fn search_collection(
     db: &Store,
     set: Option<&str>,
     mut filters: Filters,
+    sort: GallerySort,
     offset: usize,
     limit: usize,
 ) -> Result<Value> {
@@ -568,7 +584,7 @@ fn search_collection(
     let copies = db.copies()?;
     let overrides = db.all_faction_labels()?;
     let inventory = inventory_by_printing(&copies);
-    let matches = album::collection_cards(
+    let mut matches = album::collection_cards(
         sets.iter().map(|s| &s.catalog),
         set,
         &filters,
@@ -576,6 +592,10 @@ fn search_collection(
         &db.latest_finish_additions()?,
         &overrides,
     );
+    let prices = sort.by_price().then(|| db.prices()).transpose()?;
+    sort.apply(&mut matches, |row| {
+        prices.as_ref()?.finish_cents(row.printing, row.finish)
+    });
     let empty = HashMap::new();
     let mut factions_by_set = HashMap::new();
     let cards: Vec<_> = matches
@@ -914,6 +934,96 @@ mod tests {
                 unassigned["structuredContent"]["cards"][0]["collector_number"],
                 "122"
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn protocol_sorts_by_finish_price_before_pagination() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let set: Catalog = serde_json::from_value(json!({
+                "code": "demo", "name": "Paper Garden", "printings": [
+                    {"id": "lamp", "set": "demo", "number": "1", "name": "Paper Lantern",
+                     "lang": "en", "finishes": ["nonfoil", "foil"], "marketplace_id": 9},
+                    {"id": "kite", "set": "demo", "number": "2", "name": "Paper Kite",
+                     "lang": "en", "finishes": ["nonfoil"]}
+                ]
+            }))?;
+            store.cache_full_set(set.clone())?;
+            store.apply(
+                &set,
+                &Batch {
+                    id: Uuid::new_v4(),
+                    set: set.code.clone(),
+                    entries: [
+                        ("lamp", "foil", 1),
+                        ("lamp", "nonfoil", 20),
+                        ("kite", "nonfoil", 1),
+                    ]
+                    .into_iter()
+                    .map(|(id, finish, quantity)| Entry {
+                        printing_id: id.into(),
+                        language: "en".into(),
+                        finish: finish.into(),
+                        quantity,
+                    })
+                    .collect(),
+                },
+            )?;
+            store.save_prices(&sources::PriceSnapshot {
+                date: "2026-01-01".into(),
+                quotes: vec![
+                    sources::Quote {
+                        id: 9,
+                        finish: "nonfoil",
+                        cents: 50,
+                    },
+                    sources::Quote {
+                        id: 9,
+                        finish: "foil",
+                        cents: 400,
+                    },
+                ],
+            })?;
+
+            for (sort, first, second) in [
+                ("price_desc", "foil", "nonfoil"),
+                ("price_asc", "nonfoil", "foil"),
+            ] {
+                for (offset, number, finish) in
+                    [(0, "1", first), (1, "1", second), (2, "2", "nonfoil")]
+                {
+                    let result = client
+                        .call(
+                            "search_cards",
+                            json!({
+                                "collection": true, "set": "demo", "query": "Paper", "sort": sort,
+                                "offset": offset, "limit": 1,
+                            }),
+                        )
+                        .await?;
+                    let page = &result["structuredContent"];
+                    assert_eq!(page["total"], 3);
+                    assert_eq!(
+                        page["next_offset"],
+                        json!((offset < 2).then_some(offset + 1))
+                    );
+                    assert_eq!(page["cards"][0]["collector_number"], number);
+                    assert_eq!(page["cards"][0]["finish"], finish);
+                }
+            }
+            let by_name = client
+                .call("search_cards", json!({"collection": true, "sort": "name"}))
+                .await?;
+            assert_eq!(
+                by_name["structuredContent"]["cards"][0]["collector_number"],
+                "2"
+            );
+            let unsplit = client
+                .call("search_cards", json!({"sort": "price_desc"}))
+                .await?;
+            assert_eq!(unsplit["isError"], true);
             Ok(())
         })
     }

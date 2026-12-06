@@ -10,13 +10,21 @@ use sleeveleaf::catalog::Rarity;
 use std::{cell::Cell, f32::consts::TAU, time::Duration};
 
 const GUTTER: f32 = 6.0;
+const ART_GAP: f32 = 1.2;
 const FRAME_TIME: Duration = Duration::from_millis(32);
 const SWEEP_PERIOD: Duration = Duration::from_millis(2400);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
+    Still,
     Hover,
     Continuous,
+}
+
+impl Motion {
+    pub fn in_theme(self, dark: bool) -> Self {
+        if dark { self } else { Self::Still }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +52,23 @@ impl RimColors {
             base: metal.or(foil)?,
             sweep: foil.or(metal)?,
         })
+    }
+
+    fn base_palette(self, dark: bool) -> Palette {
+        let mut base = palette(self.base, dark);
+        if dark || self.sweep == self.base {
+            return base;
+        }
+        // On light backgrounds, tint the fixed metallic edge instead of
+        // animating a darker layer over it.
+        let mix = |metal, tint| {
+            let value = (3 * u16::from(metal) + u16::from(tint)) / 4;
+            u8::try_from(value).unwrap_or(metal)
+        };
+        for ((r, g, b), (tr, tg, tb)) in base.iter_mut().zip(palette(self.sweep, false)) {
+            (*r, *g, *b) = (mix(*r, tr), mix(*g, tg), mix(*b, tb));
+        }
+        base
     }
 }
 
@@ -85,7 +110,7 @@ struct Rim {
 struct State {
     animation: Animation,
     base: canvas::Cache,
-    base_key: Cell<Option<(Rectangle, bool, Tone)>>,
+    base_key: Cell<Option<(Rectangle, bool, RimColors)>>,
 }
 
 #[derive(Default)]
@@ -103,7 +128,7 @@ struct Sweep {
 impl Animation {
     /// Returns true only while a new frame is needed.
     fn advance(&mut self, motion: Motion, now: Instant, hovered: bool) -> bool {
-        if motion == Motion::Hover && !hovered {
+        if motion == Motion::Still || (motion == Motion::Hover && !hovered) {
             *self = Self::default();
             return false;
         }
@@ -154,7 +179,7 @@ impl<Message> canvas::Program<Message> for Rim {
             return vec![];
         };
         let dark = theme.palette().background.r < 0.45;
-        let key = Some((outline, dark, self.colors.base));
+        let key = Some((outline, dark, self.colors));
         if state.base_key.replace(key) != key {
             state.base.clear();
         }
@@ -162,18 +187,22 @@ impl<Message> canvas::Program<Message> for Rim {
             draw_rim(
                 frame,
                 outline,
-                palette(self.colors.base, dark),
+                self.colors.base_palette(dark),
+                dark,
                 0.92,
                 0.64,
                 false,
             );
         });
-        if let Some(sweep) = state.animation.sweep {
+        if self.motion != Motion::Still
+            && let Some(sweep) = state.animation.sweep
+        {
             let mut frame = canvas::Frame::new(renderer, bounds.size());
             draw_rim(
                 &mut frame,
                 outline,
                 palette(self.colors.sweep, dark),
+                dark,
                 sweep.angle,
                 sweep.opacity,
                 true,
@@ -195,16 +224,17 @@ fn outline(bounds: Size, image: Option<Size<u32>>) -> Option<Rectangle> {
         .map_or(area, |s| {
             ContentFit::Contain.fit((s.width, s.height).into(), area)
         });
-    let gap = 1.2;
     Some(Rectangle {
-        x: (bounds.width - art.width) / 2.0 - gap,
-        y: (bounds.height - art.height) / 2.0 - gap,
-        width: art.width + gap * 2.0,
-        height: art.height + gap * 2.0,
+        x: (bounds.width - art.width) / 2.0 - ART_GAP,
+        y: (bounds.height - art.height) / 2.0 - ART_GAP,
+        width: art.width + ART_GAP * 2.0,
+        height: art.height + ART_GAP * 2.0,
     })
 }
 
-fn palette(tone: Tone, dark: bool) -> [(u8, u8, u8); 5] {
+type Palette = [(u8, u8, u8); 5];
+
+fn palette(tone: Tone, dark: bool) -> Palette {
     match (tone, dark) {
         (Tone::Iridescent, true) => [
             (99, 222, 243),
@@ -251,10 +281,22 @@ fn palette(tone: Tone, dark: bool) -> [(u8, u8, u8); 5] {
     }
 }
 
+fn rim_strokes(dark: bool) -> &'static [(f32, f32)] {
+    if dark {
+        // The translucent outer strokes read as a glow against a dark surface.
+        &[(9.0, 0.09), (5.0, 0.20), (2.8, 0.30), (1.3, 0.78)]
+    } else {
+        // On a pale surface they read as nested tinted borders. Keep only
+        // the narrow color edge.
+        &[(1.6, 0.92)]
+    }
+}
+
 fn draw_rim(
     frame: &mut canvas::Frame,
     outline: Rectangle,
-    colors: [(u8, u8, u8); 5],
+    colors: Palette,
+    dark: bool,
     angle: f32,
     opacity: f32,
     sweeping: bool,
@@ -270,8 +312,7 @@ fn draw_rim(
     } else {
         [0.48, 0.53, 0.62, 0.40, 0.58]
     };
-    // Wide, translucent strokes feather the light around a narrow color edge.
-    for (width, gain) in [(9.0, 0.09), (5.0, 0.20), (2.8, 0.30), (1.3, 0.78)] {
+    for &(width, gain) in rim_strokes(dark) {
         let gradient = [0.0, 0.25, 0.52, 0.75, 1.0]
             .into_iter()
             .zip(colors)
@@ -370,6 +411,24 @@ mod tests {
     }
 
     #[test]
+    fn light_theme_stops_a_dark_theme_sweep_even_during_hover_or_details() {
+        let now = Instant::now();
+        for motion in [Motion::Hover, Motion::Continuous] {
+            let mut animation = Animation::default();
+            assert!(animation.advance(motion.in_theme(true), now, true));
+            assert!(animation.sweep.is_some());
+
+            for time in [now + FRAME_TIME, now + SWEEP_PERIOD] {
+                assert!(!animation.advance(motion.in_theme(false), time, true));
+                assert!(animation.sweep.is_none());
+            }
+
+            assert!(animation.advance(motion.in_theme(true), now + SWEEP_PERIOD, true));
+            assert!(animation.sweep.is_some_and(|sweep| sweep.opacity == 0.0));
+        }
+    }
+
+    #[test]
     fn rim_follows_the_contained_image_instead_of_the_art_viewport() {
         let wide = Size::new(240.0, 150.0);
         let tall = Size::new(50_u32, 100_u32);
@@ -377,5 +436,19 @@ mod tests {
         assert_eq!(outline.center(), Rectangle::with_size(wide).center());
         assert!(outline.width > 69.0 && outline.width < 72.0);
         assert!(outline.height > 138.0 && outline.height < 141.0);
+    }
+
+    #[test]
+    fn light_rim_has_no_outer_halo_but_dark_rim_still_does() -> anyhow::Result<()> {
+        let [(width, gain)] = rim_strokes(false) else {
+            anyhow::bail!("the light rim should render a single visible contour");
+        };
+        assert!(width / 2.0 < ART_GAP && *gain > 0.0);
+        assert!(
+            rim_strokes(true)
+                .iter()
+                .any(|&(width, gain)| width / 2.0 > ART_GAP && gain > 0.0)
+        );
+        Ok(())
     }
 }
