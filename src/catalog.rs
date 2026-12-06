@@ -356,6 +356,7 @@ pub struct CollectionSummary {
     pub multicolor: u64,
     pub colorless: u64,
     pub unknown_color: u64,
+    pub by_language: HashMap<String, u64>,
     by_type: HashMap<CardType, u64>,
     by_rarity: HashMap<Rarity, u64>,
     by_color: HashMap<CardColor, u64>,
@@ -379,6 +380,10 @@ impl CollectionSummary {
                 continue;
             }
             summary.copies += quantity;
+            *summary
+                .by_language
+                .entry(entry.language.clone())
+                .or_default() += quantity;
             if entry.finish == ManualFinish::Foil.key()
                 || entry.finish == ManualFinish::Etched.key()
             {

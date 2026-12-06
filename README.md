@@ -49,10 +49,10 @@ desktop preference detected at startup.
    gallery artwork and continuously while card details are open. Newest
    additions appear first by default, including when you add another copy of
    that finish. Older copies with no recorded date appear last. Search comes
-   first in the filter bar and the sort menu comes last. Sort by name or by
-   the saved Cardmarket Trend per copy for the tile's finish. Cards without a
-   quote come last in both price directions. Set albums use collector number
-   as their default order.
+   first in the filter bar and the sort menu comes last. Sort by name, by
+   the number of matching copies of each finish, or by the saved Cardmarket
+   Trend per copy for that finish. Cards without a quote come last in both
+   price directions. Set albums use collector number as their default order.
    Choose **Add manually** on either add screen to save a card offline.
    Enter the name, actual language, finish and quantity. The set code and
    collector number can be left blank when unknown. Sleeveleaf uses an
@@ -69,11 +69,13 @@ desktop preference detected at startup.
    numbers, not language copies or finishes. The collection and set summaries
    show unique cards (one per set and collector number), all copies, and
    foil copies (including Etched). Their breakdowns count owned copies by
-   type, rarity, and color regardless of filters. Hover over a summary icon
+   type, rarity, color, and actual owned language regardless of filters. Hover over a summary icon
    to see its category. A multi-type card counts toward each of its types.
    A multicolor card counts only under Multicolor, and cards with no saved
    color metadata are counted separately from colorless cards.
-   Combine rarity, type, color and faction with search. A card matches the types on either face.
+   Combine rarity, type, color, faction and language with search. Language
+   filters both gallery and detail counts to copies actually owned in that
+   language, including manual language labels. A card matches the types on either face.
    Single-color choices include multicolor cards of that color, and use card
    colors rather than Commander color identity. Set progress remains unchanged.
    If a set was saved before filters were added, use the refresh icon next to
@@ -190,7 +192,11 @@ already open desktop window picks up newly added copies automatically.
   or printed name), `scope` (`all`, `owned`, `missing`), `rarity`,
   `card_type`, `color`, and `faction` (exact name, case-insensitive) or
   `no_faction`, and `artist` (exact credited name, case-insensitive, including
-  face-specific credits). Use `next_offset` as `offset` to fetch the next page. The
+  face-specific credits). Pass `language` as a language code or custom label
+  to return only copies actually owned in that language, case-insensitively.
+  Quantities and addition times then reflect only those copies. Catalog printing
+  options remain available, and `scope: "missing"` has no matches with a language.
+  Use `next_offset` as `offset` to fetch the next page. The
   default page size is 20 and the maximum is 100. Results omit art, prices,
   and Oracle text.
   Use `set: ""` to search manual cards with no set code. Unknown collector
@@ -206,7 +212,8 @@ already open desktop window picks up newly added copies automatically.
   printing options in each row are for that finish. With an artist filter,
   only printings credited to that artist contribute to a collection row.
   With `collection: true`, `sort` accepts `name`, `price_asc`, `price_desc`,
-  or `default` (newest additions). Name sorts by the gallery's display name.
+  `quantity_asc`, `quantity_desc`, or `default` (newest additions). Name sorts
+  by the gallery's display name. Quantity sorts by matching copies of that finish.
   Price sorting uses the saved per-copy Trend quote for that row's finish,
   without a refresh. Unquoted rows come last in either direction and ties
   keep their default order. Sorting runs before pagination.

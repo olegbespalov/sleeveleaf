@@ -314,6 +314,7 @@ enum Message {
     CardType(Choice<TypeFilter>),
     CardColor(Choice<ColorFilter>),
     Faction(Choice<FactionFilter>),
+    GalleryLanguage(Choice<Option<String>>),
     BrowseArtist(String),
     ClearArtist,
     CollectionSet(Choice<Option<String>>),
@@ -1266,6 +1267,9 @@ impl App {
             Message::Faction(choice) => {
                 return self.apply_gallery_filter(|f| f.faction = choice.key);
             }
+            Message::GalleryLanguage(choice) => {
+                return self.apply_gallery_filter(|f| f.language = choice.key);
+            }
             Message::BrowseArtist(name) if self.view == View::Details => {
                 self.view = self.detail_back;
                 self.detail_panel = DetailPanel::Closed;
@@ -2106,7 +2110,9 @@ impl App {
             )
             .width(125),
         );
-        controls = controls.push(self.gallery_sort_picker());
+        controls = controls
+            .push(self.gallery_language_picker(filters))
+            .push(self.gallery_sort_picker());
         if let Some(key) = &filters.artist {
             let artist = printings()
                 .flat_map(|p| &p.artists)
@@ -2168,6 +2174,8 @@ impl App {
                 GallerySort::Name => ("sort-name", "⇅"),
                 GallerySort::PriceAsc => ("sort-price-asc", "↑"),
                 GallerySort::PriceDesc => ("sort-price-desc", "↓"),
+                GallerySort::QuantityAsc => ("sort-quantity-asc", "↑"),
+                GallerySort::QuantityDesc => ("sort-quantity-desc", "↓"),
             };
             Choice::with_icon(key, self.l.t(label), icon)
         };
@@ -2181,11 +2189,43 @@ impl App {
             GallerySort::Name,
             GallerySort::PriceAsc,
             GallerySort::PriceDesc,
+            GallerySort::QuantityAsc,
+            GallerySort::QuantityDesc,
         ]
         .into_iter()
         .map(choice)
         .collect();
         filter_picker(options, Some(choice(selected)), Message::GallerySort)
+    }
+
+    fn gallery_language_picker(&self, filters: &Filters) -> FilterPicker<'_, Option<String>> {
+        let summary = if self.view == View::Collection {
+            &self.collection_summary
+        } else {
+            &self.summary
+        };
+        let choice = |key: Option<String>| Choice {
+            label: key.as_deref().map_or_else(
+                || self.l.t("filter-any-language"),
+                |language| self.l.language(language),
+            ),
+            key,
+        };
+        let selected = choice(filters.language.clone());
+        let mut options = summary
+            .by_language
+            .keys()
+            .chain(
+                filters
+                    .language
+                    .iter()
+                    .filter(|key| !summary.by_language.contains_key(*key)),
+            )
+            .map(|key| choice(Some(key.clone())))
+            .collect::<Vec<_>>();
+        options.sort_by(|a, b| (&a.label, &a.key).cmp(&(&b.label, &b.key)));
+        options.insert(0, choice(None));
+        filter_picker(options, Some(selected), Message::GalleryLanguage).width(138)
     }
 
     fn collection_breakdown(&self, summary: &CollectionSummary) -> Element<'_, Message> {
@@ -2255,6 +2295,7 @@ impl App {
             self.summary_group("summary-by-type", types),
             self.summary_group("summary-by-rarity", rarities),
             self.summary_group("summary-by-color", colors),
+            self.summary_languages(summary),
         ]
         .spacing(22)
         .wrap()
@@ -2296,6 +2337,33 @@ impl App {
         column![
             text(self.l.t(title)).size(12),
             counts.wrap().vertical_spacing(5),
+        ]
+        .spacing(4)
+        .into()
+    }
+
+    fn summary_languages(&self, summary: &CollectionSummary) -> Element<'_, Message> {
+        let mut languages = summary
+            .by_language
+            .iter()
+            .map(|(key, &copies)| (self.l.language(key), key, copies))
+            .collect::<Vec<_>>();
+        languages.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+        let chips = languages
+            .into_iter()
+            .fold(Row::new().spacing(5), |row, (label, _, copies)| {
+                let mut args = FluentArgs::new();
+                args.set("category", label);
+                args.set("count", copies);
+                row.push(
+                    container(text(self.l.format("summary-bucket", Some(&args))).size(13))
+                        .padding([3, 7])
+                        .style(container::rounded_box),
+                )
+            });
+        column![
+            text(self.l.t("summary-by-language")).size(12),
+            chips.wrap().vertical_spacing(5),
         ]
         .spacing(4)
         .into()
@@ -3437,7 +3505,11 @@ impl App {
             .collect();
         self.copies
             .iter()
-            .filter(|e| e.finish == self.detail_finish && ids.contains(e.printing_id.as_str()))
+            .filter(|e| {
+                e.finish == self.detail_finish
+                    && ids.contains(e.printing_id.as_str())
+                    && filters.matches_language(e)
+            })
             .collect()
     }
 
@@ -4424,6 +4496,123 @@ mod tests {
             rows(app.collection_cards()),
             ["kite nonfoil", "lamp nonfoil", "lamp foil"]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn galleries_count_actual_languages_and_sort_matching_copies() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        for (code, printings, copies) in [
+            (
+                "demo",
+                vec![
+                    ("lamp", "1", "Paper Lantern", vec!["nonfoil", "foil"]),
+                    ("kite", "2", "Paper Kite", vec!["nonfoil"]),
+                ],
+                vec![
+                    ("lamp", "en", "nonfoil", 8),
+                    ("lamp", "de", "nonfoil", 1),
+                    ("lamp", "de", "foil", 3),
+                    ("kite", "de", "nonfoil", 2),
+                ],
+            ),
+            (
+                "other",
+                vec![("boat", "1", "Toy Boat", vec!["nonfoil"])],
+                vec![("boat", "custom", "nonfoil", 4)],
+            ),
+        ] {
+            let catalog: Catalog = serde_json::from_value(serde_json::json!({
+                "code": code, "name": code, "printings": printings.into_iter()
+                    .map(|(id, number, name, finishes)| serde_json::json!({
+                        "id": id, "number": number, "name": name, "set": code,
+                        "finishes": finishes, "lang": "en"
+                    }))
+                    .collect::<Vec<_>>(),
+            }))?;
+            store.cache_full_set(catalog.clone())?;
+            store.apply(
+                &catalog,
+                &Batch {
+                    id: uuid::Uuid::new_v4(),
+                    set: code.into(),
+                    entries: copies
+                        .into_iter()
+                        .map(|(id, language, finish, quantity)| Entry {
+                            printing_id: id.into(),
+                            language: language.into(),
+                            finish: finish.into(),
+                            quantity,
+                        })
+                        .collect(),
+                },
+            )?;
+        }
+        let (mut app, _) = App::open_at(path, tmp.path().join("images"), false);
+        let german = || {
+            Message::GalleryLanguage(Choice {
+                key: Some("de".into()),
+                label: "German".into(),
+            })
+        };
+        let sort = |key| {
+            Message::GallerySort(Choice {
+                key,
+                label: String::new(),
+            })
+        };
+        let rows = |cards: Vec<FinishCard<'_>>| {
+            cards
+                .into_iter()
+                .map(|r| (r.finish.to_owned(), r.quantity))
+                .collect::<Vec<_>>()
+        };
+        let _ = app.update(german());
+        let _ = app.update(Message::Search("Paper".into()));
+        let _ = app.update(sort(GallerySort::QuantityAsc));
+        assert_eq!(
+            rows(app.collection_cards()),
+            [
+                ("nonfoil".into(), 1),
+                ("nonfoil".into(), 2),
+                ("foil".into(), 3),
+            ]
+        );
+        assert_eq!(
+            app.collection_summary.by_language,
+            HashMap::from([("en".into(), 8), ("de".into(), 6), ("custom".into(), 4),])
+        );
+        let _ = app.update(Message::InspectCollection(
+            "demo".into(),
+            "lamp".into(),
+            "nonfoil".into(),
+        ));
+        let (catalog, printing) = app
+            .detail_printing()
+            .ok_or_else(|| anyhow::anyhow!("no card detail"))?;
+        let copies = app.detail_copies(catalog, printing);
+        assert_eq!(copies.len(), 1);
+        assert_eq!((copies[0].language.as_str(), copies[0].quantity), ("de", 1));
+
+        let _ = app.update(Message::OpenSavedSet("demo".into()));
+        let _ = app.update(german());
+        let _ = app.update(sort(GallerySort::QuantityDesc));
+        assert_eq!(
+            rows(app.album_cards()),
+            [
+                ("foil".into(), 3),
+                ("nonfoil".into(), 2),
+                ("nonfoil".into(), 1),
+            ]
+        );
+        assert_eq!(
+            app.summary.by_language,
+            HashMap::from([("en".into(), 8), ("de".into(), 6),])
+        );
+        let _ = app.update(Message::ClearFilters);
+        assert_eq!(rows(app.album_cards())[0], ("nonfoil".into(), 9));
         Ok(())
     }
 

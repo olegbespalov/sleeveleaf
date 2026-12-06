@@ -7,7 +7,7 @@ use std::{
 };
 
 pub type FactionOverrides = HashMap<String, HashMap<String, String>>;
-pub type FinishDates = HashMap<String, HashMap<String, i64>>;
+pub type FinishDates = HashMap<String, HashMap<String, HashMap<String, i64>>>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -81,6 +81,8 @@ pub struct Filters {
     pub faction: FactionFilter,
     /// Normalized exact artist name, including face-specific credits.
     pub artist: Option<String>,
+    /// Actual owned-copy language, not the language of its cached printing.
+    pub language: Option<String>,
 }
 
 impl Filters {
@@ -91,12 +93,19 @@ impl Filters {
             || self.color != ColorFilter::Any
             || self.faction != FactionFilter::Any
             || self.artist.is_some()
+            || self.language.is_some()
     }
 
     pub fn matches_artist(&self, printing: &Printing) -> bool {
         self.artist
             .as_ref()
             .is_none_or(|key| printing.artists.iter().any(|a| normalize(&a.name) == *key))
+    }
+
+    pub fn matches_language(&self, entry: &Entry) -> bool {
+        self.language
+            .as_ref()
+            .is_none_or(|key| entry.language == *key)
     }
 
     pub fn cards<'a>(
@@ -128,10 +137,11 @@ impl Filters {
                 }
             };
             let has = owned.contains_key(&p.number);
-            let scope_matches = match self.scope {
-                Scope::Owned => has,
-                Scope::All => true,
-                Scope::Missing => !has && !p.is_manual(),
+            let scope_matches = match (self.scope, self.language.is_some()) {
+                (Scope::Owned, _) | (Scope::All, true) => has,
+                (Scope::All, false) => true,
+                (Scope::Missing, false) => !has && !p.is_manual(),
+                (Scope::Missing, true) => false,
             };
             scope_matches
                 && matching
@@ -155,7 +165,10 @@ pub fn set_progress(catalog: &Catalog, owned: &HashMap<String, u32>) -> (usize, 
     (count, official.len())
 }
 
-pub fn owned_by_number(catalog: &Catalog, entries: &[Entry]) -> HashMap<String, u32> {
+pub fn owned_by_number<'a>(
+    catalog: &Catalog,
+    entries: impl IntoIterator<Item = &'a Entry>,
+) -> HashMap<String, u32> {
     let mut owned = HashMap::<String, u32>::new();
     for e in entries {
         if let Some(p) = catalog.printing(&e.printing_id) {
@@ -193,6 +206,8 @@ pub enum GallerySort {
     Name,
     PriceAsc,
     PriceDesc,
+    QuantityAsc,
+    QuantityDesc,
 }
 
 impl GallerySort {
@@ -218,15 +233,17 @@ impl GallerySort {
                 let price = quote(row);
                 (price.is_none(), Reverse(price))
             }),
+            Self::QuantityAsc => rows.sort_by_key(|row| row.quantity),
+            Self::QuantityDesc => rows.sort_by_key(|row| Reverse(row.quantity)),
         }
     }
 }
 
-type Inventory<'a> = HashMap<&'a str, Vec<&'a Entry>>;
+pub(crate) type Inventory<'a> = HashMap<&'a str, Vec<&'a Entry>>;
 
-fn index_inventory(entries: &[Entry]) -> Inventory<'_> {
+pub(crate) fn index_inventory<'a>(entries: &'a [Entry], filters: &Filters) -> Inventory<'a> {
     let mut inventory = Inventory::new();
-    for entry in entries {
+    for entry in entries.iter().filter(|e| filters.matches_language(e)) {
         inventory.entry(&entry.printing_id).or_default().push(entry);
     }
     inventory
@@ -242,7 +259,7 @@ pub fn finish_cards<'a>(
     finish_cards_indexed(
         catalog,
         filters,
-        &index_inventory(entries),
+        &index_inventory(entries, filters),
         dates,
         overrides,
     )
@@ -282,10 +299,14 @@ fn finish_cards_indexed<'a>(
         for finish in finishes {
             let matching = || copies.iter().filter(|e| e.finish == finish);
             let quantity = matching().fold(0_u32, |n, e| n.saturating_add(e.quantity));
-            if filters.scope == Scope::Owned && quantity == 0 {
+            if (filters.scope == Scope::Owned || filters.language.is_some()) && quantity == 0 {
                 continue;
             }
-            let last_added_at = dates.get(&printing.id).and_then(|d| d.get(finish)).copied();
+            let last_added_at = dates
+                .get(&printing.id)
+                .and_then(|d| d.get(finish))
+                .and_then(|d| matching().filter_map(|e| d.get(&e.language)).max())
+                .copied();
             let reference_art = quantity > 0 && !matching().any(|e| e.language == printing.lang);
             let row = groups
                 .entry(&printing.number)
@@ -334,7 +355,7 @@ pub fn collection_cards<'a>(
     overrides: &FactionOverrides,
 ) -> Vec<FinishCard<'a>> {
     let empty = HashMap::new();
-    let inventory = index_inventory(entries);
+    let inventory = index_inventory(entries, filters);
     let mut rows: Vec<_> = catalogs
         .into_iter()
         .filter(|c| set.is_none_or(|s| s == c.code))

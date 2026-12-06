@@ -916,16 +916,22 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// UTC Unix milliseconds for each printing and finish across languages.
+    /// UTC Unix milliseconds for each printing, finish and owned-copy language.
     pub fn latest_finish_additions(&self) -> Result<FinishDates> {
-        let mut stmt = self.0.prepare(
-            "SELECT printing_id,finish,MAX(last_added_at)
-             FROM inventory_dates GROUP BY printing_id,finish",
-        )?;
+        let mut stmt = self
+            .0
+            .prepare("SELECT printing_id,finish,language,last_added_at FROM inventory_dates")?;
         let mut dates = FinishDates::new();
-        for row in stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))? {
-            let (id, finish, date) = row?;
-            dates.entry(id).or_default().insert(finish, date);
+        for row in stmt.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })? {
+            let (id, finish, language, date) = row?;
+            dates
+                .entry(id)
+                .or_default()
+                .entry(finish)
+                .or_default()
+                .insert(language, date);
         }
         Ok(dates)
     }

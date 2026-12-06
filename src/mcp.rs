@@ -1,6 +1,6 @@
 use crate::{
     album::{self, ColorFilter, FactionFilter, Filters, GallerySort, Scope, TypeFilter},
-    catalog::{Batch, Catalog, Entry, ManualCard, Printing, Rarity, normalize},
+    catalog::{Batch, Catalog, Entry, ManualCard, Printing, Rarity, language_key, normalize},
     sources::{self, CardMatch, PrintingPage},
     store::{MAX_BATCH, Receipt, SavedPrices, Store},
 };
@@ -41,7 +41,10 @@ struct SearchCards {
     no_faction: bool,
     /// Exact artist name, case-insensitive, including face-specific credits.
     artist: Option<String>,
-    /// Optional owned-gallery order: default, name, price_asc or price_desc.
+    /// Actual owned-copy language code or custom label. Includes only matching
+    /// owned copies, independently of the languages available in the catalog.
+    language: Option<String>,
+    /// Optional order: default, name, quantity_asc, quantity_desc, price_asc or price_desc.
     /// Non-default values require collection: true. Unquoted finishes sort last.
     sort: GallerySort,
     /// Skip this many result rows.
@@ -63,6 +66,7 @@ impl Default for SearchCards {
             faction: None,
             no_faction: false,
             artist: None,
+            language: None,
             sort: GallerySort::Default,
             offset: 0,
             limit: 20,
@@ -160,7 +164,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Search a cached set, or search owned cards across sets with collection: true. Owned gallery results are split by finish and can sort by latest addition, name or saved unit price. Combine search, set, rarity, type, color, faction and exact artist name. Returns printing IDs and owned copies.",
+        description = "Search a cached set, or search owned cards across sets with collection: true. Owned gallery results are split by finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity, type, color, faction, exact artist name and actual owned-copy language. Returns printing IDs and owned copies.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
@@ -533,6 +537,11 @@ fn search(db: &Store, input: SearchCards) -> Result<Value> {
             .as_deref()
             .map(normalize)
             .filter(|key| !key.is_empty()),
+        language: input
+            .language
+            .as_deref()
+            .map(|language| language_key(language).context("invalid language"))
+            .transpose()?,
     };
     if input.collection {
         ensure!(
@@ -555,14 +564,17 @@ fn search(db: &Store, input: SearchCards) -> Result<Value> {
     let catalog = set_catalog(db, input.set.as_deref())?;
     let copies = db.copies()?;
     let overrides = db.faction_labels(&catalog.code)?;
-    let owned = album::owned_by_number(&catalog, &copies);
+    let owned = album::owned_by_number(
+        &catalog,
+        copies.iter().filter(|e| filters.matches_language(e)),
+    );
     let matches = filters.cards(&catalog, &owned, &overrides);
     let factions = album::factions_by_number(&catalog, &overrides);
     let mut variants = HashMap::<&str, Vec<&Printing>>::new();
     for printing in &catalog.printings {
         variants.entry(&printing.number).or_default().push(printing);
     }
-    let inventory = inventory_by_printing(&copies);
+    let inventory = album::index_inventory(&copies, &filters);
     let cards: Vec<_> = matches
         .iter()
         .skip(input.offset)
@@ -604,7 +616,7 @@ fn search_collection(
     let sets = db.sets()?;
     let copies = db.copies()?;
     let overrides = db.all_faction_labels()?;
-    let inventory = inventory_by_printing(&copies);
+    let inventory = album::index_inventory(&copies, &filters);
     let mut matches = album::collection_cards(
         sets.iter().map(|s| &s.catalog),
         set,
@@ -661,18 +673,10 @@ fn search_collection(
     }))
 }
 
-fn inventory_by_printing(copies: &[Entry]) -> HashMap<&str, Vec<&Entry>> {
-    let mut inventory = HashMap::<&str, Vec<&Entry>>::new();
-    for entry in copies {
-        inventory.entry(&entry.printing_id).or_default().push(entry);
-    }
-    inventory
-}
-
 fn search_row<'a>(
     printing: &Printing,
     variants: impl Iterator<Item = &'a Printing> + Clone,
-    inventory: &HashMap<&str, Vec<&Entry>>,
+    inventory: &album::Inventory<'_>,
     factions: &[&str],
     quantity: u32,
     finish: Option<&str>,
@@ -1048,6 +1052,78 @@ mod tests {
                 .call("search_cards", json!({"sort": "price_desc"}))
                 .await?;
             assert_eq!(unsplit["isError"], true);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn protocol_filters_actual_copy_language_and_sorts_matching_quantities() -> Result<()> {
+        protocol(async |mut client, path| {
+            let catalog = fixture::catalog();
+            let mut db = Store::open(&path)?;
+            db.save_catalog(&catalog)?;
+            db.apply(
+                &catalog,
+                &Batch {
+                    id: Uuid::new_v4(),
+                    set: "demo".into(),
+                    entries: [
+                        ("en-47a", "en", "foil", 12),
+                        ("en-47a", "custom", "foil", 1),
+                        ("en-47a", "custom", "nonfoil", 4),
+                    ]
+                    .into_iter()
+                    .map(|(id, language, finish, quantity)| Entry {
+                        printing_id: id.into(),
+                        language: language.into(),
+                        finish: finish.into(),
+                        quantity,
+                    })
+                    .collect(),
+                },
+            )?;
+            rusqlite::Connection::open(&path)?.execute(
+                "UPDATE inventory_dates SET last_added_at=CASE language WHEN 'en' THEN 500 ELSE 300 END",
+                [],
+            )?;
+            for (sort, first, quantity, second) in [
+                ("quantity_asc", "foil", 1, "nonfoil"),
+                ("quantity_desc", "nonfoil", 4, "foil"),
+            ] {
+                for (offset, finish) in [(0, first), (1, second)] {
+                    let result = client
+                        .call(
+                            "search_cards",
+                            json!({
+                                "collection": true, "language": " CUSTOM ", "rarity": "rare",
+                                "query": "Papierlaterne", "sort": sort, "limit": 1, "offset": offset
+                            }),
+                        )
+                        .await?;
+                    assert_eq!(result["isError"], false, "{result}");
+                    let page = &result["structuredContent"];
+                    assert_eq!(page["total"], 2);
+                    let row = &page["cards"][0];
+                    assert_eq!(row["finish"], finish);
+                    assert_eq!(row["last_added_at"], 300);
+                    if offset == 0 {
+                        assert_eq!(page["next_offset"], 1);
+                        assert_eq!(row["owned_quantity"], quantity);
+                        assert_eq!(row["owned_copies"].as_array().unwrap().len(), 1);
+                        assert_eq!(row["owned_copies"][0]["language"], "custom");
+                    }
+                }
+            }
+            let result = client
+                .call("search_cards", json!({"language": "custom"}))
+                .await?;
+            let set = &result["structuredContent"];
+            assert_eq!(set["total"], 1);
+            assert_eq!(set["cards"][0]["owned_quantity"], 5);
+            let result = client
+                .call("search_cards", json!({"language": "de"}))
+                .await?;
+            assert_eq!(result["structuredContent"]["total"], 0);
             Ok(())
         })
     }
