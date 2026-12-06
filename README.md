@@ -103,6 +103,8 @@ desktop preference detected at startup.
 Card details include the printing's **artist credits** (by face when supplied),
 **release year**, and English **Oracle text** from Scryfall, separate from the
 language of the owned printing. The year and artist sit beneath the image.
+Oracle text shows mana and game symbols inline, like on a card. Unrecognized
+symbols remain in braces, and the original rules text is kept unchanged.
 The **Card metadata** section also shows the mana value, canonical type line
 for each face, keywords, Commander color identity, and printing traits such
 as frame effects, full art, promos, and reprints. These are catalog facts,

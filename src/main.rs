@@ -2,6 +2,7 @@ mod badge_picker;
 mod brand;
 mod card_rim;
 mod card_search;
+mod oracle_text;
 mod summary_icons;
 
 use fluent_bundle::FluentArgs;
@@ -3500,7 +3501,7 @@ impl App {
                 let contents = sections.iter().fold(header, |c, section| {
                     let body = Column::new()
                         .push_maybe(section.heading.as_ref().map(|name| text(name).size(15)))
-                        .push(text(&section.text).size(16).width(Length::Fill))
+                        .push(oracle_text::view(&section.text, &self.summary_icons))
                         .spacing(4);
                     c.push(body)
                 });

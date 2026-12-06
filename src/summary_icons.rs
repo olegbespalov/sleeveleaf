@@ -1,7 +1,10 @@
 use iced::widget::image::Handle;
 use sleeveleaf::catalog::{CardColor, CardType, Rarity};
-use std::collections::HashMap;
-use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+use std::{cell::RefCell, collections::HashMap};
+use tiny_skia::{
+    FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, PixmapPaint,
+    Rect, Stroke, Transform,
+};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Badge {
@@ -17,6 +20,31 @@ pub enum Badge {
     Refresh,
     Sun,
     Moon,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum GameMark {
+    Tap,
+    Untap,
+    Energy,
+    Snow,
+    Paw,
+    Planeswalker,
+    Chaos,
+    Acorn,
+    Ticket,
+    Legendary,
+    LandDrop,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum SymbolIcon {
+    Mana(Option<CardColor>),
+    Mark(GameMark),
+    Phyrexian(Option<CardColor>),
+    Hybrid(Option<CardColor>, CardColor, bool),
+    TwoOrColor(CardColor),
+    Half(CardColor),
 }
 
 fn extra_badges() -> impl Iterator<Item = Badge> {
@@ -41,6 +69,7 @@ fn extra_badges() -> impl Iterator<Item = Badge> {
 pub struct Icons {
     badges: HashMap<Badge, Handle>,
     unknown: Handle,
+    oracle: RefCell<HashMap<SymbolIcon, Handle>>,
 }
 
 impl Icons {
@@ -55,11 +84,23 @@ impl Icons {
                 .map(|badge| (badge, draw(badge, dark)))
                 .collect(),
             unknown: draw(Badge::Unknown, dark),
+            oracle: RefCell::default(),
         }
     }
 
     pub fn get(&self, badge: Badge) -> Handle {
         self.badges.get(&badge).unwrap_or(&self.unknown).clone()
+    }
+
+    pub fn oracle(&self, symbol: SymbolIcon) -> Handle {
+        if let SymbolIcon::Mana(color) = symbol {
+            return self.get(Badge::Color(color));
+        }
+        self.oracle
+            .borrow_mut()
+            .entry(symbol)
+            .or_insert_with(|| to_handle(draw_oracle_symbol(symbol)))
+            .clone()
     }
 }
 
@@ -71,7 +112,10 @@ type Point = (f32, f32);
 type Ink = [u8; 3];
 
 fn draw(badge: Badge, dark: bool) -> Handle {
-    let pixmap = raster(badge, dark);
+    to_handle(raster(badge, dark))
+}
+
+fn to_handle(pixmap: Pixmap) -> Handle {
     let rgba: Vec<_> = pixmap
         .pixels()
         .iter()
@@ -83,12 +127,16 @@ fn draw(badge: Badge, dark: bool) -> Handle {
     Handle::from_rgba(SIDE, SIDE, rgba)
 }
 
-fn raster(badge: Badge, dark: bool) -> Pixmap {
+fn blank_icon() -> Pixmap {
     #[expect(
         clippy::expect_used,
         reason = "The 48×48 size is a valid pixmap constant"
     )]
-    let mut icon = Pixmap::new(SIDE, SIDE).expect("fixed icon dimensions");
+    Pixmap::new(SIDE, SIDE).expect("fixed icon dimensions")
+}
+
+fn raster(badge: Badge, dark: bool) -> Pixmap {
+    let mut icon = blank_icon();
     let ink = if dark { [211, 227, 213] } else { [44, 71, 51] };
     match badge {
         Badge::Type(CardType::Creature) => {
@@ -420,16 +468,20 @@ fn raster(badge: Badge, dark: bool) -> Pixmap {
     icon
 }
 
-// Sleeveleaf's own silhouettes, drawn for legibility at toolbar size.
-fn draw_color(icon: &mut Pixmap, color: Option<CardColor>) {
-    let (disc, ink) = match color {
+pub fn mana_palette(color: Option<CardColor>) -> (Ink, Ink) {
+    match color {
         Some(CardColor::White) => ([250, 239, 196], [53, 42, 23]),
         Some(CardColor::Blue) => ([167, 213, 241], [20, 45, 70]),
         Some(CardColor::Black) => ([201, 188, 207], [42, 26, 47]),
         Some(CardColor::Red) => ([247, 158, 125], [68, 23, 18]),
         Some(CardColor::Green) => ([172, 217, 171], [21, 54, 35]),
         None => ([210, 214, 218], [45, 49, 56]),
-    };
+    }
+}
+
+// Sleeveleaf's own silhouettes, drawn for legibility at toolbar size.
+fn draw_color(icon: &mut Pixmap, color: Option<CardColor>) {
+    let (disc, ink) = mana_palette(color);
     oval(icon, disc, 8., 8., 7.5, 7.5);
     let mut path = PathBuilder::new();
     match color {
@@ -509,6 +561,218 @@ fn draw_color(icon: &mut Pixmap, color: Option<CardColor>) {
             }
         }
         _ => {}
+    }
+}
+
+fn draw_oracle_symbol(symbol: SymbolIcon) -> Pixmap {
+    let mut icon = blank_icon();
+    let (neutral, ink) = mana_palette(None);
+    match symbol {
+        SymbolIcon::Mana(color) => draw_color(&mut icon, color),
+        SymbolIcon::Mark(mark) => draw_game_mark(&mut icon, mark),
+        SymbolIcon::Phyrexian(color) => {
+            let (disc, ink) = mana_palette(color);
+            oval(&mut icon, disc, 8., 8., 7.5, 7.5);
+            draw_phyrexian(&mut icon, ink);
+        }
+        SymbolIcon::Hybrid(left, right, phyrexian) => {
+            draw_split_disc(&mut icon, mana_palette(left).0, mana_palette(Some(right)).0);
+            if phyrexian {
+                draw_phyrexian(&mut icon, ink);
+            } else {
+                place_small_mana(&mut icon, left, 5., 5.);
+                place_small_mana(&mut icon, Some(right), 11., 11.);
+            }
+        }
+        SymbolIcon::TwoOrColor(color) => {
+            draw_split_disc(&mut icon, neutral, mana_palette(Some(color)).0);
+            place_small_mana(&mut icon, Some(color), 11., 11.);
+        }
+        SymbolIcon::Half(color) => {
+            let mut half = blank_icon();
+            draw_color(&mut half, Some(color));
+            if let Some(mut mask) = Mask::new(SIDE, SIDE)
+                && let Some(rect) = Rect::from_ltrb(0., 0., 8., 16.)
+            {
+                mask.fill_path(
+                    &PathBuilder::from_rect(rect),
+                    FillRule::Winding,
+                    false,
+                    scale(),
+                );
+                half.apply_mask(&mask);
+            }
+            icon = half;
+        }
+    }
+    icon
+}
+
+fn draw_split_disc(icon: &mut Pixmap, left: Ink, right: Ink) {
+    oval(icon, left, 8., 8., 7.5, 7.5);
+    // Rotate the lower semicircle so the two inks meet on a diagonal.
+    let mut arc = PathBuilder::new();
+    arc.move_to(0.5, 8.);
+    arc.cubic_to(0.5, 12.142, 3.858, 15.5, 8., 15.5);
+    arc.cubic_to(12.142, 15.5, 15.5, 12.142, 15.5, 8.);
+    arc.close();
+    if let Some(path) = arc.finish() {
+        let transform = Transform::from_rotate_at(-45., 8., 8.).post_concat(scale());
+        icon.fill_path(&path, &paint(right), FillRule::Winding, transform, None);
+    }
+}
+
+fn place_small_mana(icon: &mut Pixmap, color: Option<CardColor>, x: f32, y: f32) {
+    const FACTOR: f32 = 0.48;
+    let mut small = blank_icon();
+    draw_color(&mut small, color);
+    icon.draw_pixmap(
+        0,
+        0,
+        small.as_ref(),
+        &PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..PixmapPaint::default()
+        },
+        Transform::from_scale(FACTOR, FACTOR)
+            .post_translate((x - 8. * FACTOR) * 3., (y - 8. * FACTOR) * 3.),
+        None,
+    );
+}
+
+fn draw_phyrexian(icon: &mut Pixmap, ink: Ink) {
+    // Use an outlined oval so hybrid colors stay visible through the mark.
+    if let Some(path) = Rect::from_ltrb(4.5, 5.2, 11.5, 10.8).and_then(PathBuilder::from_oval) {
+        icon.stroke_path(
+            &path,
+            &paint(ink),
+            &Stroke {
+                width: 1.25,
+                ..Stroke::default()
+            },
+            scale(),
+            None,
+        );
+    }
+    stroke(icon, ink, &[&[(8., 3.), (8., 13.)]]);
+}
+
+fn draw_game_mark(icon: &mut Pixmap, mark: GameMark) {
+    use GameMark::*;
+    let (disc, ink) = match mark {
+        Untap => ([45, 49, 56], [243, 244, 241]),
+        Energy => ([253, 213, 135], [71, 44, 13]),
+        Snow => ([240, 244, 245], [57, 78, 93]),
+        _ => mana_palette(None),
+    };
+    if mark == Untap {
+        oval(icon, [166, 174, 178], 8., 8., 7.5, 7.5);
+    }
+    let radius = if mark == Untap { 6.7 } else { 7.5 };
+    oval(icon, disc, 8., 8., radius, radius);
+    match mark {
+        Tap | Untap => {
+            let y = |y| if mark == Untap { 16. - y } else { y };
+            stroke(
+                icon,
+                ink,
+                &[&[
+                    (3.7, y(9.7)),
+                    (4.4, y(7.)),
+                    (6.6, y(5.2)),
+                    (9.6, y(5.2)),
+                    (11.4, y(6.7)),
+                ]],
+            );
+            fill(icon, ink, &[(9.1, y(8.9)), (12.7, y(9.1)), (12.7, y(5.4))]);
+        }
+        Energy => fill(
+            icon,
+            ink,
+            &[
+                (8.4, 2.6),
+                (4.5, 8.8),
+                (7.4, 8.8),
+                (6.1, 13.4),
+                (11.5, 6.8),
+                (8.5, 6.8),
+                (10.1, 2.6),
+            ],
+        ),
+        Snow => {
+            for ray in 0_u8..6 {
+                let (y, x) = (f32::from(ray) * std::f32::consts::FRAC_PI_3).sin_cos();
+                let tip = (8. + 4.8 * x, 8. + 4.8 * y);
+                stroke(
+                    icon,
+                    ink,
+                    &[
+                        &[(8., 8.), tip],
+                        &[
+                            (8. + 3.2 * x - y, 8. + 3.2 * y + x),
+                            tip,
+                            (8. + 3.2 * x + y, 8. + 3.2 * y - x),
+                        ],
+                    ],
+                );
+            }
+        }
+        Paw => {
+            for (x, y) in [(4.2, 6.4), (6.6, 4.7), (9.4, 4.7), (11.8, 6.4)] {
+                oval(icon, ink, x, y, 0.95, 1.25);
+            }
+            oval(icon, ink, 8., 10.4, 3.1, 2.1);
+        }
+        Planeswalker => fill(
+            icon,
+            ink,
+            &[
+                (3., 6.8),
+                (5.4, 8.),
+                (5.4, 4.9),
+                (7., 6.6),
+                (8., 2.9),
+                (9., 6.6),
+                (10.6, 4.9),
+                (10.6, 8.),
+                (13., 6.8),
+                (11.4, 10.7),
+                (8., 13.),
+                (4.6, 10.7),
+            ],
+        ),
+        Chaos => {
+            for (x, y) in [(5.2, 6.), (10.8, 6.), (8., 10.9)] {
+                oval(icon, ink, x, y, 1.9, 1.9);
+            }
+        }
+        Acorn => {
+            oval(icon, ink, 8., 9., 2.8, 3.5);
+            oval(icon, ink, 8., 6.8, 3.8, 1.6);
+            stroke(icon, ink, &[&[(8., 5.9), (9., 4.)]]);
+        }
+        Ticket => {
+            fill(
+                icon,
+                ink,
+                &[(3.8, 5.3), (12.2, 5.3), (12.2, 10.7), (3.8, 10.7)],
+            );
+            for x in [3.8, 12.2] {
+                oval(icon, disc, x, 8., 1.1, 1.1);
+            }
+        }
+        Legendary => sparkle(icon, ink, 8., 8., 5.3),
+        LandDrop => stroke(
+            icon,
+            ink,
+            &[&[
+                (3.1, 11.2),
+                (6.6, 5.4),
+                (9.3, 10.),
+                (10.8, 8.1),
+                (12.9, 11.2),
+            ]],
+        ),
     }
 }
 
@@ -624,6 +888,23 @@ fn paint(ink: Ink) -> Paint<'static> {
 mod tests {
     use super::*;
     use crate::{CARD_TYPES, RARITIES};
+
+    #[test]
+    fn oracle_uses_the_same_color_badge_and_draws_both_hybrid_colors() {
+        let icons = Icons::new(false, &[], &[]);
+        let white = Some(CardColor::White);
+        let blue = CardColor::Blue;
+        assert_eq!(
+            icons.oracle(SymbolIcon::Mana(white)),
+            icons.get(Badge::Color(white))
+        );
+        let hybrid = draw_oracle_symbol(SymbolIcon::Hybrid(white, blue, false));
+        for color in [white, Some(blue)] {
+            let ([r, g, b], _) = mana_palette(color);
+            assert!(hybrid.pixels().iter().any(|pixel| pixel.alpha() == 255
+                && (pixel.red(), pixel.green(), pixel.blue()) == (r, g, b)));
+        }
+    }
 
     #[test]
     fn missing_badge_uses_unknown_icon() {
