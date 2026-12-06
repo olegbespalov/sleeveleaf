@@ -22,6 +22,30 @@ pub enum Receipt {
 
 pub struct Store(Connection);
 
+#[derive(Clone, Debug, Default)]
+pub struct SavedPrices {
+    date: String,
+    products: HashMap<u64, ProductPrices>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ProductPrices {
+    nonfoil: Option<i64>,
+    foil: Option<i64>,
+}
+
+impl SavedPrices {
+    pub fn quote(&self, product: u64, finish: &str) -> Option<(i64, &str)> {
+        let prices = self.products.get(&product)?;
+        let cents = match finish {
+            "nonfoil" => prices.nonfoil?,
+            "foil" => prices.foil?,
+            _ => return None,
+        };
+        Some((cents, &self.date))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SavedSet {
     pub catalog: Catalog,
@@ -315,13 +339,19 @@ impl Store {
             },
             complete: false,
         });
-        let missing = set.catalog.printing(&p.id).is_none();
+        let mut changed_printing = false;
         let add_set_name = set.catalog.name.is_empty() && !card.set_name.is_empty();
         if add_set_name {
             set.catalog.name.clone_from(&card.set_name);
         }
-        if missing {
+        if let Some(cached) = set.catalog.printings.iter_mut().find(|row| row.id == p.id) {
+            if cached.marketplace_id.is_none() && p.marketplace_id.is_some() {
+                cached.marketplace_id = p.marketplace_id;
+                changed_printing = true;
+            }
+        } else {
             set.catalog.printings.push(p.clone());
+            changed_printing = true;
         }
         let batch = Batch {
             id,
@@ -329,11 +359,38 @@ impl Store {
             entries: vec![entry],
         };
         let receipt = Self::write_batch(&tx, &set.catalog, &batch)?;
-        if missing || add_set_name {
+        if changed_printing || add_set_name {
             Self::write_set(&tx, &set.catalog, set.complete)?;
         }
         tx.commit()?;
         Ok(receipt)
+    }
+
+    /// An optional price lookup can finish after the selected copy was saved.
+    pub fn fill_marketplace_id(
+        &mut self,
+        set: &str,
+        printing_id: &str,
+        product: u64,
+    ) -> Result<bool> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let Some(mut set) = Self::read_set(&tx, set)? else {
+            return Ok(false);
+        };
+        let Some(p) = set
+            .catalog
+            .printings
+            .iter_mut()
+            .find(|p| p.id == printing_id && p.marketplace_id.is_none())
+        else {
+            return Ok(false);
+        };
+        p.marketplace_id = Some(product);
+        Self::write_set(&tx, &set.catalog, set.complete)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn add_manual_cards(&mut self, id: uuid::Uuid, rows: &[ManualCard]) -> Result<Receipt> {
@@ -862,31 +919,69 @@ impl Store {
 
     pub fn save_prices(&mut self, new: &crate::sources::PriceSnapshot) -> Result<()> {
         let tx = self.0.transaction()?;
-        for q in &new.quotes {
-            tx.execute(
-                "INSERT OR REPLACE INTO quotes VALUES(?,?,?,?)",
-                params![q.id, q.finish, new.date, q.cents],
-            )?;
-        }
-        tx.execute("INSERT INTO settings VALUES('last-price-guide',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [&new.date])?;
+        Self::replace_price_guide(&tx, new)?;
         tx.commit()?;
         Ok(())
     }
 
-    pub fn prices(&self) -> Result<std::collections::HashMap<(u64, String), (i64, String)>> {
+    pub fn finish_price_sync(
+        &mut self,
+        new: &crate::sources::PriceSnapshot,
+    ) -> Result<Option<SavedPrices>> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let enabled: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='price-sync' AND value='on')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !enabled {
+            return Ok(None);
+        }
+        Self::replace_price_guide(&tx, new)?;
+        tx.commit()?;
+        self.prices().map(Some)
+    }
+
+    fn replace_price_guide(
+        tx: &rusqlite::Transaction<'_>,
+        new: &crate::sources::PriceSnapshot,
+    ) -> Result<()> {
+        ensure!(!new.quotes.is_empty(), "price guide contains no quotes");
+        // Only the active guide is used. Keep one snapshot even when the price
+        // guide includes products not in the local collection yet.
+        tx.execute("DELETE FROM quotes", [])?;
+        {
+            let mut insert = tx.prepare("INSERT OR REPLACE INTO quotes VALUES(?,?,?,?)")?;
+            for q in &new.quotes {
+                insert.execute(params![q.id, q.finish, new.date, q.cents])?;
+            }
+        }
+        tx.execute("INSERT INTO settings VALUES('last-price-guide',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [&new.date])?;
+        Ok(())
+    }
+
+    pub fn prices(&self) -> Result<SavedPrices> {
         let Some(date) = self.setting("last-price-guide")? else {
             return Ok(Default::default());
         };
         let mut query = self
             .0
             .prepare("SELECT product_id,finish,cents FROM quotes WHERE recorded_at=?")?;
-        let result = query
-            .query_map([&date], |r| {
-                Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, date.clone())))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(result)
+        let mut rows = query.query([&date])?;
+        let mut products = HashMap::<u64, ProductPrices>::new();
+        while let Some(row) = rows.next()? {
+            let finish = row.get_ref(1)?.as_str()?;
+            let prices = products.entry(row.get(0)?).or_default();
+            match finish {
+                "nonfoil" => prices.nonfoil = Some(row.get(2)?),
+                "foil" => prices.foil = Some(row.get(2)?),
+                _ => {}
+            }
+        }
+        Ok(SavedPrices { date, products })
     }
 }
 
@@ -1255,6 +1350,52 @@ mod tests {
         assert!(store.apply(&example, &batch).is_err());
         assert!(store.copies()?.iter().all(|e| e.quantity == 1));
         assert_eq!(store.catalog()?, Some(example));
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_retains_one_guide_and_preserves_quotes_on_failed_or_disabled_sync() -> Result<()> {
+        use crate::sources::{PriceSnapshot, Quote};
+
+        let mut db = Store::open(Path::new(":memory:"))?;
+        db.save_prices(&PriceSnapshot {
+            date: "2001-01-01".into(),
+            quotes: vec![Quote {
+                id: 12,
+                finish: "nonfoil",
+                cents: 100,
+            }],
+        })?;
+        let fresh = PriceSnapshot {
+            date: "2001-01-02".into(),
+            quotes: vec![
+                Quote {
+                    id: 23,
+                    finish: "nonfoil",
+                    cents: 250,
+                },
+                Quote {
+                    id: 23,
+                    finish: "foil",
+                    cents: 500,
+                },
+            ],
+        };
+        assert!(db.finish_price_sync(&fresh)?.is_none());
+        db.set_setting("price-sync", "on")?;
+        let mut invalid = fresh.clone();
+        invalid.quotes[1].cents = 0;
+        assert!(db.finish_price_sync(&invalid).is_err());
+        assert_eq!(db.prices()?.quote(12, "nonfoil"), Some((100, "2001-01-01")));
+        let saved = db.finish_price_sync(&fresh)?.context("saved guide")?;
+        assert_eq!(saved.quote(23, "nonfoil"), Some((250, "2001-01-02")));
+        assert_eq!(saved.quote(23, "foil"), Some((500, "2001-01-02")));
+        assert_eq!(saved.quote(23, "etched"), None);
+        assert_eq!(saved.quote(12, "nonfoil"), None);
+        assert_eq!(
+            db.0.query_row("SELECT COUNT(*) FROM quotes", [], |r| r.get::<_, u32>(0))?,
+            2
+        );
         Ok(())
     }
 

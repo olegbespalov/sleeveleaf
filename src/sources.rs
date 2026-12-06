@@ -1,7 +1,7 @@
 use crate::catalog::{ArtistCredit, CardColor, CardType, Catalog, OracleSection, Printing, Rarity};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Url};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -47,6 +47,10 @@ async fn read_bounded(mut response: reqwest::Response, cap: usize) -> Result<Vec
 }
 
 async fn request_scryfall(client: &Client, url: Url) -> Result<reqwest::Response> {
+    send_scryfall(client.get(url)).await
+}
+
+async fn send_scryfall(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
     {
         let mut last_request = SCRYFALL_REQUEST.lock().await;
         if let Some(last) = *last_request {
@@ -54,16 +58,98 @@ async fn request_scryfall(client: &Client, url: Url) -> Result<reqwest::Response
         }
         *last_request = Some(tokio::time::Instant::now());
     }
-    let response = client
-        .get(url)
-        .header("Accept", "application/json")
-        .send()
-        .await?;
+    let response = request.header("Accept", "application/json").send().await?;
     ensure!(
         trusted(response.url(), "api.scryfall.com"),
         "unexpected printing source"
     );
     Ok(response)
+}
+
+const COLLECTION_REQUEST_SIZE: usize = 75;
+
+#[derive(Deserialize)]
+struct CollectionResponse {
+    data: Vec<Card>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
+#[serde(untagged)]
+enum DetailIdentifier<'a> {
+    Id {
+        id: uuid::Uuid,
+    },
+    ByNumber {
+        set: &'a str,
+        collector_number: &'a str,
+    },
+}
+
+fn cached_detail_identifiers(catalog: &Catalog) -> Vec<DetailIdentifier<'_>> {
+    let ids: Vec<_> = catalog
+        .printings
+        .iter()
+        .filter(|p| !p.is_manual())
+        .filter_map(|p| Some((uuid::Uuid::parse_str(&p.id).ok()?, p)))
+        .collect();
+    let english_numbers: HashSet<_> = ids
+        .iter()
+        .filter(|(_, p)| p.lang == "en")
+        .map(|(_, p)| p.number.as_str())
+        .collect();
+    let mut seen = HashSet::new();
+    ids.iter()
+        .map(|(id, _)| DetailIdentifier::Id { id: *id })
+        .chain(ids.iter().filter_map(|(_, p)| {
+            (!p.number.is_empty() && !english_numbers.contains(p.number.as_str())).then_some(
+                DetailIdentifier::ByNumber {
+                    set: &catalog.code,
+                    collector_number: &p.number,
+                },
+            )
+        }))
+        .filter(|identifier| seen.insert(*identifier))
+        .collect()
+}
+
+/// Refresh a partially cached set without loading its entire paper catalog.
+pub async fn fetch_cached_details(catalog: Catalog) -> Result<Catalog> {
+    let identifiers = cached_detail_identifiers(&catalog);
+    ensure!(
+        !identifiers.is_empty(),
+        "no cached paper printings to refresh"
+    );
+    let client = client()?;
+    let mut printings = Vec::new();
+    let mut seen = HashSet::new();
+    for batch in identifiers.chunks(COLLECTION_REQUEST_SIZE) {
+        let response = send_scryfall(
+            client
+                .post(format!("{SCRYFALL_CARDS}/collection"))
+                .json(&serde_json::json!({ "identifiers": batch })),
+        )
+        .await?
+        .error_for_status()?;
+        let result: CollectionResponse =
+            serde_json::from_slice(&read_bounded(response, 8_000_000).await?)?;
+        printings.extend(
+            result
+                .data
+                .into_iter()
+                .filter_map(Card::paper_printing)
+                .map(|card| card.printing)
+                .filter(|p| p.set == catalog.code && seen.insert(p.id.clone())),
+        );
+    }
+    // The store only updates matching cached IDs. The extra English rows
+    // supply missing Oracle and price metadata for exact localized matches.
+    resolve_market_ids(&mut printings);
+    fill_missing_oracle_text(&mut printings);
+    Ok(Catalog {
+        code: catalog.code,
+        name: catalog.name,
+        printings,
+    })
 }
 
 #[derive(Deserialize)]
@@ -398,6 +484,42 @@ pub async fn find_printing(id: uuid::Uuid) -> Result<CardMatch> {
     card.paper_printing().context("not a paper printing")
 }
 
+/// Localized Scryfall rows can omit the Cardmarket product. Only use the
+/// English row for the exact same paper printing, never another number.
+pub async fn resolve_marketplace_product(printing: &Printing) -> Result<Option<u64>> {
+    if let Some(id) = printing.marketplace_id {
+        return Ok(Some(id));
+    }
+    if printing.lang == "en"
+        || printing.is_manual()
+        || printing.set.is_empty()
+        || printing.number.is_empty()
+    {
+        return Ok(None);
+    }
+    let mut url = Url::parse(SCRYFALL_CARDS)?;
+    url.path_segments_mut()
+        .map_err(|()| anyhow::anyhow!("invalid cards URL"))?
+        .extend([printing.set.as_str(), printing.number.as_str(), "en"]);
+    let response = request_scryfall(&client()?, url).await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let card: Card =
+        serde_json::from_slice(&read_bounded(response.error_for_status()?, 100_000).await?)?;
+    Ok(matching_marketplace_product(printing, &card))
+}
+
+fn matching_marketplace_product(printing: &Printing, english: &Card) -> Option<u64> {
+    (english.lang == "en"
+        && english.set == printing.set
+        && english.collector_number == printing.number
+        && english.name == printing.name
+        && english.games.iter().any(|g| g == "paper"))
+    .then_some(english.cardmarket_id)
+    .flatten()
+}
+
 pub async fn fetch_catalog(input: String) -> Result<Catalog> {
     let code = input.trim().to_ascii_lowercase();
     ensure!(
@@ -547,8 +669,7 @@ pub struct Quote {
     pub cents: i64,
 }
 
-pub async fn fetch_prices(ids: HashSet<u64>) -> Result<PriceSnapshot> {
-    ensure!(!ids.is_empty(), "no mapped products");
+pub async fn fetch_prices() -> Result<PriceSnapshot> {
     let response = client()?
         .get(CARDMARKET)
         .header("Accept", "application/json")
@@ -559,10 +680,10 @@ pub async fn fetch_prices(ids: HashSet<u64>) -> Result<PriceSnapshot> {
         trusted(response.url(), "downloads.s3.cardmarket.com"),
         "unexpected price guide source"
     );
-    parse_guide(&read_bounded(response, 55_000_000).await?, &ids)
+    parse_guide(&read_bounded(response, 55_000_000).await?)
 }
 
-fn parse_guide(bytes: &[u8], ids: &HashSet<u64>) -> Result<PriceSnapshot> {
+fn parse_guide(bytes: &[u8]) -> Result<PriceSnapshot> {
     let guide: Guide = serde_json::from_slice(bytes)?;
     let date = guide
         .created_at
@@ -580,11 +701,7 @@ fn parse_guide(bytes: &[u8], ids: &HashSet<u64>) -> Result<PriceSnapshot> {
         .to_owned();
     ensure!(!guide.price_guides.is_empty(), "empty price guide");
     let mut quotes = vec![];
-    for p in guide
-        .price_guides
-        .into_iter()
-        .filter(|p| ids.contains(&p.id_product))
-    {
+    for p in guide.price_guides {
         for (finish, raw) in [("nonfoil", p.trend), ("foil", p.foil)] {
             if let Some(raw) = raw.filter(|v| v.is_finite() && *v >= 0.01 && *v <= 100_000_000.0) {
                 #[expect(
@@ -600,12 +717,81 @@ fn parse_guide(bytes: &[u8], ids: &HashSet<u64>) -> Result<PriceSnapshot> {
             }
         }
     }
+    ensure!(
+        !quotes.is_empty(),
+        "price guide contains no valid trend quotes"
+    );
     Ok(PriceSnapshot { date, quotes })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_refresh_requests_unique_cached_ids_and_only_missing_english_references() -> Result<()>
+    {
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "00000000-0000-4000-8000-000000000001", "set": "demo", "number": "1",
+                 "name": "Lantern", "lang": "de", "finishes": ["nonfoil"]},
+                {"id": "00000000-0000-4000-8000-000000000002", "set": "demo", "number": "1",
+                 "name": "Lantern", "lang": "ja", "finishes": ["nonfoil"]},
+                {"id": "00000000-0000-4000-8000-000000000003", "set": "demo", "number": "2",
+                 "name": "Bell", "lang": "en", "finishes": ["nonfoil"]},
+                {"id": "00000000-0000-4000-8000-000000000004", "set": "demo", "number": "2",
+                 "name": "Bell", "lang": "de", "finishes": ["nonfoil"]},
+                {"id": "manual:3", "set": "demo", "number": "3",
+                 "name": "Kite", "lang": "de", "finishes": ["nonfoil"]}
+            ]
+        }))?;
+        let ids = cached_detail_identifiers(&catalog);
+        assert_eq!(ids.chunks(COLLECTION_REQUEST_SIZE).count(), 1);
+        assert_eq!(
+            serde_json::to_value(ids)?,
+            serde_json::json!([
+                {"id":"00000000-0000-4000-8000-000000000001"},
+                {"id":"00000000-0000-4000-8000-000000000002"},
+                {"id":"00000000-0000-4000-8000-000000000003"},
+                {"id":"00000000-0000-4000-8000-000000000004"},
+                {"set":"demo", "collector_number":"1"}
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn collection_response_has_no_pagination_fields() -> Result<()> {
+        let response: CollectionResponse = serde_json::from_value(serde_json::json!({
+            "object": "list", "not_found": [], "data": [{
+                "id": "de-12", "set": "demo", "set_name": "Paper Garden", "collector_number": "12",
+                "name": "Paper Lantern", "lang": "de", "games": ["paper"],
+                "finishes": ["nonfoil", "foil"]
+            }]
+        }))?;
+        assert_eq!(
+            response.data.first().map(|card| card.lang.as_str()),
+            Some("de")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn localized_price_uses_only_the_matching_english_paper_printing() -> Result<()> {
+        let printing: Printing = serde_json::from_value(serde_json::json!({
+            "id": "de-12", "set": "demo", "number": "12", "name": "Paper Lantern",
+            "lang": "de", "finishes": ["nonfoil", "foil"]
+        }))?;
+        let mut english: Card = serde_json::from_value(serde_json::json!({
+            "id": "en-12", "set": "demo", "set_name": "Paper Garden", "collector_number": "12",
+            "name": "Paper Lantern", "lang": "en", "games": ["paper"],
+            "finishes": ["nonfoil", "foil"], "cardmarket_id": 42
+        }))?;
+        assert_eq!(matching_marketplace_product(&printing, &english), Some(42));
+        english.collector_number = "12a".into();
+        assert_eq!(matching_marketplace_product(&printing, &english), None);
+        Ok(())
+    }
 
     #[test]
     fn new_card_search_uses_plain_name_and_lists_physical_localizations() -> Result<()> {
@@ -809,14 +995,19 @@ mod tests {
           {"idProduct":22,"trend":0,"trend-foil":null},
           {"idProduct":23,"trend":90,"trend-foil":10}
         ]}"#;
-        let s = parse_guide(data, &HashSet::from([19, 22])).unwrap();
+        let s = parse_guide(data).unwrap();
         assert_eq!(s.date, "2026-01-02");
         assert_eq!(
             s.quotes
                 .iter()
                 .map(|q| (q.id, q.finish, q.cents))
                 .collect::<Vec<_>>(),
-            vec![(19, "nonfoil", 119), (19, "foil", 405)]
+            vec![
+                (19, "nonfoil", 119),
+                (19, "foil", 405),
+                (23, "nonfoil", 9000),
+                (23, "foil", 1000)
+            ]
         );
     }
 
@@ -829,15 +1020,15 @@ mod tests {
             .unwrap()
             .block_on(async {
                 let c = fetch_catalog("dsk".into()).await.unwrap();
-                let ids = c
+                let ids: HashSet<_> = c
                     .printings
                     .iter()
                     .filter_map(|p| p.marketplace_id)
                     .collect();
                 assert!(c.printings.iter().any(|p| p.lang == "ja"));
                 assert!(c.printings.iter().any(|p| p.lang == "de"));
-                let quotes = fetch_prices(ids).await.unwrap();
-                assert!(!quotes.quotes.is_empty());
+                let quotes = fetch_prices().await.unwrap();
+                assert!(quotes.quotes.iter().any(|q| ids.contains(&q.id)));
                 println!(
                     "{}: {} printings, {} quotes as of {}",
                     c.code,

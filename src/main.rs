@@ -22,9 +22,8 @@ use sleeveleaf::{
         Rarity, language_key, normalize,
     },
     i18n::I18n,
-    receive,
-    sources::{self, PriceSnapshot},
-    store::{self, DetailConflict, DetailField, DetailRefresh, SavedSet, Store},
+    receive, sources,
+    store::{self, DetailConflict, DetailField, DetailRefresh, SavedPrices, SavedSet, Store},
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -100,6 +99,31 @@ fn finish_badge(finish: &str) -> Option<(Badge, &'static str)> {
         "etched" => Some((Badge::Etched, "etched")),
         _ => None,
     }
+}
+
+fn printing_badges(p: &Printing) -> impl Iterator<Item = (Badge, &'static str)> + '_ {
+    let colors = p.colors.as_deref().into_iter().flat_map(|colors| {
+        colors
+            .is_empty()
+            .then_some((Badge::Color(None), "color-colorless"))
+            .into_iter()
+            .chain(
+                colors
+                    .iter()
+                    .copied()
+                    .map(|c| (Badge::Color(Some(c)), color_label(c))),
+            )
+    });
+    p.rarity
+        .map(|r| (Badge::Rarity(r), rarity_label(r)))
+        .into_iter()
+        .chain(
+            p.card_types
+                .iter()
+                .copied()
+                .map(|t| (Badge::Type(t), type_label(t))),
+        )
+        .chain(colors)
 }
 
 fn type_filter_label(filter: TypeFilter) -> &'static str {
@@ -239,7 +263,7 @@ enum Message {
     ConfirmDiscard,
     CopyQty(Entry, bool),
     TogglePrices(bool),
-    Prices(Result<PriceSnapshot, String>),
+    Prices(Result<Option<SavedPrices>, String>),
     Tick,
     CheckInventory,
     Address(String),
@@ -264,8 +288,6 @@ impl std::fmt::Debug for View {
         })
     }
 }
-
-type Prices = HashMap<(u64, String), (i64, String)>;
 
 struct RefreshReview {
     fetched: Catalog,
@@ -326,7 +348,7 @@ struct App {
     draft_discard: bool,
     prices_on: bool,
     prices_loading: bool,
-    prices: Prices,
+    prices: SavedPrices,
     addresses: Vec<String>,
     address: Option<String>,
     pairing_busy: bool,
@@ -642,15 +664,6 @@ impl App {
         if !self.prices_on || self.prices_loading {
             return Task::none();
         }
-        let ids: HashSet<_> = self
-            .sets
-            .iter()
-            .flat_map(|s| &s.catalog.printings)
-            .filter_map(|p| p.marketplace_id)
-            .collect();
-        if ids.is_empty() {
-            return Task::none();
-        }
         let seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -659,8 +672,18 @@ impl App {
         match self.db.as_mut().map(|db| db.reserve_price_sync(now)) {
             Some(Ok(true)) => {
                 self.prices_loading = true;
+                let path = self.db_path.clone();
                 Task::perform(
-                    async move { sources::fetch_prices(ids).await.map_err(|e| e.to_string()) },
+                    async move {
+                        let refresh = async {
+                            let snapshot = sources::fetch_prices().await?;
+                            tokio::task::spawn_blocking(move || {
+                                Store::open_existing(&path, true)?.finish_price_sync(&snapshot)
+                            })
+                            .await?
+                        };
+                        refresh.await.map_err(|error| error.to_string())
+                    },
                     Message::Prices,
                 )
             }
@@ -856,6 +879,17 @@ impl App {
                 self.loading = true;
                 self.notice = Some("filter-refreshing");
                 return match printing_id {
+                    None if !self.album_complete() => {
+                        let cached = catalog.clone();
+                        Task::perform(
+                            async move {
+                                sources::fetch_cached_details(cached)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            },
+                            Message::CardDetailsRefreshed,
+                        )
+                    }
                     None => Self::fetch_set(catalog.code.clone(), Message::CardDetailsRefreshed),
                     Some(id) => Task::perform(
                         async move {
@@ -1254,16 +1288,11 @@ impl App {
                     return Task::none();
                 }
                 match result {
-                    Ok(prices) => {
-                        if let Some(db) = &mut self.db {
-                            if db.save_prices(&prices).is_ok() {
-                                self.prices = db.prices().unwrap_or_default();
-                                self.notice = Some("price-success");
-                            } else {
-                                self.notice = Some("storage-error");
-                            }
-                        }
+                    Ok(Some(prices)) => {
+                        self.prices = prices;
+                        self.notice = Some("price-success");
                     }
+                    Ok(None) => {}
                     Err(e) => {
                         eprintln!("Price update: {e}");
                         self.notice = Some("price-error");
@@ -1832,9 +1861,6 @@ impl App {
             return None;
         }
         let unavailable = || Some(self.l.t("summary-value-unavailable"));
-        if self.prices.is_empty() {
-            return unavailable();
-        }
         let products: HashMap<_, _> = printings
             .filter_map(|p| Some((p.id.as_str(), p.marketplace_id?)))
             .collect();
@@ -1843,8 +1869,8 @@ impl App {
         for copy in &self.copies {
             let Some(unit) = products
                 .get(copy.printing_id.as_str())
-                .and_then(|&id| self.prices.get(&(id, copy.finish.clone())))
-                .and_then(|&(cents, _)| u128::try_from(cents).ok())
+                .and_then(|&id| self.prices.quote(id, &copy.finish))
+                .and_then(|(cents, _)| u128::try_from(cents).ok())
             else {
                 continue;
             };
@@ -2602,10 +2628,17 @@ impl App {
     }
 
     fn detail_price(&self, p: &Printing) -> Option<(i64, &str)> {
-        let (cents, date) = self
-            .prices
-            .get(&(p.marketplace_id?, self.detail_finish.clone()))?;
-        Some((*cents, date))
+        self.prices.quote(p.marketplace_id?, &self.detail_finish)
+    }
+
+    fn trend_quote_view(&self, cents: i64, date: &str) -> Element<'_, Message> {
+        let amount = format!("{}.{:02}", cents / 100, cents % 100);
+        column![
+            text(self.fmt("price-eur", &[("amount", amount)])).size(23),
+            text(self.fmt("price-trend-date", &[("date", date.into())])).size(11),
+        ]
+        .spacing(2)
+        .into()
     }
 
     fn detail_printing(&self) -> Option<(&Catalog, &Printing)> {
@@ -2770,29 +2803,7 @@ impl App {
             .into_iter()
             .flatten()
             .copied();
-        let colors = p.colors.as_deref().into_iter().flat_map(|colors| {
-            colors
-                .is_empty()
-                .then_some((Badge::Color(None), "color-colorless"))
-                .into_iter()
-                .chain(
-                    colors
-                        .iter()
-                        .copied()
-                        .map(|c| (Badge::Color(Some(c)), color_label(c))),
-                )
-        });
-        let badges = p
-            .rarity
-            .map(|r| (Badge::Rarity(r), rarity_label(r)))
-            .into_iter()
-            .chain(
-                p.card_types
-                    .iter()
-                    .copied()
-                    .map(|t| (Badge::Type(t), type_label(t))),
-            )
-            .chain(colors)
+        let badges = printing_badges(p)
             .chain(finish_badge(&self.detail_finish))
             .map(|(badge, label)| self.badge(badge, label));
         let tags = factions.fold(
@@ -2862,14 +2873,10 @@ impl App {
         });
         let right = copies_view
             .push_maybe(self.detail_note_view())
-            .push_maybe(self.detail_price(p).map(|(cents, date)| {
-                let amount = format!("{}.{:02}", cents / 100, cents % 100);
-                column![
-                    text(self.fmt("price-eur", &[("amount", amount)])).size(23),
-                    text(self.fmt("price-trend-date", &[("date", date.into())])).size(11),
-                ]
-                .spacing(2)
-            }))
+            .push_maybe(
+                self.detail_price(p)
+                    .map(|(cents, date)| self.trend_quote_view(cents, date)),
+            )
             .push_maybe(self.detail_faction_editor(c, p))
             .spacing(8)
             .width(Length::Fill);
@@ -2956,6 +2963,7 @@ fn make_qr(pairing: &receive::Pairing) -> Option<image::Handle> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sleeveleaf::sources::PriceSnapshot;
 
     #[test]
     fn first_card_can_be_added_manually_without_a_set_or_catalog() -> anyhow::Result<()> {
@@ -3002,6 +3010,154 @@ mod tests {
         let _ = app.update(Message::InspectCollection(String::new(), id, "foil".into()));
         assert_eq!(app.view, View::Details);
         let _ = app.view();
+        Ok(())
+    }
+
+    #[test]
+    fn printing_lookup_keeps_the_chosen_finish_and_its_own_collection_entry() -> anyhow::Result<()>
+    {
+        use card_search::Action;
+        use sources::{CardMatch, PrintingPage};
+
+        let tmp = tempfile::tempdir()?;
+        let (mut app, _) = App::open_at(
+            tmp.path().join("collection.sqlite3"),
+            tmp.path().join("art"),
+            true,
+        );
+        let printing: Printing = serde_json::from_value(serde_json::json!({
+            "id": "de-12", "set": "demo", "number": "12", "name": "Paper Lantern",
+            "printed_name": "Papierlaterne", "lang": "de", "finishes": ["nonfoil", "foil"]
+        }))?;
+        let lookup = |app: &mut App| {
+            let _ = app.update(Message::View(View::FindCard));
+            let _ = app.update(Message::Card(Action::Query("Papierlaterne".into())));
+            let _ = app.update(Message::Card(Action::Results(
+                "Papierlaterne".into(),
+                1,
+                Ok(PrintingPage {
+                    cards: vec![CardMatch {
+                        set_name: "Paper Garden".into(),
+                        printing: printing.clone(),
+                    }],
+                    has_more: false,
+                }),
+            )));
+        };
+        lookup(&mut app);
+        let _ = app.update(Message::Card(Action::Select("de-12".into())));
+        let _ = app.update(Message::Card(Action::Finish("etched".into())));
+        assert_eq!(app.notice, Some("finish-not-available"));
+        assert!(app.copies.is_empty());
+
+        for (finish, quantity) in [("foil", 2), ("nonfoil", 1)] {
+            lookup(&mut app);
+            let _ = app.view();
+            let _ = app.update(Message::Card(Action::Select("de-12".into())));
+            let _ = app.view();
+            if quantity == 2 {
+                let _ = app.update(Message::Card(Action::Finish("foil".into())));
+                let _ = app.update(Message::Card(Action::Quantity(true)));
+            }
+            let _ = app.update(Message::Card(Action::Save));
+            assert_eq!(app.notice, Some("printing-saved"));
+            assert!(app.copies.iter().any(|e| e.finish == finish
+                && e.quantity == quantity
+                && e.printing_id == "de-12"
+                && e.language == "de"));
+        }
+        let mut rows: Vec<_> = app
+            .collection_cards()
+            .into_iter()
+            .map(|r| (r.finish, r.quantity))
+            .collect();
+        rows.sort();
+        assert_eq!(rows, [("foil", 2), ("nonfoil", 1)]);
+        Ok(())
+    }
+
+    #[test]
+    fn changing_the_printing_changes_the_saved_copy_language() -> anyhow::Result<()> {
+        use card_search::Action;
+        use sources::{CardMatch, PrintingPage};
+
+        let tmp = tempfile::tempdir()?;
+        let (mut app, _) = App::open_at(
+            tmp.path().join("collection.sqlite3"),
+            tmp.path().join("art"),
+            true,
+        );
+        let english: Printing = serde_json::from_value(serde_json::json!({
+            "id": "en-12", "set": "demo", "number": "12", "name": "Paper Lantern",
+            "lang": "en", "finishes": ["nonfoil", "foil"]
+        }))?;
+        let german = Printing {
+            id: "de-12".into(),
+            lang: "de".into(),
+            printed_name: Some("Papierlaterne".into()),
+            ..english.clone()
+        };
+        let query = "Paper Lantern";
+        let _ = app.update(Message::Card(Action::Query(query.into())));
+        let _ = app.update(Message::Card(Action::Results(
+            query.into(),
+            1,
+            Ok(PrintingPage {
+                cards: [english, german]
+                    .into_iter()
+                    .map(|printing| CardMatch {
+                        set_name: "Paper Garden".into(),
+                        printing,
+                    })
+                    .collect(),
+                has_more: false,
+            }),
+        )));
+        let _ = app.update(Message::Card(Action::Select("en-12".into())));
+        let _ = app.update(Message::Card(Action::ChangePrinting));
+        let _ = app.update(Message::Card(Action::Select("de-12".into())));
+        let _ = app.update(Message::Card(Action::Finish("foil".into())));
+        let _ = app.update(Message::Card(Action::Save));
+
+        let [copy] = app.copies.as_slice() else {
+            anyhow::bail!("expected exactly one saved copy");
+        };
+        assert_eq!(
+            (
+                copy.printing_id.as_str(),
+                copy.language.as_str(),
+                copy.finish.as_str()
+            ),
+            ("de-12", "de", "foil")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lookup_and_detail_badges_distinguish_unknown_metadata_from_colorless() -> anyhow::Result<()>
+    {
+        let mut p: Printing = serde_json::from_value(serde_json::json!({
+            "id": "demo-1", "set": "demo", "number": "1", "name": "Paper Lantern",
+            "lang": "en", "finishes": ["nonfoil"]
+        }))?;
+        assert_eq!(printing_badges(&p).count(), 0);
+        p.rarity = Some(Rarity::Rare);
+        p.card_types = vec![CardType::Artifact, CardType::Creature];
+        p.colors = Some(vec![CardColor::Black, CardColor::Blue]);
+        assert_eq!(
+            printing_badges(&p)
+                .map(|(badge, _)| badge)
+                .collect::<Vec<_>>(),
+            [
+                Badge::Rarity(Rarity::Rare),
+                Badge::Type(CardType::Artifact),
+                Badge::Type(CardType::Creature),
+                Badge::Color(Some(CardColor::Black)),
+                Badge::Color(Some(CardColor::Blue)),
+            ]
+        );
+        p.colors = Some(vec![]);
+        assert!(printing_badges(&p).any(|(badge, _)| badge == Badge::Color(None)));
         Ok(())
     }
 
@@ -3107,6 +3263,73 @@ mod tests {
         assert_eq!(app.view, View::Details);
         assert_eq!(app.detail_back, View::Collection);
         let _ = app.view();
+        Ok(())
+    }
+
+    #[test]
+    fn marketplace_lookup_can_finish_after_saving_a_localized_foil() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use card_search::Action;
+        use sources::{CardMatch, PrintingPage, Quote};
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut db = Store::open(&path)?;
+        db.set_setting("price-sync", "on")?;
+        db.save_prices(&PriceSnapshot {
+            date: "2001-01-01".into(),
+            quotes: vec![
+                Quote {
+                    id: 42,
+                    finish: "nonfoil",
+                    cents: 129,
+                },
+                Quote {
+                    id: 42,
+                    finish: "foil",
+                    cents: 699,
+                },
+            ],
+        })?;
+        // Simulate today's attempt so the app test never schedules a guide download.
+        db.set_setting("last-price-attempt", &i64::MAX.to_string())?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let printing: Printing = serde_json::from_value(serde_json::json!({
+            "id": "de-12", "set": "demo", "number": "12", "name": "Paper Lantern",
+            "lang": "de", "finishes": ["nonfoil", "foil"]
+        }))?;
+        let _ = app.update(Message::View(View::FindCard));
+        let _ = app.update(Message::Card(Action::Query("Paper Lantern".into())));
+        let _ = app.update(Message::Card(Action::Results(
+            "Paper Lantern".into(),
+            1,
+            Ok(PrintingPage {
+                cards: vec![CardMatch {
+                    set_name: "Paper Garden".into(),
+                    printing,
+                }],
+                has_more: false,
+            }),
+        )));
+        let _ = app.update(Message::Card(Action::Select("de-12".into())));
+        let _ = app.update(Message::Card(Action::Finish("foil".into())));
+        let _ = app.view();
+        let _ = app.update(Message::Card(Action::Save));
+        assert_eq!(app.view, View::Collection);
+        let _ = app.update(Message::Card(Action::MarketplaceProduct(
+            "demo".into(),
+            "de-12".into(),
+            Some(42),
+        )));
+        let _ = app.update(Message::InspectCollection(
+            "demo".into(),
+            "de-12".into(),
+            "foil".into(),
+        ));
+        let (_, printing) = app.detail_printing().context("saved localized printing")?;
+        assert_eq!(app.detail_price(printing), Some((699, "2001-01-01")));
+        assert_eq!(app.copies.len(), 1);
+        assert_eq!(app.copies[0].finish, "foil");
         Ok(())
     }
 

@@ -1,8 +1,8 @@
 use crate::{
     album::{self, ColorFilter, FactionFilter, Filters, Scope, TypeFilter},
     catalog::{Batch, Catalog, Entry, ManualCard, Printing, Rarity, normalize},
-    sources::{self, CardMatch},
-    store::{MAX_BATCH, Receipt, Store},
+    sources::{self, CardMatch, PrintingPage},
+    store::{MAX_BATCH, Receipt, SavedPrices, Store},
 };
 use anyhow::{Context, Result, ensure};
 use rmcp::{
@@ -146,24 +146,24 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Look up physical card printings by name on Scryfall, without selecting a set or changing the collection. Pick a printing using its set, collector number, and language.",
+        description = "Look up physical card printings by name on Scryfall without changing the collection. Includes supported finishes, known card metadata, and cached Cardmarket Trend prices when price sync is enabled.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn find_printings(&self, Parameters(input): Parameters<FindPrintings>) -> CallToolResult {
         match sources::find_printings(&input.name, input.page).await {
-            Ok(result) => CallToolResult::structured(json!({
-                "page": input.page,
-                "has_more": result.has_more,
-                "printings": result.cards.into_iter().map(|card| {
-                    let p = card.printing;
-                    json!({
-                        "printing_id": p.id, "set": p.set, "set_name": card.set_name,
-                        "collector_number": p.number, "name": p.name, "printed_name": p.printed_name,
-                        "language": p.lang, "finishes": p.finishes,
-                        "artists": p.artists, "release_year": p.release_year,
-                    })
-                }).collect::<Vec<_>>(),
-            })),
+            Ok(result) => {
+                let path = self.db.clone();
+                let prices = tokio::task::spawn_blocking(move || {
+                    let db = Store::open_existing(&path, false).ok()?;
+                    (db.setting("price-sync").ok()?.as_deref() == Some("on"))
+                        .then(|| db.prices().ok())
+                        .flatten()
+                })
+                .await
+                .ok()
+                .flatten();
+                CallToolResult::structured(printing_results(input.page, result, prices.as_ref()))
+            }
             Err(error) => tool_error(error),
         }
     }
@@ -313,6 +313,36 @@ impl Mcp {
             Err(_) => CallToolResult::error(vec![ContentBlock::text("Collection task failed")]),
         }
     }
+}
+
+fn printing_results(page: u32, result: PrintingPage, prices: Option<&SavedPrices>) -> Value {
+    let printings: Vec<_> = result
+        .cards
+        .into_iter()
+        .map(|card| {
+            let p = card.printing;
+            let mut fields = json!({
+                "printing_id": p.id, "set": p.set, "set_name": card.set_name,
+                "collector_number": p.number, "name": p.name, "printed_name": p.printed_name,
+                "language": p.lang, "finishes": p.finishes,
+                "rarity": p.rarity, "card_types": p.card_types, "colors": p.colors,
+                "artists": p.artists, "release_year": p.release_year,
+            });
+            if let Some((prices, product)) = prices.zip(p.marketplace_id) {
+                let quotes: Vec<_> = p.finishes.iter().filter_map(|finish| {
+                    let (cents, date) = prices.quote(product, finish)?;
+                    Some(json!({"finish": finish, "cents": cents, "currency": "EUR", "date": date}))
+                }).collect();
+                if !quotes.is_empty()
+                    && let Some(row) = fields.as_object_mut()
+                {
+                    row.insert("cardmarket_trend".into(), json!(quotes));
+                }
+            }
+            fields
+        })
+        .collect();
+    json!({ "page": page, "has_more": result.has_more, "printings": printings })
 }
 
 fn receipt_json(id: Uuid, receipt: Receipt) -> Value {
@@ -954,6 +984,94 @@ mod tests {
             assert_eq!(db.copies()?.len(), 4);
             Ok(())
         })
+    }
+
+    #[test]
+    fn find_printings_returns_known_badge_metadata_and_available_finishes() -> Result<()> {
+        let make = |printing: Printing| CardMatch {
+            set_name: "Paper Garden".into(),
+            printing,
+        };
+        let catalog = fixture::catalog();
+        let mut colorless = catalog.printing("en-47a").context("fixture")?.clone();
+        colorless.finishes = vec!["nonfoil".into(), "foil".into()];
+        colorless.rarity = Some(Rarity::Rare);
+        colorless.card_types = vec![CardType::Artifact, CardType::Creature];
+        colorless.colors = Some(vec![]);
+        let mut unknown = catalog.printing("de-47a").context("fixture")?.clone();
+        unknown.rarity = None;
+        unknown.card_types.clear();
+        unknown.colors = None;
+        let result = printing_results(
+            2,
+            PrintingPage {
+                cards: vec![make(colorless), make(unknown)],
+                has_more: true,
+            },
+            None,
+        );
+        assert_eq!(result["page"], 2);
+        assert_eq!(result["has_more"], true);
+        let first = &result["printings"][0];
+        assert_eq!(first["finishes"], json!(["nonfoil", "foil"]));
+        assert_eq!(first["rarity"], "rare");
+        assert_eq!(first["card_types"], json!(["artifact", "creature"]));
+        assert_eq!(first["colors"], json!([]));
+        let second = &result["printings"][1];
+        assert!(second["rarity"].is_null());
+        assert_eq!(second["card_types"], json!([]));
+        assert!(second["colors"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn find_printings_only_exposes_saved_quotes_for_offered_finishes() -> Result<()> {
+        use crate::sources::{PriceSnapshot, Quote};
+
+        let mut db = Store::open(std::path::Path::new(":memory:"))?;
+        db.save_prices(&PriceSnapshot {
+            date: "2001-01-02".into(),
+            quotes: vec![
+                Quote {
+                    id: 19,
+                    finish: "nonfoil",
+                    cents: 100,
+                },
+                Quote {
+                    id: 19,
+                    finish: "foil",
+                    cents: 500,
+                },
+            ],
+        })?;
+        let mut printing = fixture::catalog()
+            .printing("en-47a")
+            .context("fixture")?
+            .clone();
+        printing.finishes = vec!["foil".into()];
+        printing.marketplace_id = Some(19);
+        let result = PrintingPage {
+            cards: vec![CardMatch {
+                set_name: "Paper Garden".into(),
+                printing,
+            }],
+            has_more: false,
+        };
+        let without_prices = printing_results(1, result.clone(), None);
+        assert!(
+            without_prices["printings"][0]
+                .get("cardmarket_trend")
+                .is_none()
+        );
+        let prices = db.prices()?;
+        let with_prices = printing_results(1, result, Some(&prices));
+        assert_eq!(
+            with_prices["printings"][0]["cardmarket_trend"],
+            json!([
+                {"finish":"foil", "cents":500, "currency":"EUR", "date":"2001-01-02"}
+            ])
+        );
+        Ok(())
     }
 
     #[test]

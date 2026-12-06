@@ -17,9 +17,14 @@ On Windows use an MSVC Rust toolchain. On macOS install Xcode Command Line Tools
 On Linux a working Wayland or X11 desktop is required. The album follows the
 system light or dark theme.
 
-1. On the first screen, search by card name. Pick the printing by set,
-   collector number, and language, review the language, finish and quantity,
-   then choose **Add to collection**. Searching for new printings requires
+1. On the first screen, search by card name. Find the printing by set,
+   collector number, and language. Results include icons for known rarity,
+   types, and colors. The selected printing determines the copy's language.
+   To switch languages, choose **Change printing** and select another result.
+   Use the **Foil** switch when the printing has both ordinary and Foil
+   copies, or select a finish if the choices include Etched. If price sync is
+   enabled, review the saved Cardmarket Trend for the selected finish. Then choose
+   **Add to collection**. Searching for new printings requires
    Internet access. The **Collection** screen keeps purchases and pulls
    together regardless of set. Use **Add cards** to look up another printing.
    The collection uses the same gallery, search, and card filters as a set
@@ -79,6 +84,9 @@ or the icon in **Settings → Card data** to refresh the saved printings of the
 current set. Refresh fills missing details immediately and asks before
 replacing a saved value that differs. It does not change owned copies or
 custom faction labels. Unknown artist credits and release years stay unset.
+For a partially loaded set, refresh requests only cached printings and any
+matching English references in batches. Adding a batch from a loaded set,
+including an Android import, does not request card metadata from Scryfall.
 These details are not part of the Android sync index.
 
 The database and image cache follow per-user system directories. Saved copies
@@ -115,7 +123,12 @@ already open desktop window picks up newly added copies automatically.
 - **`find_printings`** looks up a plain card `name` on Scryfall without
   requiring a set or changing the collection. Pick a printing using its
   `set`, collector number, language, and supported finishes. If `has_more`
-  is true, pass the next `page`. This tool requires a connection.
+  is true, pass the next `page`. Results also include `rarity`, `card_types`,
+  and `colors`. An unknown rarity or colors value is `null`, while `[]`
+  for colors means colorless. When price sync is enabled, `cardmarket_trend`
+  may include locally saved quotes with `finish`, EUR `cents`, `currency`,
+  and guide `date`. The tool does not refresh the price guide. It requires a
+  connection for the printing search.
 - **`add_printing`** saves one reviewed printing and its copies without
   loading a full set. Pass `set`, a new UUID as `batch_id`, and an `entry`
   with `printing_id`, actual `language`, `finish` and `quantity`. An
@@ -170,8 +183,9 @@ Release year is metadata only.
 
 Settings → **Sync Cardmarket prices** is off by default. When on, the open
 application attempts one update per 24 hours. Sleeveleaf uses the public
-Cardmarket Magic price guide and stores the source date, product ID, finish
-and euro cents locally. A missing quote is not zero. Trend is a reference for
+Cardmarket Magic price guide and keeps only the latest successful guide
+locally, including quotes for cards not yet in the collection. Adding copies
+does not download the guide again. A missing quote is not zero. Trend is a reference for
 the printing and finish, not a quotation for a particular language, condition
 or seller. Disabling sync keeps prior quotes and stops future requests.
 Next to the copy count, **Collection** shows the total estimated value using

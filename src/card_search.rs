@@ -1,7 +1,10 @@
-use super::{App, Choice, Message, OptionalChild, View};
+use super::{App, Choice, Message, OptionalChild, View, card_surface, printing_badges};
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{Column, button, column, container, pick_list, row, scrollable, text, text_input},
+    widget::{
+        Column, Row, button, column, container, pick_list, row, scrollable, text, text_input,
+        toggler,
+    },
 };
 use sleeveleaf::{
     catalog::{Entry, ManualCard, ManualFinish, Printing, language_key},
@@ -64,8 +67,8 @@ pub(super) enum Action {
     Results(String, u32, Result<PrintingPage, String>),
     Select(String),
     ChangePrinting,
-    Language(String),
-    Finish(Choice),
+    MarketplaceProduct(String, String, Option<u64>),
+    Finish(String),
     Quantity(bool),
     Save,
 }
@@ -81,9 +84,9 @@ pub(super) struct CardSearch {
 
 struct Selection {
     card: CardMatch,
-    language: String,
     finish: String,
     quantity: u32,
+    marketplace_pending: bool,
 }
 
 impl App {
@@ -266,12 +269,20 @@ impl App {
                 }
             }
             Action::Select(id) => {
-                if let Some(card) = lookup
+                if let Some(mut card) = lookup
                     .results
                     .as_ref()
                     .and_then(|r| r.cards.iter().find(|c| c.printing.id == id))
                     .cloned()
                 {
+                    if card.printing.marketplace_id.is_none() {
+                        card.printing.marketplace_id = self
+                            .sets
+                            .iter()
+                            .find(|set| set.catalog.code == card.printing.set)
+                            .and_then(|set| set.catalog.printing(&card.printing.id))
+                            .and_then(|p| p.marketplace_id);
+                    }
                     let p = &card.printing;
                     let finish = p
                         .finishes
@@ -280,13 +291,33 @@ impl App {
                         .or_else(|| p.finishes.first())
                         .cloned()
                         .unwrap_or_default();
+                    let marketplace_pending =
+                        self.prices_on && p.marketplace_id.is_none() && p.lang != "en";
+                    let marketplace = if marketplace_pending {
+                        let printing = p.clone();
+                        Task::perform(
+                            async move {
+                                let product = sources::resolve_marketplace_product(&printing)
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                (printing.set, printing.id, product)
+                            },
+                            |(set, id, product)| {
+                                Message::Card(Action::MarketplaceProduct(set, id, product))
+                            },
+                        )
+                    } else {
+                        Task::none()
+                    };
                     lookup.selected = Some(Selection {
-                        language: p.lang.clone(),
                         finish,
                         card,
                         quantity: 1,
+                        marketplace_pending,
                     });
                     self.notice = None;
+                    return Task::batch([marketplace, self.schedule_prices()]);
                 }
             }
             Action::ChangePrinting => {
@@ -294,16 +325,48 @@ impl App {
                 self.notice = None;
                 return Self::focus_card_search();
             }
-            Action::Language(language) => {
-                if let Some(selection) = &mut lookup.selected {
-                    selection.language = language;
-                    self.notice = None;
+            Action::MarketplaceProduct(set, id, product) => {
+                if let Some(selection) = &mut lookup.selected
+                    && selection.card.printing.id == id
+                {
+                    selection.marketplace_pending = false;
+                    if self.prices_on
+                        && let Some(product) = product
+                    {
+                        selection
+                            .card
+                            .printing
+                            .marketplace_id
+                            .get_or_insert(product);
+                    }
+                }
+                if self.prices_on
+                    && let Some(product) = product
+                {
+                    if let Some(card) = lookup
+                        .results
+                        .as_mut()
+                        .and_then(|results| results.cards.iter_mut().find(|c| c.printing.id == id))
+                    {
+                        card.printing.marketplace_id.get_or_insert(product);
+                    }
+                    // This lookup may complete after Add to collection.
+                    if self.db.as_mut().is_some_and(|db| {
+                        db.fill_marketplace_id(&set, &id, product)
+                            .unwrap_or_default()
+                    }) {
+                        self.reload_inventory();
+                    }
                 }
             }
-            Action::Finish(choice) => {
+            Action::Finish(finish) => {
                 if let Some(selection) = &mut lookup.selected {
-                    selection.finish = choice.key;
-                    self.notice = None;
+                    if selection.card.printing.finishes.contains(&finish) {
+                        selection.finish = finish;
+                        self.notice = None;
+                    } else {
+                        self.notice = Some("finish-not-available");
+                    }
                 }
             }
             Action::Quantity(increase) => {
@@ -319,7 +382,7 @@ impl App {
                 let Some(selection) = &lookup.selected else {
                     return Task::none();
                 };
-                let Some(language) = language_key(&selection.language) else {
+                let Some(language) = language_key(&selection.card.printing.lang) else {
                     self.notice = Some("printing-save-error");
                     return Task::none();
                 };
@@ -361,8 +424,6 @@ impl App {
         .spacing(12);
         let content = if let Some(selection) = &lookup.selected {
             let p = &selection.card.printing;
-            let finishes = self.finish_choices(Some(&p.finishes));
-            let finish = finishes.iter().find(|f| f.key == selection.finish).cloned();
             content
                 .push(text(p.display_name()).size(24))
                 .push(text(self.printing_caption(
@@ -372,21 +433,7 @@ impl App {
                 )))
                 .push(
                     row![
-                        column![
-                            text(self.l.t("language")),
-                            text_input(&self.l.t("language"), &selection.language)
-                                .on_input(|s| Message::Card(Action::Language(s)))
-                                .padding(8)
-                        ]
-                        .spacing(4)
-                        .width(138),
-                        column![
-                            text(self.l.t("finish")),
-                            pick_list(finishes, finish, |choice| Message::Card(Action::Finish(
-                                choice
-                            )))
-                        ]
-                        .spacing(4),
+                        self.review_finish(selection),
                         column![
                             text(self.l.t("printing-quantity")),
                             row![
@@ -402,12 +449,13 @@ impl App {
                     .spacing(14)
                     .wrap(),
                 )
+                .push_maybe(self.review_price(selection))
                 .push(
                     row![
                         button(text(self.l.t("printing-save")))
                             .padding([9, 14])
                             .on_press_maybe(
-                                (language_key(&selection.language).is_some() && self.db.is_some())
+                                (language_key(&p.lang).is_some() && self.db.is_some())
                                     .then_some(Message::Card(Action::Save))
                             ),
                         self.quiet("printing-change", Message::Card(Action::ChangePrinting)),
@@ -437,22 +485,8 @@ impl App {
                 let rows = results
                     .cards
                     .iter()
-                    .fold(Column::new().spacing(4), |rows, card| {
-                        let p = &card.printing;
-                        rows.push(
-                            button(
-                                column![
-                                    text(p.display_name()).size(16),
-                                    text(self.printing_caption(&card.set_name, p, Some(&p.lang)))
-                                        .size(13),
-                                ]
-                                .spacing(3),
-                            )
-                            .width(Length::Fill)
-                            .style(button::secondary)
-                            .on_press(Message::Card(Action::Select(p.id.clone())))
-                            .padding([6, 9]),
-                        )
+                    .fold(Column::new().spacing(5), |rows, card| {
+                        rows.push(self.printing_result(card))
                     });
                 let pagination = row![
                     button(text(self.l.t("printing-prev"))).on_press_maybe(
@@ -485,6 +519,76 @@ impl App {
         };
         let content = content.push(actions).max_width(575);
         container(content).center(Length::Fill).into()
+    }
+
+    fn review_price(&self, selection: &Selection) -> Option<Element<'_, Message>> {
+        if !self.prices_on {
+            return None;
+        }
+        let quote = selection
+            .card
+            .printing
+            .marketplace_id
+            .and_then(|product| self.prices.quote(product, &selection.finish));
+        Some(match quote {
+            Some((cents, date)) => self.trend_quote_view(cents, date),
+            None => text(
+                self.l
+                    .t(if self.prices_loading || selection.marketplace_pending {
+                        "price-loading"
+                    } else {
+                        "printing-price-unavailable"
+                    }),
+            )
+            .size(13)
+            .into(),
+        })
+    }
+
+    fn printing_result<'a>(&'a self, card: &'a CardMatch) -> Element<'a, Message> {
+        let p = &card.printing;
+        let badges =
+            Row::with_children(printing_badges(p).map(|(badge, label)| self.badge(badge, label)))
+                .spacing(4);
+        button(
+            column![
+                row![text(p.display_name()).size(16).width(Length::Fill), badges,]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                text(self.printing_caption(&card.set_name, p, Some(&p.lang))).size(13),
+            ]
+            .spacing(3),
+        )
+        .width(Length::Fill)
+        .padding([6, 9])
+        .style(card_surface)
+        .on_press(Message::Card(Action::Select(p.id.clone())))
+        .into()
+    }
+
+    fn review_finish(&self, selection: &Selection) -> Element<'_, Message> {
+        let finishes = self.finish_choices(Some(&selection.card.printing.finishes));
+        let control: Element<'_, Message> = match finishes.as_slice() {
+            [ordinary, foil] if ordinary.key == "nonfoil" && foil.key == "foil" => {
+                toggler(selection.finish == "foil")
+                    .label(self.l.t("foil"))
+                    .on_toggle(|is_foil| {
+                        Message::Card(Action::Finish(
+                            if is_foil { "foil" } else { "nonfoil" }.into(),
+                        ))
+                    })
+                    .into()
+            }
+            [only] => text(only.label.clone()).into(),
+            _ => {
+                let selected = finishes.iter().find(|f| f.key == selection.finish).cloned();
+                pick_list(finishes, selected, |choice| {
+                    Message::Card(Action::Finish(choice.key))
+                })
+                .into()
+            }
+        };
+        column![text(self.l.t("finish")), control].spacing(4).into()
     }
 
     pub(super) fn printing_caption(
