@@ -139,6 +139,11 @@ Cardmarket Magic price guide and stores the source date, product ID, finish
 and euro cents locally. A missing quote is not zero. Trend is a reference for
 the printing and finish, not a quotation for a particular language, condition
 or seller. Disabling sync keeps prior quotes and stops future requests.
+Next to the copy count, **Collection** shows the total estimated value using
+the latest saved price guide. A set album shows the estimate for its own
+copies. Estimates are independent of search and filters. Copies without a
+quote for their finish are excluded, with coverage shown when the total is
+partial.
 
 ## Android companion
 

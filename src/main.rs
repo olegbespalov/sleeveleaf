@@ -1409,9 +1409,11 @@ impl App {
                 Some((row.catalog, row.reference_art)),
             )
         });
+        let value =
+            self.saved_value_label(summary, self.sets.iter().flat_map(|s| &s.catalog.printings));
         column![
             row![
-                text(self.summary_total(summary)).size(14),
+                self.summary_facts(None, summary, value),
                 space().width(Length::Fill),
                 self.action("add-cards", Message::View(View::FindCard)),
             ]
@@ -1672,9 +1674,87 @@ impl App {
         self.l.format("summary-copy-total", Some(&args))
     }
 
+    fn summary_facts(
+        &self,
+        lead: Option<String>,
+        summary: &CollectionSummary,
+        value: Option<String>,
+    ) -> Element<'_, Message> {
+        let facts = [lead, Some(self.summary_total(summary)), value];
+        Row::with_children(
+            facts
+                .into_iter()
+                .flatten()
+                .map(|fact| text(fact).size(14).into()),
+        )
+        .spacing(14)
+        .wrap()
+        .vertical_spacing(3)
+        .into()
+    }
+
+    fn saved_value_label<'a>(
+        &self,
+        summary: &CollectionSummary,
+        printings: impl Iterator<Item = &'a Printing>,
+    ) -> Option<String> {
+        if summary.copies == 0 {
+            return None;
+        }
+        let unavailable = || Some(self.l.t("summary-value-unavailable"));
+        if self.prices.is_empty() {
+            return unavailable();
+        }
+        let products: HashMap<_, _> = printings
+            .filter_map(|p| Some((p.id.as_str(), p.marketplace_id?)))
+            .collect();
+        let mut cents = 0_u128;
+        let mut priced = 0_u64;
+        for copy in &self.copies {
+            let Some(unit) = products
+                .get(copy.printing_id.as_str())
+                .and_then(|&id| self.prices.get(&(id, copy.finish.clone())))
+                .and_then(|&(cents, _)| u128::try_from(cents).ok())
+            else {
+                continue;
+            };
+            cents += unit * u128::from(copy.quantity);
+            priced += u64::from(copy.quantity);
+        }
+        if priced == 0 {
+            return unavailable();
+        }
+        let amount = self.fmt(
+            "price-eur",
+            &[("amount", format!("{}.{:02}", cents / 100, cents % 100))],
+        );
+        let label = if priced == summary.copies {
+            self.fmt("summary-value", &[("price", amount)])
+        } else {
+            self.fmt(
+                "summary-value-partial",
+                &[
+                    ("price", amount),
+                    ("priced", priced.to_string()),
+                    ("total", summary.copies.to_string()),
+                ],
+            )
+        };
+        Some(label)
+    }
+
     fn album<'a>(&'a self, c: &'a Catalog) -> Element<'a, Message> {
         let complete = self.album_complete();
         let (n, total) = album::set_progress(c, &self.owned_by_number);
+        let progress = if complete {
+            self.fmt(
+                "progress",
+                &[("owned", n.to_string()), ("total", total.to_string())],
+            )
+        } else {
+            self.l.t("partial-set")
+        };
+        let value = self.saved_value_label(&self.summary, c.printings.iter());
         let hero = row![
             column![
                 text(self.l.t("local-album")).size(12),
@@ -1684,21 +1764,7 @@ impl App {
                     c.name.clone()
                 })
                 .size(37),
-                row![
-                    text(if complete {
-                        self.fmt(
-                            "progress",
-                            &[("owned", n.to_string()), ("total", total.to_string())],
-                        )
-                    } else {
-                        self.l.t("partial-set")
-                    })
-                    .size(14),
-                    text(self.summary_total(&self.summary)).size(14),
-                ]
-                .spacing(14)
-                .wrap()
-                .vertical_spacing(3)
+                self.summary_facts(Some(progress), &self.summary, value),
             ]
             .spacing(4),
             space().width(Length::Fill),
@@ -2682,6 +2748,97 @@ mod tests {
         let _ = app.update(Message::InspectCollection("moon".into(), "moon-1".into()));
         assert_eq!(app.view, View::Details);
         assert_eq!(app.detail_back, View::Collection);
+        let _ = app.view();
+        Ok(())
+    }
+
+    #[test]
+    fn summary_values_saved_quotes_by_finish_and_counts_missing_copies() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        for (code, product, inventory) in [
+            (
+                "garden",
+                101,
+                vec![("nonfoil", 2), ("foil", 3), ("etched", 1)],
+            ),
+            ("moon", 202, vec![("nonfoil", 1)]),
+        ] {
+            let catalog: Catalog = serde_json::from_value(serde_json::json!({
+                "code": code, "name": code, "printings": [{
+                    "id": code, "set": code, "number": "1", "name": "Paper Card",
+                    "lang": "en", "marketplace_id": product, "finishes": ["nonfoil", "foil", "etched"],
+                }],
+            }))?;
+            store.cache_full_set(catalog.clone())?;
+            store.apply(
+                &catalog,
+                &Batch {
+                    id: uuid::Uuid::new_v4(),
+                    set: code.into(),
+                    entries: inventory
+                        .into_iter()
+                        .map(|(finish, quantity)| Entry {
+                            printing_id: code.into(),
+                            language: "de".into(),
+                            finish: finish.into(),
+                            quantity,
+                        })
+                        .collect(),
+                },
+            )?;
+        }
+        let images = tmp.path().join("images");
+        let (unpriced, _) = App::open_at(path.clone(), images.clone(), true);
+        let quote_label = |app: &App| {
+            app.saved_value_label(
+                &app.collection_summary,
+                app.sets.iter().flat_map(|s| &s.catalog.printings),
+            )
+            .map(|label| label.replace(['\u{2068}', '\u{2069}'], ""))
+        };
+        assert_eq!(quote_label(&unpriced).as_deref(), Some("No saved prices"));
+
+        store.save_prices(&PriceSnapshot {
+            date: "2001-01-01".into(),
+            quotes: vec![
+                sources::Quote {
+                    id: 101,
+                    finish: "nonfoil",
+                    cents: 125,
+                },
+                sources::Quote {
+                    id: 101,
+                    finish: "foil",
+                    cents: 399,
+                },
+                sources::Quote {
+                    id: 202,
+                    finish: "nonfoil",
+                    cents: 89,
+                },
+            ],
+        })?;
+        let (mut app, _) = App::open_at(path, images, true);
+        assert!(!app.prices_on);
+        let _ = app.update(Message::CollectionSet(Choice {
+            key: Some("moon".into()),
+            label: "Moon".into(),
+        }));
+        assert_eq!(app.collection_cards().len(), 1);
+        assert_eq!(
+            quote_label(&app).as_deref(),
+            Some("Saved estimate €15.36 · 6 of 7 copies priced")
+        );
+        let _ = app.view();
+        let _ = app.update(Message::OpenSavedSet("moon".into()));
+        let price = app
+            .catalog
+            .as_ref()
+            .and_then(|c| app.saved_value_label(&app.summary, c.printings.iter()))
+            .map(|label| label.replace(['\u{2068}', '\u{2069}'], ""));
+        assert_eq!(price.as_deref(), Some("Saved estimate €0.89"));
         let _ = app.view();
         Ok(())
     }

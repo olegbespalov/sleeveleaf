@@ -139,6 +139,9 @@ summary-copy-total =
         [one] { $count } copy total
        *[other] { $count } copies total
     }
+summary-value = Saved estimate { $price }
+summary-value-partial = Saved estimate { $price } · { $priced } of { $total } copies priced
+summary-value-unavailable = No saved prices
 summary-by-type = BY TYPE
 summary-by-rarity = BY RARITY
 summary-spells = Instants & sorceries
