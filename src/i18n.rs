@@ -93,11 +93,11 @@ mod tests {
         let default = I18n::default();
         assert_eq!(default.t("app-name"), "Sleeveleaf");
         let localized = I18n {
-            translation: Some(bundle("de", "owned = Vorhanden")),
+            translation: Some(bundle("de", "collection = Sammlung")),
             ..default
         };
-        assert_eq!(localized.t("owned"), "Vorhanden");
-        assert_eq!(localized.t("missing"), "Missing");
+        assert_eq!(localized.t("collection"), "Sammlung");
+        assert_eq!(localized.t("sets"), "Sets");
         let mut args = FluentArgs::new();
         args.set("count", 1);
         assert!(

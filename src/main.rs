@@ -218,13 +218,11 @@ enum Message {
     Code(String),
     OpenSet,
     OpenSavedSet(String),
-    LoadFullSet,
     Loaded(Result<Catalog, String>),
     RefreshCardDetails(Option<uuid::Uuid>),
     CardDetailsRefreshed(Result<Catalog, String>),
     KeepSavedDetails,
     ReplaceSavedDetails,
-    Filter(Filter),
     Search(String),
     Rarity(Choice<Option<Rarity>>),
     CardType(Choice<TypeFilter>),
@@ -918,16 +916,6 @@ impl App {
                     return self.load_art();
                 }
             }
-            Message::LoadFullSet => {
-                if let Some(c) = &self.catalog
-                    && !self.loading
-                    && self.db.is_some()
-                {
-                    self.loading = true;
-                    self.notice = None;
-                    return Self::fetch_set(c.code.clone(), Message::Loaded);
-                }
-            }
             Message::Loaded(result) => {
                 self.loading = false;
                 match result {
@@ -943,7 +931,6 @@ impl App {
                                 && self.select_set(&code)
                             {
                                 self.view = View::Album;
-                                self.filters.scope = Filter::All;
                             }
                             return Task::batch([self.load_art(), self.schedule_prices()]);
                         }
@@ -1050,11 +1037,6 @@ impl App {
                     self.address = self.addresses.first().cloned();
                 }
                 return self.load_art();
-            }
-            Message::Filter(f) => {
-                if self.view != View::Collection {
-                    return self.apply_gallery_filter(|filters| filters.scope = f);
-                }
             }
             Message::Search(s) => {
                 return self.apply_gallery_filter(|f| f.query = s);
@@ -1377,7 +1359,6 @@ impl App {
                     {
                         self.reset_draft();
                         self.reload_inventory();
-                        self.filters.scope = Filter::Owned;
                         self.filters.query.clear();
                         self.notice = Some("batch-saved");
                         return self.load_art();
@@ -1393,7 +1374,15 @@ impl App {
                 {
                     self.notice = Some("storage-error");
                 }
-                self.reload_inventory();
+                if self.reload_inventory()
+                    && !plus
+                    && self.view == View::Details
+                    && self
+                        .detail_printing()
+                        .is_some_and(|(c, p)| self.detail_copies(c, p).is_empty())
+                {
+                    return self.update(Message::View(self.detail_back));
+                }
             }
             Message::TogglePrices(enabled) => {
                 if self.db.as_ref().is_some_and(|db| {
@@ -1703,7 +1692,7 @@ impl App {
             ]
             .align_y(Alignment::Center),
             self.collection_breakdown(summary),
-            self.gallery_toolbar(filters, false),
+            self.gallery_search(filters),
             controls,
             self.gallery(
                 cells,
@@ -2069,14 +2058,6 @@ impl App {
                 self.action("add-cards", Message::View(View::FindCard))
             }]
             .push_maybe(complete.then(|| self.quiet("receive-android", Message::View(View::Pair))))
-            .push_maybe((!complete).then(|| {
-                button(text(self.l.t(if self.loading {
-                    "loading-set"
-                } else {
-                    "load-full-set"
-                })))
-                .on_press_maybe((!self.loading).then_some(Message::LoadFullSet))
-            }))
             .spacing(5)
             .align_x(Alignment::End)
         ]
@@ -2091,7 +2072,7 @@ impl App {
                 complete.then(|| progress_bar(0.0..=(total.max(1) as f32), n as f32).girth(3)),
             )
             .push_maybe((self.summary.copies > 0).then(|| self.collection_breakdown(&self.summary)))
-            .push(self.gallery_toolbar(filters, complete))
+            .push(self.gallery_search(filters))
             .push(self.gallery_filters(
                 std::iter::once(c),
                 filters,
@@ -2105,35 +2086,15 @@ impl App {
                 count,
                 self.page,
                 filters.active(),
-                if complete {
-                    "empty-library-body"
-                } else {
-                    "empty-partial-set-body"
-                },
+                "empty-collection-body",
             ))
             .spacing(15)
             .height(Length::Fill)
             .into()
     }
 
-    fn gallery_toolbar(&self, filters: &Filters, complete: bool) -> Element<'_, Message> {
-        let tabs = [
-            ("owned", Filter::Owned),
-            ("all", Filter::All),
-            ("missing", Filter::Missing),
-        ]
-        .into_iter()
-        .filter(|(_, scope)| complete || *scope == Filter::Owned)
-        .fold(Row::new().spacing(4), |r, (key, f)| {
-            let b = self.action(key, Message::Filter(f));
-            r.push(if filters.scope == f {
-                b.style(button::secondary)
-            } else {
-                b.style(button::text)
-            })
-        });
+    fn gallery_search(&self, filters: &Filters) -> Element<'_, Message> {
         row![
-            tabs,
             space().width(Length::Fill),
             text_input(&self.l.t("search-album"), &filters.query)
                 .on_input(Message::Search)
@@ -2241,11 +2202,7 @@ impl App {
         let view = column![
             self.art_view(p, 210.0, finish, foil::Motion::Hover),
             title,
-            text(if n == 0 {
-                p.collector_number()
-                    .map(|n| self.fmt("card-number", &[("number", n.to_owned())]))
-                    .unwrap_or_default()
-            } else if reference_art && p.image.is_some() {
+            text(if reference_art && p.image.is_some() {
                 self.fmt("tile-reference-copies", &[("copies", self.count(n))])
             } else {
                 self.count(n)
@@ -3777,7 +3734,58 @@ mod tests {
     }
 
     #[test]
-    fn album_filter_controls_compose_with_localized_search_and_tabs() -> anyhow::Result<()> {
+    fn loading_a_full_set_keeps_the_reference_catalog_out_of_the_gallery() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "en-47a", "set": "demo", "number": "47a", "name": "Paper Lantern",
+                 "lang": "en", "finishes": ["nonfoil", "foil"]},
+                {"id": "en-51", "set": "demo", "number": "51", "name": "Kite",
+                 "lang": "en", "finishes": ["nonfoil"]}
+            ]
+        }))?;
+        let entry = Entry {
+            printing_id: "en-47a".into(),
+            language: "en".into(),
+            finish: "nonfoil".into(),
+            quantity: 1,
+        };
+        let mut db = Store::open(&path)?;
+        db.add_printing(
+            &sources::CardMatch {
+                printing: catalog.printings[0].clone(),
+                set_name: catalog.name.clone(),
+            },
+            uuid::Uuid::new_v4(),
+            entry.clone(),
+        )?;
+
+        let (mut app, _) = App::open_at(path, tmp.path().join("images"), true);
+        let _ = app.update(Message::View(View::Sets));
+        let _ = app.update(Message::Loaded(Ok(catalog.clone())));
+        assert_eq!(app.view, View::Album);
+        assert!(app.album_complete());
+        assert_eq!(db.set_catalog(&catalog.code)?.unwrap().catalog, catalog);
+        let rows = app.album_cards();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].printing.id, entry.printing_id);
+        assert_eq!(rows[0].finish, "nonfoil");
+        assert_eq!(rows[0].quantity, 1);
+
+        let _ = app.update(Message::Inspect(
+            entry.printing_id.clone(),
+            entry.finish.clone(),
+        ));
+        let _ = app.update(Message::CopyQty(entry, false));
+        assert_eq!(app.view, View::Album);
+        assert!(app.album_cards().is_empty());
+        assert_eq!(db.set_catalog(&catalog.code)?.unwrap().catalog, catalog);
+        Ok(())
+    }
+
+    #[test]
+    fn owned_album_filters_compose_with_localized_search() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("collection.sqlite3");
         let make = |id: &str, number: &str, lang: &str, printed: &str, r, card_types| Printing {
@@ -3843,12 +3851,14 @@ mod tests {
             &Batch {
                 id: uuid::Uuid::new_v4(),
                 set: catalog.code.clone(),
-                entries: vec![Entry {
-                    printing_id: "de-1".into(),
-                    language: "de".into(),
-                    finish: "nonfoil".into(),
-                    quantity: 1,
-                }],
+                entries: [("de-1", "de"), ("en-2", "en")]
+                    .map(|(id, lang)| Entry {
+                        printing_id: id.into(),
+                        language: lang.into(),
+                        finish: "nonfoil".into(),
+                        quantity: 1,
+                    })
+                    .to_vec(),
             },
         )?;
         let (mut app, _) = App::open_at(path, tmp.path().join("images"), true);
@@ -3859,10 +3869,6 @@ mod tests {
                 .map(|row| row.printing.number.clone())
                 .collect::<Vec<_>>()
         };
-        let mut dispatch = |message| {
-            let _ = app.update(message);
-            shown(&app)
-        };
         let rare = Message::Rarity(Choice {
             key: Some(Rarity::Rare),
             label: "Rare".into(),
@@ -3871,13 +3877,14 @@ mod tests {
             key: TypeFilter::InstantOrSorcery,
             label: "Instant or sorcery".into(),
         });
-        assert_eq!(dispatch(Message::Filter(Filter::All)), ["1", "2", "3"]);
-        assert_eq!(dispatch(spells.clone()), ["2", "3"]);
-        assert_eq!(dispatch(rare.clone()), ["3"]);
-        assert!(dispatch(Message::Filter(Filter::Owned)).is_empty());
-        assert_eq!(dispatch(Message::Filter(Filter::Missing)), ["3"]);
-        assert_eq!(dispatch(Message::ClearFilters), ["2", "3"]);
-        assert_eq!(dispatch(Message::Filter(Filter::All)), ["1", "2", "3"]);
+        assert_eq!(shown(&app), ["1", "2"]);
+        let mut dispatch = |message| {
+            let _ = app.update(message);
+            shown(&app)
+        };
+        assert_eq!(dispatch(spells.clone()), ["2"]);
+        assert!(dispatch(rare.clone()).is_empty());
+        assert_eq!(dispatch(Message::ClearFilters), ["1", "2"]);
         assert_eq!(dispatch(Message::Search("Papierland".into())), ["1"]);
         assert_eq!(dispatch(rare), ["1"]);
         let land = Message::CardType(Choice {
@@ -3888,7 +3895,7 @@ mod tests {
         assert!(dispatch(spells).is_empty());
         assert_eq!(
             store::progress(app.catalog.as_ref().unwrap(), &app.copies),
-            (1, 3)
+            (2, 3)
         );
         Ok(())
     }
@@ -3911,10 +3918,27 @@ mod tests {
             ]
         }))?;
         catalog.printings[1].card_types = vec![CardType::Creature];
-        Store::open(&path)?.save_catalog(&catalog)?;
+        let mut db = Store::open(&path)?;
+        db.save_catalog(&catalog)?;
+        db.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: catalog
+                    .printings
+                    .iter()
+                    .map(|p| Entry {
+                        printing_id: p.id.clone(),
+                        language: p.lang.clone(),
+                        finish: "nonfoil".into(),
+                        quantity: 1,
+                    })
+                    .collect(),
+            },
+        )?;
         let (mut app, _) = App::open_at(path.clone(), tmp.path().join("images"), true);
         let _ = app.update(Message::OpenSavedSet(catalog.code.clone()));
-        let all = Message::Filter(Filter::All);
         let show = |app: &App| {
             app.album_cards()
                 .into_iter()
@@ -3935,7 +3959,6 @@ mod tests {
         };
         let izzet = FactionFilter::Named("izzet".into());
         let custom = FactionFilter::Named("cloudspire".into());
-        let _ = app.update(all.clone());
         let _ = app.update(color(ColorFilter::Colorless));
         assert_eq!(show(&app), ["2"]);
         let _ = app.update(color(ColorFilter::Multicolor));
@@ -3957,7 +3980,6 @@ mod tests {
         assert_eq!(show(&app), ["1"]);
         let (mut reopened, _) = App::open_at(path, tmp.path().join("images"), true);
         let _ = reopened.update(Message::OpenSavedSet(catalog.code));
-        let _ = reopened.update(all);
         let _ = reopened.update(faction(custom.clone()));
         assert_eq!(show(&reopened), ["1"]);
         let _ = reopened.update(Message::Inspect("both".into(), "nonfoil".into()));
@@ -4223,27 +4245,13 @@ mod tests {
         assert_eq!(shown(&app).len(), 3);
         let _ = app.update(Message::OpenSavedSet("demo".into()));
         assert_eq!(app.album_cards().len(), 3);
-        let _ = app.update(Message::Filter(Filter::All));
-        assert_eq!(app.album_cards().len(), 5);
-        let _ = app.update(Message::Inspect("lantern".into(), "etched".into()));
-        let p = app
-            .catalog
-            .as_ref()
-            .and_then(|c| c.printing("lantern"))
-            .context("etched printing")?;
-        assert_eq!(app.detail_price(p), None);
+        let _ = app.update(Message::Inspect("lantern".into(), "foil".into()));
         let _ = app.update(Message::BrowseArtist("Casey Bell".into()));
         assert_eq!(app.view, View::Album);
-        assert_eq!(app.album_cards().len(), 3);
+        assert_eq!(app.album_cards().len(), 2);
         let _ = app.update(Message::ClearArtist);
-        let _ = app.update(Message::Filter(Filter::Missing));
-        assert_eq!(
-            app.album_cards()
-                .iter()
-                .map(|r| r.printing.id.as_str())
-                .collect::<Vec<_>>(),
-            ["kite"]
-        );
+        let _ = app.update(Message::Search("kite".into()));
+        assert!(app.album_cards().is_empty());
         let c = app.catalog.as_ref().context("set catalog")?;
         assert_eq!(album::set_progress(c, &app.owned_by_number), (2, 3));
         Ok(())
@@ -4368,7 +4376,7 @@ mod tests {
             p.rarity = Some(Rarity::Rare);
         }
         let _ = app.update(Message::CardDetailsRefreshed(Ok(enriched)));
-        let _ = app.update(Message::Filter(Filter::Missing));
+        let _ = app.update(Message::Search("no matching card".into()));
         assert_eq!(
             app.summary_total(&app.summary)
                 .replace(['\u{2068}', '\u{2069}'], ""),

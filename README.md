@@ -42,13 +42,13 @@ system light or dark theme.
    the card keeps its entered details without importing artwork, Oracle text
    or prices. Loading a set later preserves these copies without guessing at
    a catalog match.
-2. Open **Sets** to see a set separately, or enter a set code (for example,
-   **DSK**) to explore a set you have not added. **Load full set** downloads
-   the full catalog for a set that only has saved printings so far.
-   In a complete set, browse **Owned**, **All**, or **Missing**. The gallery
-   shows each finish separately. A number is missing only if no finish is
-   owned. Set progress counts distinct collector numbers, not language copies
-   or finishes. The summary beside
+2. Open **Sets** to see the cards you own in a set. Both the collection and
+   set galleries show only owned cards, with a separate entry for each owned
+   finish. To prepare a set for offline batch entry or Android scanning, enter
+   its code (for example, **DSK**) and choose **Open set**. This caches the
+   full reference catalog without adding any copies to your collection.
+   When a full catalog is available, set progress counts distinct collector
+   numbers, not language copies or finishes. The summary beside
    progress counts owned copies by type and rarity regardless of filters.
    Hover over a summary icon to see its category.
    A multi-type card counts toward each of its types.
