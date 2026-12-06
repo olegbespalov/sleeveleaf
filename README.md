@@ -46,6 +46,37 @@ The database and image cache follow per-user system directories. After a set
 is loaded, the collection remains editable offline. Card images already cached
 can be viewed without a connection.
 
+### Work with agents over MCP
+
+Load a set in the desktop app first, then build with `cargo build --locked`.
+In your MCP client, register the absolute path to the `sleeveleaf` executable
+(`target/debug/sleeveleaf`, or `target/debug/sleeveleaf.exe` on Windows) as a
+[stdio server](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio)
+with the single argument `--mcp`. The client launches it on
+demand under the same user account as the desktop app. It uses the same local
+database, works offline and needs no running window or network listener. An
+already open desktop window picks up newly added copies automatically.
+
+- **`search_cards`** returns one row per collector number, available printings,
+  their languages and finishes, and the matching owned copies. With no
+  arguments it lists the set. Combine `query` (collector number, English name,
+  or printed name), `scope` (`all`, `owned`, `missing`), `rarity`,
+  `card_type`, `color`, and `faction` (exact name, case-insensitive) or
+  `no_faction`. Use `next_offset` as `offset` to fetch the next page. The
+  default page size is 20 and the maximum is 100. Results omit art, prices,
+  and Oracle text.
+  For example, `{"scope":"missing","color":"blue","card_type":"instant_or_sorcery"}`
+  lists missing blue instants or sorceries.
+- **`add_cards`** writes a batch to the collection. Pass the `set` and
+  `printing_id` values from search, a new UUID as `batch_id`, and an
+  `entries` array with `printing_id`, `language`, `finish`, and `quantity`
+  for each row. Use the actual language of the owned copy, even if it is not
+  in the catalog. Only finishes offered by the printing are accepted. If
+  retrying, send the same batch ID and entries to avoid adding copies twice.
+
+Only register the server in a client you trust to read and add to your
+collection. The tools do not remove copies or change settings.
+
 ### Optional prices
 
 Settings → **Sync Cardmarket prices** is off by default. When on, the open

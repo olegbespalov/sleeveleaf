@@ -1,6 +1,6 @@
 use crate::catalog::{Batch, Catalog, Entry, language_key};
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -20,11 +20,9 @@ pub struct Store(Connection);
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
-        let c = Connection::open(path)?;
-        c.busy_timeout(Duration::from_secs(3))?;
+        let c = Self::connect(path, OpenFlags::default())?;
         c.execute_batch(
-            "PRAGMA foreign_keys=ON;
-             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS catalog(slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS inventory(
                  printing_id TEXT NOT NULL, language TEXT NOT NULL, finish TEXT NOT NULL,
@@ -40,6 +38,25 @@ impl Store {
                  PRIMARY KEY(product_id,finish,recorded_at));"
         )?;
         Ok(Self(c))
+    }
+
+    pub fn open_existing(path: &Path, write: bool) -> Result<Self> {
+        let mode = if write {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        };
+        Ok(Self(Self::connect(
+            path,
+            mode | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?))
+    }
+
+    fn connect(path: &Path, flags: OpenFlags) -> Result<Connection> {
+        let c = Connection::open_with_flags(path, flags)?;
+        c.busy_timeout(Duration::from_secs(3))?;
+        c.pragma_update(None, "foreign_keys", true)?;
+        Ok(c)
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -168,19 +185,65 @@ impl Store {
         Ok(rows)
     }
 
-    pub fn set_quantity(&self, entry: &Entry, quantity: u32) -> Result<()> {
-        if quantity == 0 {
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self
+            .0
+            .pragma_query_value(None, "data_version", |r| r.get(0))?)
+    }
+
+    pub fn adjust_quantity(&mut self, entry: &Entry, increase: bool) -> Result<()> {
+        let key = params![entry.printing_id, entry.language, entry.finish];
+        if increase {
             self.0.execute(
-                "DELETE FROM inventory WHERE printing_id=? AND language=? AND finish=?",
-                params![entry.printing_id, entry.language, entry.finish],
+                "UPDATE inventory SET quantity=quantity+1
+                 WHERE printing_id=? AND language=? AND finish=? AND quantity<?",
+                params![
+                    entry.printing_id,
+                    entry.language,
+                    entry.finish,
+                    MAX_QUANTITY
+                ],
             )?;
         } else {
-            self.0.execute(
-                "UPDATE inventory SET quantity=? WHERE printing_id=? AND language=? AND finish=?",
-                params![quantity, entry.printing_id, entry.language, entry.finish],
+            // Read the current quantity in SQLite so an agent's concurrent
+            // addition cannot be overwritten by the desktop's cached row.
+            let tx = self
+                .0
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let removed = tx.execute(
+                "DELETE FROM inventory WHERE printing_id=? AND language=? AND finish=? AND quantity=1",
+                key,
             )?;
+            if removed == 0 {
+                tx.execute(
+                    "UPDATE inventory SET quantity=quantity-1
+                     WHERE printing_id=? AND language=? AND finish=?",
+                    key,
+                )?;
+            }
+            tx.commit()?;
         }
         Ok(())
+    }
+
+    pub fn apply_album_batch(&mut self, catalog: &Catalog, mut batch: Batch) -> Result<Receipt> {
+        ensure!(batch.entries.len() <= MAX_BATCH, "invalid batch");
+        for entry in &mut batch.entries {
+            // Use an exact localization when it supports the chosen finish.
+            // Otherwise retain the reference printing and the actual copy language.
+            if let Some(p) = catalog.printing(&entry.printing_id)
+                && let Some(lang) = language_key(&entry.language)
+                && let Some(local) = catalog.printings.iter().find(|q| {
+                    q.number == p.number
+                        && q.name == p.name
+                        && q.lang == lang
+                        && q.finishes.contains(&entry.finish)
+                })
+            {
+                entry.printing_id = local.id.clone();
+            }
+        }
+        self.apply(catalog, &batch)
     }
 
     pub fn apply(&mut self, catalog: &Catalog, batch: &Batch) -> Result<Receipt> {

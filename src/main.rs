@@ -9,6 +9,7 @@ use iced::{
     },
 };
 use sleeveleaf::{
+    album::{self, ColorFilter, FactionFilter, Filters, Scope as Filter, TypeFilter},
     catalog::{
         Batch, CardColor, CardType, Catalog, CollectionSummary, Entry, Printing, Rarity,
         language_key, normalize,
@@ -43,13 +44,22 @@ impl<'a> OptionalChild<'a> for Column<'a, Message> {
     }
 }
 
-fn main() -> iced::Result {
+fn project_dirs() -> Option<directories::ProjectDirs> {
+    directories::ProjectDirs::from("io", "Sleeveleaf", "Sleeveleaf")
+}
+
+fn main() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp") {
+        let paths = project_dirs().ok_or_else(|| anyhow::anyhow!("No system data directory"))?;
+        return sleeveleaf::mcp::run(paths.data_local_dir().join("collection.sqlite3"));
+    }
     iced::application(App::open, App::update, App::view)
         .title("Sleeveleaf")
         .theme(App::theme)
         .window_size(iced::Size::new(1080.0, 770.0))
         .subscription(App::subscriptions)
-        .run()
+        .run()?;
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,71 +71,6 @@ enum View {
     Pair,
     Details,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Filter {
-    Owned,
-    All,
-    Missing,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum TypeFilter {
-    #[default]
-    Any,
-    InstantOrSorcery,
-    Exact(CardType),
-}
-
-impl TypeFilter {
-    fn accepts(self, types: &[CardType]) -> bool {
-        match self {
-            Self::Any => true,
-            Self::InstantOrSorcery => {
-                types.contains(&CardType::Instant) || types.contains(&CardType::Sorcery)
-            }
-            Self::Exact(t) => types.contains(&t),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Any => "filter-any-type",
-            Self::InstantOrSorcery => "filter-instant-or-sorcery",
-            Self::Exact(t) => type_label(t),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum ColorFilter {
-    #[default]
-    Any,
-    Includes(CardColor),
-    Multicolor,
-    Colorless,
-}
-
-impl ColorFilter {
-    fn accepts(self, colors: Option<&[CardColor]>) -> bool {
-        self == Self::Any
-            || colors.is_some_and(|colors| match self {
-                Self::Includes(color) => colors.contains(&color),
-                Self::Multicolor => colors.len() > 1,
-                Self::Colorless => colors.is_empty(),
-                Self::Any => true,
-            })
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Any => "filter-any-color",
-            Self::Includes(color) => color_label(color),
-            Self::Multicolor => "color-multicolor",
-            Self::Colorless => "color-colorless",
-        }
-    }
-}
-
 fn color_label(color: CardColor) -> &'static str {
     match color {
         CardColor::White => "color-white",
@@ -136,12 +81,21 @@ fn color_label(color: CardColor) -> &'static str {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum FactionFilter {
-    #[default]
-    Any,
-    Unassigned,
-    Named(String),
+fn type_filter_label(filter: TypeFilter) -> &'static str {
+    match filter {
+        TypeFilter::Any => "filter-any-type",
+        TypeFilter::InstantOrSorcery => "filter-instant-or-sorcery",
+        TypeFilter::Exact(t) => type_label(t),
+    }
+}
+
+fn color_filter_label(filter: ColorFilter) -> &'static str {
+    match filter {
+        ColorFilter::Any => "filter-any-color",
+        ColorFilter::Includes(color) => color_label(color),
+        ColorFilter::Multicolor => "color-multicolor",
+        ColorFilter::Colorless => "color-colorless",
+    }
 }
 
 const RARITIES: [Rarity; 6] = [
@@ -250,6 +204,7 @@ enum Message {
     TogglePrices(bool),
     Prices(Result<PriceSnapshot, String>),
     Tick,
+    CheckInventory,
     Address(String),
     StartPair,
     PairReady(Result<Arc<receive::Session>, String>),
@@ -277,6 +232,7 @@ struct App {
     cache: PathBuf,
     catalog: Option<Catalog>,
     copies: Vec<Entry>,
+    data_version: Option<i64>,
     owned_by_number: HashMap<String, u32>,
     summary: CollectionSummary,
     summary_icons: Icons,
@@ -284,12 +240,7 @@ struct App {
     art_in_flight: HashSet<String>,
     art_unavailable: HashSet<String>,
     view: View,
-    filter: Filter,
-    search: String,
-    rarity: Option<Rarity>,
-    card_type: TypeFilter,
-    card_color: ColorFilter,
-    faction: FactionFilter,
+    filters: Filters,
     faction_labels: HashMap<String, String>,
     faction_input: String,
     code: String,
@@ -317,7 +268,7 @@ struct App {
 
 impl App {
     fn open() -> (Self, Task<Message>) {
-        let paths = directories::ProjectDirs::from("io", "Sleeveleaf", "Sleeveleaf");
+        let paths = project_dirs();
         let (db_path, cache) = paths
             .map(|p| {
                 (
@@ -335,6 +286,7 @@ impl App {
             std::fs::create_dir_all(p).ok()?;
             Store::open(&db_path).ok()
         });
+        let data_version = db.as_ref().and_then(|d| d.data_version().ok());
         let mut notice = db.is_none().then_some("storage-error");
         let catalog = db.as_ref().and_then(|d| {
             d.catalog()
@@ -369,6 +321,7 @@ impl App {
             cache,
             catalog,
             copies: vec![],
+            data_version,
             owned_by_number: HashMap::new(),
             summary: CollectionSummary::default(),
             summary_icons: Icons::new(dark, &CARD_TYPES, &RARITIES),
@@ -376,12 +329,10 @@ impl App {
             art_in_flight: HashSet::new(),
             art_unavailable: HashSet::new(),
             view: View::Album,
-            filter: Filter::Owned,
-            search: String::new(),
-            rarity: None,
-            card_type: TypeFilter::Any,
-            card_color: ColorFilter::Any,
-            faction: FactionFilter::Any,
+            filters: Filters {
+                scope: Filter::Owned,
+                ..Filters::default()
+            },
             faction_labels,
             faction_input: String::new(),
             code: String::new(),
@@ -431,7 +382,7 @@ impl App {
     }
 
     fn subscriptions(&self) -> Subscription<Message> {
-        if self.view == View::Pair || self.prices_on {
+        let tick = if self.view == View::Pair || self.prices_on {
             iced::time::every(Duration::from_secs(if self.view == View::Pair {
                 1
             } else {
@@ -440,27 +391,30 @@ impl App {
             .map(|_| Message::Tick)
         } else {
             Subscription::none()
-        }
+        };
+        let inventory = if self.catalog.is_some() && self.db.is_some() {
+            iced::time::every(Duration::from_secs(2)).map(|_| Message::CheckInventory)
+        } else {
+            Subscription::none()
+        };
+        Subscription::batch([tick, inventory])
     }
 
-    fn reload_inventory(&mut self) {
+    fn reload_inventory(&mut self) -> bool {
         if let Some(db) = &self.db {
             match db.copies() {
                 Ok(copies) => self.copies = copies,
-                Err(_) => self.notice = Some("storage-error"),
-            }
-        }
-        self.owned_by_number.clear();
-        self.summary = CollectionSummary::default();
-        if let Some(c) = &self.catalog {
-            self.summary = CollectionSummary::from_entries(c, &self.copies);
-            for e in &self.copies {
-                if let Some(p) = c.printing(&e.printing_id) {
-                    let count = self.owned_by_number.entry(p.number.clone()).or_default();
-                    *count = count.saturating_add(e.quantity);
+                Err(_) => {
+                    self.notice = Some("storage-error");
+                    return false;
                 }
             }
         }
+        if let Some(c) = &self.catalog {
+            self.summary = CollectionSummary::from_entries(c, &self.copies);
+            self.owned_by_number = album::owned_by_number(c, &self.copies);
+        }
+        true
     }
 
     fn fmt(&self, key: &str, values: &[(&str, String)]) -> String {
@@ -477,73 +431,11 @@ impl App {
         self.l.format("copy-count", Some(&args))
     }
 
-    fn factions_by_number<'a>(&'a self, catalog: &'a Catalog) -> HashMap<&'a str, Vec<&'a str>> {
-        let mut by_number: HashMap<&str, Vec<&str>> = self
-            .faction_labels
-            .iter()
-            .map(|(number, label)| (number.as_str(), vec![label.as_str()]))
-            .collect();
-        for p in &catalog.printings {
-            if self.faction_labels.contains_key(&p.number) || p.factions.is_empty() {
-                continue;
-            }
-            let labels = by_number.entry(&p.number).or_default();
-            for label in &p.factions {
-                if !labels.contains(&label.as_str()) {
-                    labels.push(label);
-                }
-            }
-        }
-        by_number
-    }
-
     fn album_cards(&self) -> Vec<&Printing> {
-        let Some(c) = &self.catalog else {
-            return vec![];
-        };
-        let matching = if self.search.trim().is_empty() {
-            None
-        } else {
-            let query = normalize(&self.search);
-            Some(
-                c.printings
-                    .iter()
-                    .filter(|p| p.matches(&query).is_some())
-                    .map(|p| p.number.as_str())
-                    .collect::<HashSet<_>>(),
-            )
-        };
-        let factions = (self.faction != FactionFilter::Any).then(|| self.factions_by_number(c));
-        c.numbers_where("en", |p| {
-            self.rarity.is_none_or(|r| p.rarity == Some(r))
-                && self.card_type.accepts(&p.card_types)
-                && self.card_color.accepts(p.colors.as_deref())
-                && {
-                    let labels = factions
-                        .as_ref()
-                        .and_then(|rows| rows.get(p.number.as_str()));
-                    match &self.faction {
-                        FactionFilter::Any => true,
-                        FactionFilter::Unassigned => labels.is_none(),
-                        FactionFilter::Named(key) => labels.is_some_and(|names| {
-                            names.iter().any(|label| normalize(label) == *key)
-                        }),
-                    }
-                }
+        self.catalog.as_ref().map_or_else(Vec::new, |c| {
+            self.filters
+                .cards(c, &self.owned_by_number, &self.faction_labels)
         })
-        .into_iter()
-        .filter(|p| {
-            let has = self.owned_by_number.contains_key(&p.number);
-            let mode = match self.filter {
-                Filter::Owned => has,
-                Filter::All => true,
-                Filter::Missing => !has,
-            };
-            mode && matching
-                .as_ref()
-                .is_none_or(|m| m.contains(p.number.as_str()))
-        })
-        .collect()
     }
 
     fn load_art(&mut self) -> Task<Message> {
@@ -665,14 +557,6 @@ impl App {
         )
     }
 
-    fn filters_active(&self) -> bool {
-        !self.search.trim().is_empty()
-            || self.rarity.is_some()
-            || self.card_type != TypeFilter::Any
-            || self.card_color != ColorFilter::Any
-            || self.faction != FactionFilter::Any
-    }
-
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Code(value) => self.code = value,
@@ -694,7 +578,7 @@ impl App {
                             .is_some_and(|db| db.save_catalog(&catalog).is_ok())
                         {
                             self.catalog = Some(catalog);
-                            self.filter = Filter::All;
+                            self.filters.scope = Filter::All;
                             return Task::batch([self.load_art(), self.schedule_prices()]);
                         }
                         self.notice = Some("storage-error");
@@ -762,32 +646,32 @@ impl App {
                 return self.load_art();
             }
             Message::Filter(f) => {
-                self.filter = f;
+                self.filters.scope = f;
                 self.page = PAGE;
                 return self.load_art();
             }
             Message::Search(s) => {
-                self.search = s;
+                self.filters.query = s;
                 self.page = PAGE;
                 return self.load_art();
             }
             Message::Rarity(choice) => {
-                self.rarity = choice.key;
+                self.filters.rarity = choice.key;
                 self.page = PAGE;
                 return self.load_art();
             }
             Message::CardType(choice) => {
-                self.card_type = choice.key;
+                self.filters.card_type = choice.key;
                 self.page = PAGE;
                 return self.load_art();
             }
             Message::CardColor(choice) => {
-                self.card_color = choice.key;
+                self.filters.color = choice.key;
                 self.page = PAGE;
                 return self.load_art();
             }
             Message::Faction(choice) => {
-                self.faction = choice.key;
+                self.filters.faction = choice.key;
                 self.page = PAGE;
                 return self.load_art();
             }
@@ -818,11 +702,10 @@ impl App {
                 }
             }
             Message::ClearFilters => {
-                self.rarity = None;
-                self.card_type = TypeFilter::Any;
-                self.card_color = ColorFilter::Any;
-                self.faction = FactionFilter::Any;
-                self.search.clear();
+                self.filters = Filters {
+                    scope: self.filters.scope,
+                    ..Filters::default()
+                };
                 self.page = PAGE;
                 return self.load_art();
             }
@@ -950,32 +833,21 @@ impl App {
                 self.reset_draft();
             }
             Message::Save => {
-                let mut entries = self.draft.clone();
                 if let Some(c) = &self.catalog {
-                    for e in &mut entries {
-                        // A manual language correction should use the exact catalog localization if it exists.
-                        if let Some(p) = c.printing(&e.printing_id)
-                            && let Some(lang) = language_key(&e.language)
-                            && let Some(local) = c.printings.iter().find(|q| {
-                                q.number == p.number
-                                    && q.name == p.name
-                                    && q.lang == lang
-                                    && q.finishes.contains(&e.finish)
-                            })
-                        {
-                            e.printing_id = local.id.clone();
-                        }
-                    }
                     let b = Batch {
                         id: uuid::Uuid::new_v4(),
                         set: c.code.clone(),
-                        entries,
+                        entries: self.draft.clone(),
                     };
-                    if self.db.as_mut().is_some_and(|db| db.apply(c, &b).is_ok()) {
+                    if self
+                        .db
+                        .as_mut()
+                        .is_some_and(|db| db.apply_album_batch(c, b).is_ok())
+                    {
                         self.reset_draft();
                         self.reload_inventory();
-                        self.filter = Filter::Owned;
-                        self.search.clear();
+                        self.filters.scope = Filter::Owned;
+                        self.filters.query.clear();
                         self.notice = Some("batch-saved");
                         return self.load_art();
                     }
@@ -983,15 +855,10 @@ impl App {
                 self.notice = Some("batch-error");
             }
             Message::CopyQty(e, plus) => {
-                let n = if plus {
-                    e.quantity.saturating_add(1).min(store::MAX_QUANTITY)
-                } else {
-                    e.quantity.saturating_sub(1)
-                };
                 if self
                     .db
-                    .as_ref()
-                    .is_none_or(|db| db.set_quantity(&e, n).is_err())
+                    .as_mut()
+                    .is_none_or(|db| db.adjust_quantity(&e, plus).is_err())
                 {
                     self.notice = Some("storage-error");
                 }
@@ -1043,6 +910,15 @@ impl App {
                     self.notice = Some("pair-ended");
                 }
                 return self.schedule_prices();
+            }
+            Message::CheckInventory => {
+                if let Some(version) = self.db.as_ref().and_then(|db| db.data_version().ok())
+                    && self.data_version != Some(version)
+                    && self.reload_inventory()
+                {
+                    self.data_version = Some(version);
+                    return self.load_art();
+                }
             }
             Message::Address(a) => self.address = Some(a),
             Message::StartPair => {
@@ -1214,7 +1090,7 @@ impl App {
                     .map(choice)
                     .collect();
                 controls = controls.push(
-                    pick_list(choices, Some(choice(self.rarity)), Message::Rarity)
+                    pick_list(choices, Some(choice(self.filters.rarity)), Message::Rarity)
                         .text_size(14)
                         .padding([7, 10]),
                 );
@@ -1222,7 +1098,7 @@ impl App {
             if !types.is_empty() {
                 let choice = |t: TypeFilter| Choice {
                     key: t,
-                    label: self.l.t(t.label()),
+                    label: self.l.t(type_filter_label(t)),
                 };
                 let spells =
                     types.contains(&CardType::Instant) || types.contains(&CardType::Sorcery);
@@ -1232,16 +1108,20 @@ impl App {
                     .map(choice)
                     .collect();
                 controls = controls.push(
-                    pick_list(choices, Some(choice(self.card_type)), Message::CardType)
-                        .text_size(14)
-                        .padding([7, 10]),
+                    pick_list(
+                        choices,
+                        Some(choice(self.filters.card_type)),
+                        Message::CardType,
+                    )
+                    .text_size(14)
+                    .padding([7, 10]),
                 );
             }
         }
         if c.printings.iter().any(|p| p.colors.is_some()) {
             let choice = |mode: ColorFilter| Choice {
                 key: mode,
-                label: self.l.t(mode.label()),
+                label: self.l.t(color_filter_label(mode)),
             };
             let options = [
                 ColorFilter::Any,
@@ -1257,13 +1137,20 @@ impl App {
             .map(choice)
             .collect::<Vec<_>>();
             controls = controls.push(
-                pick_list(options, Some(choice(self.card_color)), Message::CardColor)
-                    .text_size(14)
-                    .padding([7, 10]),
+                pick_list(
+                    options,
+                    Some(choice(self.filters.color)),
+                    Message::CardColor,
+                )
+                .text_size(14)
+                .padding([7, 10]),
             );
         }
         let mut labels = BTreeMap::<String, &str>::new();
-        for name in self.factions_by_number(c).into_values().flatten() {
+        for name in album::factions_by_number(c, &self.faction_labels)
+            .into_values()
+            .flatten()
+        {
             labels
                 .entry(normalize(name))
                 .and_modify(|saved| *saved = (*saved).min(name))
@@ -1288,13 +1175,13 @@ impl App {
         controls = controls.push(
             pick_list(
                 options,
-                Some(choice(self.faction.clone())),
+                Some(choice(self.filters.faction.clone())),
                 Message::Faction,
             )
             .text_size(14)
             .padding([7, 10]),
         );
-        if self.filters_active() {
+        if self.filters.active() {
             let mut args = FluentArgs::new();
             args.set("count", i64::try_from(result_count).unwrap_or(i64::MAX));
             controls = controls
@@ -1438,7 +1325,7 @@ impl App {
         .into_iter()
         .fold(Row::new().spacing(4), |r, (key, f)| {
             let b = self.action(key, Message::Filter(f));
-            r.push(if self.filter == f {
+            r.push(if self.filters.scope == f {
                 b.style(button::secondary)
             } else {
                 b.style(button::text)
@@ -1447,7 +1334,7 @@ impl App {
         let toolbar = row![
             tabs,
             space().width(Length::Fill),
-            text_input(&self.l.t("search-album"), &self.search)
+            text_input(&self.l.t("search-album"), &self.filters.query)
                 .on_input(Message::Search)
                 .padding(9)
                 .width(265)
@@ -1460,13 +1347,13 @@ impl App {
         let gallery: Element<'_, Message> = if cards.is_empty() {
             container(
                 column![
-                    text(self.l.t(if self.filters_active() {
+                    text(self.l.t(if self.filters.active() {
                         "filter-empty"
                     } else {
                         "empty-library"
                     }))
                     .size(24),
-                    text(self.l.t(if self.filters_active() {
+                    text(self.l.t(if self.filters.active() {
                         "filter-empty-body"
                     } else {
                         "empty-library-body"
@@ -1833,7 +1720,7 @@ impl App {
             })
             .collect();
         let uncertain_image = copies.iter().any(|e| e.language != p.lang);
-        let by_number = self.factions_by_number(c);
+        let by_number = album::factions_by_number(c, &self.faction_labels);
         let factions = by_number
             .get(p.number.as_str())
             .into_iter()
@@ -1995,6 +1882,64 @@ fn make_qr(pairing: &receive::Pairing) -> Option<image::Handle> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_album_picks_up_external_adds_without_overwriting_them() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut external = Store::open(&path)?;
+        let catalog = Catalog {
+            code: "demo".into(),
+            name: "Paper Garden".into(),
+            printings: vec![Printing {
+                id: "en-1".into(),
+                set: "demo".into(),
+                number: "1".into(),
+                name: "Paper Lantern".into(),
+                printed_name: None,
+                lang: "en".into(),
+                finishes: vec!["nonfoil".into()],
+                image: None,
+                marketplace_id: None,
+                rarity: None,
+                card_types: vec![],
+                colors: None,
+                factions: vec![],
+                oracle_text: None,
+            }],
+        };
+        external.save_catalog(&catalog)?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("images"), true);
+        assert!(app.album_cards().is_empty());
+        let batch = || Batch {
+            id: uuid::Uuid::new_v4(),
+            set: "demo".into(),
+            entries: vec![Entry {
+                printing_id: "en-1".into(),
+                language: "en".into(),
+                finish: "nonfoil".into(),
+                quantity: 1,
+            }],
+        };
+        external.apply_album_batch(&catalog, batch())?;
+        let _ = app.update(Message::CheckInventory);
+        assert_eq!(app.album_cards().len(), 1);
+        assert_eq!(app.summary.copies, 1);
+        let stale_copy = app.copies[0].clone();
+        external.apply_album_batch(&catalog, batch())?;
+        let _ = app.update(Message::CopyQty(stale_copy, true));
+        assert_eq!(app.summary.copies, 3);
+        let stale_copy = app.copies[0].clone();
+        external.apply_album_batch(&catalog, batch())?;
+        let _ = app.update(Message::CopyQty(stale_copy, false));
+        assert_eq!(app.summary.copies, 3);
+        for _ in 0..3 {
+            let _ = app.update(Message::CopyQty(app.copies[0].clone(), false));
+        }
+        assert!(app.album_cards().is_empty());
+        assert!(external.copies()?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn album_filter_controls_compose_with_localized_search_and_tabs() -> anyhow::Result<()> {

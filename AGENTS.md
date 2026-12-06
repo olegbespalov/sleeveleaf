@@ -16,6 +16,7 @@
 - Keep a copy's language, finish, and quantity explicit. Support any card language, including manual labels when Scryfall lacks that localization. Search by collector number, English name, and available printed names. Never present reference art as an exact match for another language.
 - Localize all user-visible strings, including errors and accessibility labels. Use Fluent in `locales/` on desktop and Android strings and plurals resources. English is the first-launch language and fallback. The UI language must not change card languages, search results, or stored copies. Do not localize storage or protocol keys.
 - Use actual card colors, not Commander color identity. Recognize established factions from supported card emblems and allow a local override per collector number. Do not infer faction from color alone.
+- Ship new or changed card-adding, search, and filtering capabilities in the local MCP tools in the same change as the desktop feature. Reuse the same collection rules, document the MCP contract, and cover the behavior through MCP tests. Keep MCP opt-in over stdio and backed by the desktop collection.
 
 ## Data and synchronization
 
