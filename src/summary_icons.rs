@@ -139,26 +139,7 @@ fn raster(badge: Badge, dark: bool) -> Pixmap {
     let mut icon = blank_icon();
     let ink = if dark { [211, 227, 213] } else { [44, 71, 51] };
     match badge {
-        Badge::Type(CardType::Creature) => {
-            fill(
-                &mut icon,
-                ink,
-                &[
-                    (3.7, 11.6),
-                    (5.0, 9.5),
-                    (7.2, 7.7),
-                    (8.8, 7.7),
-                    (11.0, 9.5),
-                    (12.3, 11.6),
-                    (11.3, 13.2),
-                    (8., 12.6),
-                    (4.7, 13.2),
-                ],
-            );
-            for (x, y) in [(2.9, 6.8), (6.2, 4.5), (9.8, 4.5), (13.1, 6.8)] {
-                oval(&mut icon, ink, x, y, 1.15, 1.5);
-            }
-        }
+        Badge::Type(CardType::Creature) => draw_creature(&mut icon, ink),
         Badge::Spell | Badge::Type(CardType::Instant | CardType::Sorcery) => {
             fill(
                 &mut icon,
@@ -466,6 +447,26 @@ fn raster(badge: Badge, dark: bool) -> Pixmap {
         }
     }
     icon
+}
+
+fn draw_creature(icon: &mut Pixmap, ink: Ink) {
+    let mut head = PathBuilder::new();
+    head.move_to(8., 2.6);
+    head.cubic_to(10.2, 2.6, 11.8, 3.8, 12.4, 5.7);
+    head.line_to(14.4, 5.1);
+    head.quad_to(14.5, 7.7, 12.8, 8.7);
+    head.cubic_to(12.6, 11.6, 10.6, 13.6, 8., 13.6);
+    head.cubic_to(5.4, 13.6, 3.4, 11.6, 3.2, 8.7);
+    head.quad_to(1.5, 7.7, 1.6, 5.1);
+    head.line_to(3.6, 5.7);
+    head.cubic_to(4.2, 3.8, 5.8, 2.6, 8., 2.6);
+    head.close();
+    for x in [5.9, 10.1] {
+        head.push_circle(x, 8.1, 1.05);
+    }
+    if let Some(path) = head.finish() {
+        icon.fill_path(&path, &paint(ink), FillRule::EvenOdd, scale(), None);
+    }
 }
 
 pub fn mana_palette(color: Option<CardColor>) -> (Ink, Ink) {
@@ -913,6 +914,22 @@ mod tests {
             icons.get(Badge::Type(CardType::Land)),
             icons.get(Badge::Unknown)
         );
+    }
+
+    #[test]
+    fn creature_badge_has_two_eye_cutouts_in_both_themes() {
+        for dark in [false, true] {
+            let icon = raster(Badge::Type(CardType::Creature), dark);
+            let rows_with_two_eyes = icon.pixels().chunks_exact(SIDE as usize).filter(|row| {
+                row.first().is_some_and(|pixel| pixel.alpha() == 0)
+                    && row.last().is_some_and(|pixel| pixel.alpha() == 0)
+                    && row
+                        .chunk_by(|a, b| (a.alpha() >= 128) == (b.alpha() >= 128))
+                        .count()
+                        == 7
+            });
+            assert!(rows_with_two_eyes.count() >= 3);
+        }
     }
 
     #[test]
