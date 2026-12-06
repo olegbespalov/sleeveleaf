@@ -95,6 +95,17 @@ struct AddPrinting {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct RefreshCardPrice {
+    /// Set code from search_cards.
+    set: String,
+    /// Cached paper printing ID from search_cards.
+    printing_id: String,
+    /// Supported nonfoil or foil finish to quote.
+    finish: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct AddManualCards {
     /// Reuse this UUID with unchanged entries to retry without adding duplicates.
     batch_id: Uuid,
@@ -115,9 +126,14 @@ struct AddCards {
     entries: Vec<Entry>,
 }
 
+#[cfg(test)]
+type ProductLookup = fn(&Printing) -> Result<Option<u64>>;
+
 struct Mcp {
     db: PathBuf,
     router: ToolRouter<Self>,
+    #[cfg(test)]
+    product_lookup: Option<ProductLookup>,
 }
 
 #[tool_handler(router = self.router)]
@@ -134,6 +150,8 @@ impl Mcp {
         Self {
             db,
             router: Self::tool_router(),
+            #[cfg(test)]
+            product_lookup: None,
         }
     }
 
@@ -169,7 +187,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Add a reviewed paper printing to the collection without having to load its set. Looks up uncached printing IDs on Scryfall, then atomically saves the printing and quantity. Reuse the same batch ID on retry.",
+        description = "Add a reviewed paper printing without loading the set. Looks up uncached printings and, when price sync is on, missing localized Cardmarket IDs on Scryfall. A failed price lookup never blocks the addition. Reuse the same batch ID on retry.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -179,6 +197,25 @@ impl Mcp {
     )]
     async fn add_printing(&self, Parameters(input): Parameters<AddPrinting>) -> CallToolResult {
         match self.add_reviewed_printing(input).await {
+            Ok(output) => CallToolResult::structured(output),
+            Err(error) => tool_error(error),
+        }
+    }
+
+    #[tool(
+        description = "Fill the missing Cardmarket ID for a cached paper printing when price sync is enabled, and return its selected finish's dated quote from the saved guide. Never downloads the guide, adds copies, or changes settings.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn refresh_card_price(
+        &self,
+        Parameters(input): Parameters<RefreshCardPrice>,
+    ) -> CallToolResult {
+        match self.refresh_cached_card_price(input).await {
             Ok(output) => CallToolResult::structured(output),
             Err(error) => tool_error(error),
         }
@@ -232,12 +269,12 @@ impl Mcp {
         let code = input.set.trim().to_ascii_lowercase();
         ensure!(!code.is_empty(), "set code required");
         let id = input.entry.printing_id.clone();
-        let cached = tokio::task::spawn_blocking(move || -> Result<Option<CardMatch>> {
+        let (cached, prices_on) = tokio::task::spawn_blocking(move || -> Result<_> {
             if !path.try_exists()? {
-                return Ok(None);
+                return Ok((None, false));
             }
             let db = Store::open_existing(&path, false)?;
-            Ok(db.set_catalog(&code)?.and_then(|set| {
+            let cached = db.set_catalog(&code)?.and_then(|set| {
                 set.catalog
                     .printing(&id)
                     .cloned()
@@ -245,10 +282,11 @@ impl Mcp {
                         set_name: set.catalog.name,
                         printing,
                     })
-            }))
+            });
+            Ok((cached, db.setting("price-sync")?.as_deref() == Some("on")))
         })
         .await??;
-        let card = match cached {
+        let mut card = match cached {
             Some(card) => card,
             None => {
                 sources::find_printing(
@@ -262,12 +300,74 @@ impl Mcp {
             }
         };
         ensure!(
-            card.printing.set.eq_ignore_ascii_case(input.set.trim()),
-            "wrong set for printing"
+            card.printing.set.eq_ignore_ascii_case(input.set.trim())
+                && card.printing.finishes.contains(&input.entry.finish),
+            "wrong set or finish for printing"
         );
+        if prices_on && card.printing.marketplace_id.is_none() {
+            // Pricing is optional. Offline or failed lookups must not lose copies.
+            card.printing.marketplace_id = self.price_product(&card.printing).await.ok().flatten();
+        }
         self.write_collection(move |db| {
             let receipt = db.add_printing(&card, input.batch_id, input.entry)?;
             Ok(receipt_json(input.batch_id, receipt))
+        })
+        .await
+    }
+
+    async fn price_product(&self, printing: &Printing) -> Result<Option<u64>> {
+        #[cfg(test)]
+        if printing.marketplace_id.is_none()
+            && let Some(lookup) = self.product_lookup
+        {
+            return lookup(printing);
+        }
+        sources::resolve_marketplace_product(printing).await
+    }
+
+    async fn refresh_cached_card_price(&self, input: RefreshCardPrice) -> Result<Value> {
+        ensure!(
+            matches!(input.finish.as_str(), "nonfoil" | "foil"),
+            "unsupported price finish"
+        );
+        let path = self.db.clone();
+        let code = input.set.trim().to_ascii_lowercase();
+        let id = input.printing_id;
+        let (printing, prices_on) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let db = Store::open_existing(&path, false)?;
+            let catalog = set_catalog(&db, Some(&code))?;
+            let printing = catalog.printing(&id).context("printing is not cached")?;
+            ensure!(!printing.is_manual(), "manual card has no market printing");
+            Ok((
+                printing.clone(),
+                db.setting("price-sync")?.as_deref() == Some("on"),
+            ))
+        })
+        .await??;
+        ensure!(
+            printing.finishes.contains(&input.finish),
+            "finish is not available for printing"
+        );
+        if !prices_on {
+            return Ok(json!({"status": "sync_disabled", "cardmarket_trend": null}));
+        }
+        let product = self.price_product(&printing).await?;
+        self.write_collection(move |db| {
+            if db.setting("price-sync")?.as_deref() != Some("on") {
+                return Ok(json!({"status": "sync_disabled", "cardmarket_trend": null}));
+            }
+            if let Some(product) = product {
+                if printing.marketplace_id.is_none() {
+                    db.fill_marketplace_id(&printing.set, &printing.id, product)?;
+                }
+                let prices = db.prices()?;
+                let quote = price_quote(&prices, product, &input.finish);
+                return Ok(
+                    json!({"status": if quote.is_some() { "quoted" } else { "no_quote" },
+                    "cardmarket_trend": quote}),
+                );
+            }
+            Ok(json!({"status": "unmatched", "cardmarket_trend": null}))
         })
         .await
     }
@@ -315,6 +415,11 @@ impl Mcp {
     }
 }
 
+fn price_quote(prices: &SavedPrices, product: u64, finish: &str) -> Option<Value> {
+    let (cents, date) = prices.quote(product, finish)?;
+    Some(json!({"finish": finish, "cents": cents, "currency": "EUR", "date": date}))
+}
+
 fn printing_results(page: u32, result: PrintingPage, prices: Option<&SavedPrices>) -> Value {
     let printings: Vec<_> = result
         .cards
@@ -329,10 +434,11 @@ fn printing_results(page: u32, result: PrintingPage, prices: Option<&SavedPrices
                 "artists": p.artists, "release_year": p.release_year,
             });
             if let Some((prices, product)) = prices.zip(p.marketplace_id) {
-                let quotes: Vec<_> = p.finishes.iter().filter_map(|finish| {
-                    let (cents, date) = prices.quote(product, finish)?;
-                    Some(json!({"finish": finish, "cents": cents, "currency": "EUR", "date": date}))
-                }).collect();
+                let quotes: Vec<_> = p
+                    .finishes
+                    .iter()
+                    .filter_map(|finish| price_quote(prices, product, finish))
+                    .collect();
                 if !quotes.is_empty()
                     && let Some(row) = fields.as_object_mut()
                 {
@@ -605,6 +711,13 @@ mod tests {
     }
 
     fn protocol(test: impl AsyncFnOnce(Client, PathBuf) -> Result<()>) -> Result<()> {
+        protocol_with_price_lookup(None, test)
+    }
+
+    fn protocol_with_price_lookup(
+        lookup: Option<ProductLookup>,
+        test: impl AsyncFnOnce(Client, PathBuf) -> Result<()>,
+    ) -> Result<()> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -613,7 +726,9 @@ mod tests {
                     let temp = tempfile::tempdir()?;
                     let path = temp.path().join("collection.sqlite3");
                     let (client_io, server_io) = tokio::io::duplex(8192);
-                    let server = tokio::spawn(Mcp::new(path.clone()).serve(server_io));
+                    let mut mcp = Mcp::new(path.clone());
+                    mcp.product_lookup = lookup;
+                    let server = tokio::spawn(mcp.serve(server_io));
                     let mut client = Client(BufReader::new(client_io));
                     let hello = client
                         .request(
@@ -1122,6 +1237,119 @@ mod tests {
             assert_eq!(original["structuredContent"]["total"], 0);
             Ok(())
         })
+    }
+
+    #[test]
+    fn protocol_addition_fills_missing_localized_price_id_without_requiring_a_guide() -> Result<()>
+    {
+        protocol_with_price_lookup(
+            Some(|printing| {
+                ensure!(
+                    printing.lang == "de" && printing.number == "47a",
+                    "unexpected lookup"
+                );
+                Ok(Some(19))
+            }),
+            async |mut client, path| {
+                let db = Store::open(&path)?;
+                let mut catalog = fixture::catalog();
+                catalog.printings.retain(|p| p.id == "de-47a");
+                catalog.printings[0].marketplace_id = None;
+                db.save_catalog(&catalog)?;
+                let reviewed = json!({
+                    "batch_id": Uuid::new_v4(), "set": "demo",
+                    "entry": {"printing_id": "de-47a", "language": "de", "finish": "foil", "quantity": 1},
+                });
+                db.set_setting("price-sync", "on")?;
+                let added = client.call("add_printing", reviewed.clone()).await?;
+                assert_eq!(added["structuredContent"]["status"], "added", "{added}");
+                let repeat = client.call("add_printing", reviewed).await?;
+                assert_eq!(repeat["structuredContent"]["status"], "duplicate");
+                let cached = db.set_catalog("demo")?.context("demo catalog")?.catalog;
+                assert_eq!(
+                    cached.printing("de-47a").context("fixture")?.marketplace_id,
+                    Some(19)
+                );
+                assert_eq!(db.copies()?[0].quantity, 1);
+                assert!(db.setting("last-price-guide")?.is_none());
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    fn protocol_price_refresh_quotes_only_the_selected_finish_and_keeps_copies() -> Result<()> {
+        use crate::sources::{PriceSnapshot, Quote};
+
+        protocol_with_price_lookup(Some(|_| Ok(Some(19))), async |mut client, path| {
+            let mut db = Store::open(&path)?;
+            let mut catalog = fixture::catalog();
+            catalog.printings.retain(|p| p.id == "de-47a");
+            catalog.printings[0].marketplace_id = None;
+            db.save_catalog(&catalog)?;
+            let args = json!({"set": "demo", "printing_id": "de-47a", "finish": "foil"});
+            let batch = json!({
+                "batch_id": Uuid::new_v4(), "set": "demo",
+                "entries": [{"printing_id": "de-47a", "language": "de", "finish": "foil", "quantity": 2}],
+            });
+            let added = client.call("add_cards", batch).await?;
+            assert_eq!(added["structuredContent"]["status"], "added");
+            let before = db.copies()?;
+            let disabled = client.call("refresh_card_price", args.clone()).await?;
+            assert_eq!(disabled["structuredContent"]["status"], "sync_disabled");
+            let cached = db.set_catalog("demo")?.context("demo catalog")?.catalog;
+            assert_eq!(
+                cached.printing("de-47a").context("fixture")?.marketplace_id,
+                None
+            );
+
+            db.set_setting("price-sync", "on")?;
+            db.save_prices(&PriceSnapshot {
+                date: "2001-01-02".into(),
+                quotes: vec![
+                    Quote {
+                        id: 19,
+                        finish: "nonfoil",
+                        cents: 100,
+                    },
+                    Quote {
+                        id: 19,
+                        finish: "foil",
+                        cents: 500,
+                    },
+                ],
+            })?;
+            let refreshed = client.call("refresh_card_price", args).await?;
+            assert_eq!(
+                refreshed["structuredContent"],
+                json!({"status":"quoted", "cardmarket_trend":
+                    {"finish":"foil", "cents":500, "currency":"EUR", "date":"2001-01-02"}})
+            );
+            assert_eq!(db.copies()?, before);
+            assert!(db.setting("last-price-attempt")?.is_none());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn protocol_addition_still_saves_when_optional_price_lookup_fails() -> Result<()> {
+        protocol_with_price_lookup(
+            Some(|_| anyhow::bail!("fixture lookup unavailable")),
+            async |mut client, path| {
+                let db = Store::open(&path)?;
+                let mut catalog = fixture::catalog();
+                catalog.printings[2].marketplace_id = None;
+                db.save_catalog(&catalog)?;
+                db.set_setting("price-sync", "on")?;
+                let added = client.call("add_printing", json!({
+                    "batch_id": Uuid::new_v4(), "set": "demo",
+                    "entry": {"printing_id":"de-47a", "language":"de", "finish":"nonfoil", "quantity":1},
+                })).await?;
+                assert_eq!(added["structuredContent"]["status"], "added", "{added}");
+                assert_eq!(db.copies()?[0].quantity, 1);
+                Ok(())
+            },
+        )
     }
 
     #[test]

@@ -237,6 +237,8 @@ enum Message {
     ToggleCardActions,
     OpenCardNote,
     OpenCustomFaction,
+    RefreshCardPrice,
+    CardPriceProduct(String, String, Result<Option<u64>, String>),
     EditCardNote(text_editor::Action),
     SaveCardNote,
     CloseDetailPanel,
@@ -263,7 +265,7 @@ enum Message {
     ConfirmDiscard,
     CopyQty(Entry, bool),
     TogglePrices(bool),
-    Prices(Result<Option<SavedPrices>, String>),
+    Prices(Result<Option<PriceCheck>, String>),
     Tick,
     CheckInventory,
     Address(String),
@@ -292,6 +294,12 @@ impl std::fmt::Debug for View {
 struct RefreshReview {
     fetched: Catalog,
     conflicts: Vec<DetailConflict>,
+}
+
+#[derive(Clone, Debug)]
+struct PriceCheck {
+    prices: SavedPrices,
+    changed: bool,
 }
 
 #[derive(Default)]
@@ -348,6 +356,7 @@ struct App {
     draft_discard: bool,
     prices_on: bool,
     prices_loading: bool,
+    price_lookup: Option<String>,
     prices: SavedPrices,
     addresses: Vec<String>,
     address: Option<String>,
@@ -445,6 +454,7 @@ impl App {
             draft_discard: false,
             prices_on,
             prices_loading: false,
+            price_lookup: None,
             prices,
             addresses: vec![],
             address: None,
@@ -661,24 +671,56 @@ impl App {
     }
 
     fn schedule_prices(&mut self) -> Task<Message> {
+        self.schedule_price_check(store::PriceSync::Automatic)
+    }
+
+    fn schedule_price_check(&mut self, mode: store::PriceSync) -> Task<Message> {
         if !self.prices_on || self.prices_loading {
             return Task::none();
         }
-        let seconds = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let now = i64::try_from(seconds).unwrap_or(i64::MAX);
-        match self.db.as_mut().map(|db| db.reserve_price_sync(now)) {
+        match self
+            .db
+            .as_mut()
+            .map(|db| db.reserve_price_sync(unix_seconds(), mode))
+        {
             Some(Ok(true)) => {
                 self.prices_loading = true;
                 let path = self.db_path.clone();
                 Task::perform(
                     async move {
                         let refresh = async {
-                            let snapshot = sources::fetch_prices().await?;
+                            use sources::PriceGuideResponse;
+                            let etag = tokio::task::spawn_blocking({
+                                let path = path.clone();
+                                move || {
+                                    Store::open_existing(&path, false)?.setting("price-guide-etag")
+                                }
+                            })
+                            .await??;
+                            let response = sources::fetch_prices(etag.as_deref()).await?;
                             tokio::task::spawn_blocking(move || {
-                                Store::open_existing(&path, true)?.finish_price_sync(&snapshot)
+                                let mut db = Store::open_existing(&path, true)?;
+                                match response {
+                                    PriceGuideResponse::Unchanged => Ok(Some(PriceCheck {
+                                        prices: db.prices()?,
+                                        changed: false,
+                                    })),
+                                    PriceGuideResponse::Updated(snapshot, etag) => Ok(db
+                                        .finish_price_sync(&snapshot, etag.as_deref())?
+                                        .map(|prices| PriceCheck {
+                                            prices,
+                                            changed: true,
+                                        })),
+                                    PriceGuideResponse::RetryLater(seconds) => {
+                                        db.set_setting(
+                                            "price-retry-not-before",
+                                            &unix_seconds().saturating_add(seconds).to_string(),
+                                        )?;
+                                        anyhow::bail!(
+                                            "Cardmarket asked us to wait before retrying"
+                                        );
+                                    }
+                                }
                             })
                             .await?
                         };
@@ -693,6 +735,50 @@ impl App {
             }
             _ => Task::none(),
         }
+    }
+
+    fn refresh_detail_price(&mut self) -> Task<Message> {
+        let Some((_, printing)) = self.detail_printing() else {
+            return Task::none();
+        };
+        if self.view != View::Details
+            || !self.can_refresh_card_price(printing)
+            || self.price_lookup.is_some()
+        {
+            return Task::none();
+        }
+        let printing = printing.clone();
+        self.detail_panel = DetailPanel::Closed;
+        if printing.marketplace_id.is_some() {
+            return self.refresh_guide_for_detail();
+        }
+        self.price_lookup = Some(printing.id.clone());
+        self.notice = Some("price-loading");
+        Task::perform(
+            async move {
+                let result = sources::resolve_marketplace_product(&printing)
+                    .await
+                    .map_err(|error| error.to_string());
+                (printing.set, printing.id, result)
+            },
+            |(set, id, result)| Message::CardPriceProduct(set, id, result),
+        )
+    }
+
+    fn refresh_guide_for_detail(&mut self) -> Task<Message> {
+        self.notice = None;
+        let task = self.schedule_price_check(store::PriceSync::Manual);
+        if self.notice.is_none() {
+            if self.prices_loading {
+                self.notice = Some("price-loading");
+            } else if let Some(Ok(prices)) = self.db.as_ref().map(Store::prices) {
+                self.prices = prices;
+                self.notice = Some("price-refresh-throttled");
+            } else {
+                self.notice = Some("storage-error");
+            }
+        }
+        task
     }
 
     fn remember_language(&self, language: &str) {
@@ -1012,6 +1098,44 @@ impl App {
                 DetailPanel::Actions => self.detail_panel = DetailPanel::Closed,
                 _ => {}
             },
+            Message::RefreshCardPrice => return self.refresh_detail_price(),
+            Message::CardPriceProduct(set, id, result) => {
+                if self.price_lookup.as_deref() != Some(&id) {
+                    return Task::none();
+                }
+                self.price_lookup = None;
+                if !self.prices_on {
+                    return Task::none();
+                }
+                let current = self.view == View::Details && self.detail == id;
+                match result {
+                    Ok(Some(product)) => {
+                        match self
+                            .db
+                            .as_mut()
+                            .map(|db| db.fill_marketplace_id(&set, &id, product))
+                        {
+                            Some(Ok(_)) if self.reload_inventory() => {
+                                return if current {
+                                    self.refresh_guide_for_detail()
+                                } else {
+                                    self.schedule_price_check(store::PriceSync::Manual)
+                                };
+                            }
+                            _ if current => self.notice = Some("storage-error"),
+                            _ => {}
+                        }
+                    }
+                    Ok(None) if current => self.notice = Some("price-product-unmatched"),
+                    Ok(None) => {}
+                    Err(error) => {
+                        eprintln!("Cardmarket product lookup: {error}");
+                        if current {
+                            self.notice = Some("price-error");
+                        }
+                    }
+                }
+            }
             Message::CloseDetailPanel => self.detail_panel = DetailPanel::Closed,
             Message::OpenCardNote => match self.read_detail_note() {
                 Ok(note) => {
@@ -1288,9 +1412,24 @@ impl App {
                     return Task::none();
                 }
                 match result {
-                    Ok(Some(prices)) => {
+                    Ok(Some(PriceCheck { prices, changed })) => {
                         self.prices = prices;
-                        self.notice = Some("price-success");
+                        if self.price_lookup.is_none() || self.notice != Some("price-loading") {
+                            self.notice = Some(
+                                if self.view == View::Details
+                                    && self.notice == Some("price-loading")
+                                    && self
+                                        .detail_printing()
+                                        .is_some_and(|(_, p)| self.detail_price(p).is_none())
+                                {
+                                    "printing-price-unavailable"
+                                } else if changed {
+                                    "price-success"
+                                } else {
+                                    "price-refresh-current"
+                                },
+                            );
+                        }
                     }
                     Ok(None) => {}
                     Err(e) => {
@@ -2631,6 +2770,14 @@ impl App {
         self.prices.quote(p.marketplace_id?, &self.detail_finish)
     }
 
+    fn can_refresh_card_price(&self, p: &Printing) -> bool {
+        self.prices_on
+            && self.db.is_some()
+            && !p.is_manual()
+            && matches!(self.detail_finish.as_str(), "nonfoil" | "foil")
+            && p.finishes.contains(&self.detail_finish)
+    }
+
     fn trend_quote_view(&self, cents: i64, date: &str) -> Element<'_, Message> {
         let amount = format!("{}.{:02}", cents / 100, cents % 100);
         column![
@@ -2685,7 +2832,11 @@ impl App {
         .into()
     }
 
-    fn detail_actions(&self, can_edit_faction: bool) -> Element<'_, Message> {
+    fn detail_actions(
+        &self,
+        can_edit_faction: bool,
+        can_refresh_price: bool,
+    ) -> Element<'_, Message> {
         let action = |key, message| {
             self.quiet(key, message)
                 .width(Length::Fill)
@@ -2696,9 +2847,21 @@ impl App {
         } else {
             "note-add"
         };
-        let list = column![action(note_label, Message::OpenCardNote)].push_maybe(
-            can_edit_faction.then(|| action("faction-input", Message::OpenCustomFaction)),
-        );
+        let list = column![action(note_label, Message::OpenCardNote)]
+            .push_maybe(
+                can_edit_faction.then(|| action("faction-input", Message::OpenCustomFaction)),
+            )
+            .push_maybe(can_refresh_price.then(|| {
+                button(text(self.l.t("price-refresh-action")).size(14))
+                    .style(button::text)
+                    .width(Length::Fill)
+                    .padding([7, 12])
+                    .on_press_maybe(
+                        self.price_lookup
+                            .is_none()
+                            .then_some(Message::RefreshCardPrice),
+                    )
+            }));
         container(
             container(list)
                 .max_width(190)
@@ -2894,18 +3057,30 @@ impl App {
             .align_x(Alignment::Center);
         let mut details = stack![row![art, right].spacing(24)];
         if matches!(self.detail_panel, DetailPanel::Actions) {
-            details = details
-                .push(
-                    mouse_area(space().width(Length::Fill).height(Length::Fill))
-                        .on_press(Message::CloseDetailPanel),
-                )
-                .push(self.detail_actions(Self::can_edit_faction(c, p)));
+            details =
+                details
+                    .push(
+                        mouse_area(space().width(Length::Fill).height(Length::Fill))
+                            .on_press(Message::CloseDetailPanel),
+                    )
+                    .push(self.detail_actions(
+                        Self::can_edit_faction(c, p),
+                        self.can_refresh_card_price(p),
+                    ));
         }
         self.panel(
             "collection",
             scrollable(details).height(Length::Fill).into(),
         )
     }
+}
+
+fn unix_seconds() -> i64 {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    i64::try_from(seconds).unwrap_or(i64::MAX)
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> Color {
@@ -3867,6 +4042,85 @@ mod tests {
         assert_eq!(Store::open(&path)?.card_note("demo", "1", "foil")?, None);
         let _ = reopened.update(inspect("en-1", "nonfoil"));
         assert_eq!(reopened.detail_note.as_deref(), Some("Binder copy"));
+        Ok(())
+    }
+
+    #[test]
+    fn card_price_refresh_fills_missing_product_and_uses_the_saved_guide_during_cooldown()
+    -> anyhow::Result<()> {
+        use anyhow::Context;
+        use sleeveleaf::sources::Quote;
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "de-1", "set": "demo", "number": "1", "name": "Paper Lantern",
+                 "printed_name": "Papierlaterne", "lang": "de", "finishes": ["nonfoil", "foil"]}
+            ]
+        }))?;
+        let mut db = Store::open(&path)?;
+        db.save_catalog(&catalog)?;
+        db.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: "demo".into(),
+                entries: vec![Entry {
+                    printing_id: "de-1".into(),
+                    language: "de".into(),
+                    finish: "foil".into(),
+                    quantity: 1,
+                }],
+            },
+        )?;
+        db.set_setting("price-sync", "on")?;
+        db.save_prices(&PriceSnapshot {
+            date: "2001-01-02".into(),
+            quotes: vec![
+                Quote {
+                    id: 19,
+                    finish: "nonfoil",
+                    cents: 100,
+                },
+                Quote {
+                    id: 19,
+                    finish: "foil",
+                    cents: 500,
+                },
+            ],
+        })?;
+        let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+        assert!(db.reserve_price_sync(now, store::PriceSync::Automatic)?);
+        let before = db.copies()?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("images"), true);
+        let _ = app.update(Message::InspectCollection(
+            "demo".into(),
+            "de-1".into(),
+            "foil".into(),
+        ));
+        assert!(
+            app.detail_price(app.detail_printing().context("details")?.1)
+                .is_none()
+        );
+        let _ = app.update(Message::ToggleCardActions);
+        let _ = app.view();
+        let _ = app.update(Message::RefreshCardPrice);
+        assert!(matches!(app.detail_panel, DetailPanel::Closed));
+        assert_eq!(app.notice, Some("price-loading"));
+        let _ = app.update(Message::CardPriceProduct(
+            "demo".into(),
+            "de-1".into(),
+            Ok(Some(19)),
+        ));
+        assert_eq!(
+            app.detail_price(app.detail_printing().context("details")?.1),
+            Some((500, "2001-01-02"))
+        );
+        assert_eq!(app.notice, Some("price-refresh-throttled"));
+        assert!(!app.prices_loading);
+        assert_eq!(db.setting("last-price-attempt")?, Some(now.to_string()));
+        assert_eq!(db.copies()?, before);
         Ok(())
     }
 

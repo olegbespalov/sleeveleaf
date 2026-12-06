@@ -4613,6 +4613,7 @@ dependencies = [
  "dark-light",
  "directories",
  "fluent-bundle",
+ "httpdate",
  "iced",
  "if-addrs",
  "image",

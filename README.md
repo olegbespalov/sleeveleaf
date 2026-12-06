@@ -132,8 +132,16 @@ already open desktop window picks up newly added copies automatically.
 - **`add_printing`** saves one reviewed printing and its copies without
   loading a full set. Pass `set`, a new UUID as `batch_id`, and an `entry`
   with `printing_id`, actual `language`, `finish` and `quantity`. An
-  uncached printing ID is verified on Scryfall. Retry with the same batch
-  ID and input to avoid adding copies twice.
+  uncached printing ID is verified on Scryfall. When price sync is on, the
+  tool also tries to fill a missing Cardmarket ID from the exact English
+  printing. A failed price lookup never blocks the addition. Retry with
+  the same batch ID and input to avoid adding copies twice.
+- **`refresh_card_price`** takes a cached `set`, `printing_id` and `finish`
+  (`nonfoil` or `foil`). When price sync is on, it fills a missing Cardmarket
+  ID and returns the selected finish's dated `cardmarket_trend` from the saved
+  guide, or `null` if unavailable. The status is `quoted`, `no_quote`,
+  `unmatched`, or `sync_disabled`. It never downloads the guide, changes
+  settings, or adds copies.
 - **`add_manual_cards`** saves an offline batch of reviewed cards, including
   across multiple sets. It can start a new collection and makes no network
   requests. Pass a new UUID as `batch_id` and an `entries` array with
@@ -182,7 +190,7 @@ Release year is metadata only.
 ### Optional prices
 
 Settings → **Sync Cardmarket prices** is off by default. When on, the open
-application attempts one update per 24 hours. Sleeveleaf uses the public
+application attempts one automatic update per 24 hours. Sleeveleaf uses the public
 Cardmarket Magic price guide and keeps only the latest successful guide
 locally, including quotes for cards not yet in the collection. Adding copies
 does not download the guide again. A missing quote is not zero. Trend is a reference for
@@ -191,9 +199,16 @@ or seller. Disabling sync keeps prior quotes and stops future requests.
 Next to the copy count, **Collection** shows the total estimated value using
 the latest saved price guide. A set album shows the estimate for its own
 copies. Card details show one saved Trend price and its date for the selected
-finish when a quote is available. Estimates are independent of search and filters. Copies without a
-quote for their finish are excluded, with coverage shown when the total is
-partial.
+finish when a quote is available. Use **⋯ → Refresh price** in card details
+when sync is on. This fills in a missing Cardmarket product and can check the
+public guide before the next automatic update. Sleeveleaf uses conditional
+requests when available, so it only downloads the guide again if the server
+reports a change. Repeated checks are spaced apart and server retry delays
+are respected.
+The action does not change the printing, language, finish, or quantity of
+the owned copy. Estimates are independent of search and filters. Copies
+without a quote for their finish are excluded, with coverage shown when the
+total is partial.
 
 ## Android companion
 

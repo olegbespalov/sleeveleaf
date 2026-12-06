@@ -13,6 +13,13 @@ use std::time::Duration;
 pub const MAX_QUANTITY: u32 = 1_000_000;
 pub const MAX_BATCH: usize = 1000;
 const DAY: i64 = 86_400;
+const MANUAL_PRICE_INTERVAL: i64 = 60;
+
+#[derive(Clone, Copy)]
+pub enum PriceSync {
+    Automatic,
+    Manual,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
@@ -894,7 +901,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn reserve_price_sync(&mut self, now: i64) -> Result<bool> {
+    pub fn reserve_price_sync(&mut self, now: i64, mode: PriceSync) -> Result<bool> {
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -908,8 +915,16 @@ impl Store {
         if get("price-sync")?.as_deref() != Some("on") {
             return Ok(false);
         }
+        let retry = get("price-retry-not-before")?.and_then(|s| s.parse::<i64>().ok());
+        if retry.is_some_and(|retry| now < retry) {
+            return Ok(false);
+        }
+        let interval = match mode {
+            PriceSync::Automatic => DAY,
+            PriceSync::Manual => MANUAL_PRICE_INTERVAL,
+        };
         let last = get("last-price-attempt")?.and_then(|s| s.parse::<i64>().ok());
-        if last.is_some_and(|last| now.saturating_sub(last) < DAY) {
+        if last.is_some_and(|last| now.saturating_sub(last) < interval) {
             return Ok(false);
         }
         tx.execute("INSERT INTO settings VALUES('last-price-attempt',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [now.to_string()])?;
@@ -919,7 +934,7 @@ impl Store {
 
     pub fn save_prices(&mut self, new: &crate::sources::PriceSnapshot) -> Result<()> {
         let tx = self.0.transaction()?;
-        Self::replace_price_guide(&tx, new)?;
+        Self::replace_price_guide(&tx, new, None)?;
         tx.commit()?;
         Ok(())
     }
@@ -927,6 +942,7 @@ impl Store {
     pub fn finish_price_sync(
         &mut self,
         new: &crate::sources::PriceSnapshot,
+        etag: Option<&str>,
     ) -> Result<Option<SavedPrices>> {
         let tx = self
             .0
@@ -939,7 +955,7 @@ impl Store {
         if !enabled {
             return Ok(None);
         }
-        Self::replace_price_guide(&tx, new)?;
+        Self::replace_price_guide(&tx, new, etag)?;
         tx.commit()?;
         self.prices().map(Some)
     }
@@ -947,6 +963,7 @@ impl Store {
     fn replace_price_guide(
         tx: &rusqlite::Transaction<'_>,
         new: &crate::sources::PriceSnapshot,
+        etag: Option<&str>,
     ) -> Result<()> {
         ensure!(!new.quotes.is_empty(), "price guide contains no quotes");
         // Only the active guide is used. Keep one snapshot even when the price
@@ -960,6 +977,11 @@ impl Store {
         }
         tx.execute("INSERT INTO settings VALUES('last-price-guide',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [&new.date])?;
+        if let Some(etag) = etag {
+            tx.execute("INSERT INTO settings VALUES('price-guide-etag',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [etag])?;
+        } else {
+            tx.execute("DELETE FROM settings WHERE key='price-guide-etag'", [])?;
+        }
         Ok(())
     }
 
@@ -1381,13 +1403,20 @@ mod tests {
                 },
             ],
         };
-        assert!(db.finish_price_sync(&fresh)?.is_none());
+        assert!(db.finish_price_sync(&fresh, Some("\"fresh\""))?.is_none());
         db.set_setting("price-sync", "on")?;
         let mut invalid = fresh.clone();
         invalid.quotes[1].cents = 0;
-        assert!(db.finish_price_sync(&invalid).is_err());
+        assert!(db.finish_price_sync(&invalid, Some("\"bad\"")).is_err());
+        assert!(db.setting("price-guide-etag")?.is_none());
         assert_eq!(db.prices()?.quote(12, "nonfoil"), Some((100, "2001-01-01")));
-        let saved = db.finish_price_sync(&fresh)?.context("saved guide")?;
+        let saved = db
+            .finish_price_sync(&fresh, Some("\"fresh\""))?
+            .context("saved guide")?;
+        assert_eq!(
+            db.setting("price-guide-etag")?.as_deref(),
+            Some("\"fresh\"")
+        );
         assert_eq!(saved.quote(23, "nonfoil"), Some((250, "2001-01-02")));
         assert_eq!(saved.quote(23, "foil"), Some((500, "2001-01-02")));
         assert_eq!(saved.quote(23, "etched"), None);
@@ -1402,13 +1431,28 @@ mod tests {
     #[test]
     fn price_sync_is_opt_in_and_attempts_are_durable() -> Result<()> {
         let mut db = Store::open(Path::new(":memory:"))?;
-        assert!(!db.reserve_price_sync(0)?);
+        assert!(!db.reserve_price_sync(0, PriceSync::Automatic)?);
         db.set_setting("price-sync", "on")?;
-        assert!(db.reserve_price_sync(0)?);
-        assert!(!db.reserve_price_sync(86_399)?);
-        assert!(db.reserve_price_sync(86_400)?);
+        assert!(db.reserve_price_sync(0, PriceSync::Automatic)?);
+        assert!(!db.reserve_price_sync(86_399, PriceSync::Automatic)?);
+        assert!(db.reserve_price_sync(86_400, PriceSync::Automatic)?);
         db.set_setting("price-sync", "off")?;
-        assert!(!db.reserve_price_sync(i64::MAX)?);
+        assert!(!db.reserve_price_sync(i64::MAX, PriceSync::Automatic)?);
+        Ok(())
+    }
+
+    #[test]
+    fn manual_price_checks_can_retry_today_but_respect_spacing_and_server_delays() -> Result<()> {
+        let mut db = Store::open(Path::new(":memory:"))?;
+        assert!(!db.reserve_price_sync(0, PriceSync::Manual)?);
+        db.set_setting("price-sync", "on")?;
+        assert!(db.reserve_price_sync(0, PriceSync::Automatic)?);
+        assert!(!db.reserve_price_sync(59, PriceSync::Manual)?);
+        assert!(db.reserve_price_sync(60, PriceSync::Manual)?);
+        assert!(!db.reserve_price_sync(120, PriceSync::Automatic)?);
+        db.set_setting("price-retry-not-before", "600")?;
+        assert!(!db.reserve_price_sync(599, PriceSync::Manual)?);
+        assert!(db.reserve_price_sync(600, PriceSync::Manual)?);
         Ok(())
     }
 }

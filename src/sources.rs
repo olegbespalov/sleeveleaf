@@ -669,18 +669,58 @@ pub struct Quote {
     pub cents: i64,
 }
 
-pub async fn fetch_prices() -> Result<PriceSnapshot> {
-    let response = client()?
+pub enum PriceGuideResponse {
+    Unchanged,
+    Updated(PriceSnapshot, Option<String>),
+    RetryLater(i64),
+}
+
+pub async fn fetch_prices(etag: Option<&str>) -> Result<PriceGuideResponse> {
+    use reqwest::{StatusCode, header};
+
+    let request = client()?
         .get(CARDMARKET)
-        .header("Accept", "application/json")
-        .send()
-        .await?
-        .error_for_status()?;
+        .header(header::ACCEPT, "application/json");
+    let request = if let Some(etag) = etag {
+        request.header(header::IF_NONE_MATCH, etag)
+    } else {
+        request
+    };
+    let response = request.send().await?;
     ensure!(
         trusted(response.url(), "downloads.s3.cardmarket.com"),
         "unexpected price guide source"
     );
-    parse_guide(&read_bounded(response, 55_000_000).await?)
+    match response.status() {
+        StatusCode::NOT_MODIFIED if etag.is_some() => return Ok(PriceGuideResponse::Unchanged),
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
+            let seconds = response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| {
+                    if let Ok(seconds) = value.parse::<i64>() {
+                        return Some(seconds);
+                    }
+                    let when = httpdate::parse_http_date(value).ok()?;
+                    let duration = when
+                        .duration_since(std::time::SystemTime::now())
+                        .unwrap_or_default();
+                    Some(i64::try_from(duration.as_secs().saturating_add(1)).unwrap_or(i64::MAX))
+                })
+                .unwrap_or(900);
+            return Ok(PriceGuideResponse::RetryLater(seconds.max(60)));
+        }
+        StatusCode::OK => {}
+        status => anyhow::bail!("unexpected Cardmarket response: {status}"),
+    }
+    let etag = response
+        .headers()
+        .get(header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let snapshot = parse_guide(&read_bounded(response, 55_000_000).await?)?;
+    Ok(PriceGuideResponse::Updated(snapshot, etag))
 }
 
 fn parse_guide(bytes: &[u8]) -> Result<PriceSnapshot> {
@@ -1027,7 +1067,10 @@ mod tests {
                     .collect();
                 assert!(c.printings.iter().any(|p| p.lang == "ja"));
                 assert!(c.printings.iter().any(|p| p.lang == "de"));
-                let quotes = fetch_prices().await.unwrap();
+                let PriceGuideResponse::Updated(quotes, _) = fetch_prices(None).await.unwrap()
+                else {
+                    panic!("expected a downloadable guide");
+                };
                 assert!(quotes.quotes.iter().any(|q| ids.contains(&q.id)));
                 println!(
                     "{}: {} printings, {} quotes as of {}",
