@@ -299,6 +299,8 @@ summary-unknown-rarity = Unbekannte Seltenheit
 summary-unknown-color = Unbekannte Farbe
 summary-count = { $count }
 summary-bucket = { $category } · { $count }
+summary-apply-filter = { summary-bucket } — Zum Filtern klicken
+summary-clear-filter = { summary-bucket } — Zum Entfernen dieses Filters klicken
 card-number = #{ $number }
 copy-count =
     { $count ->

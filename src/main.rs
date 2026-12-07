@@ -193,10 +193,102 @@ fn rarity_filter_badge(rarity: Option<Rarity>) -> (Badge, &'static str) {
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RarityChoice {
     Rarity(Option<Rarity>),
     Tokens,
+}
+
+impl RarityChoice {
+    fn selected(filters: &Filters) -> Self {
+        if filters.tokens_only {
+            Self::Tokens
+        } else {
+            Self::Rarity(filters.rarity)
+        }
+    }
+
+    fn apply(self, filters: &mut Filters) {
+        match self {
+            Self::Rarity(value) => {
+                filters.rarity = value;
+                filters.tokens_only = false;
+            }
+            Self::Tokens => {
+                filters.rarity = None;
+                filters.tokens_only = true;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum SummaryFilter {
+    Rarity(RarityChoice),
+    Type(TypeFilter),
+    Color(ColorFilter),
+    Language(String),
+}
+
+#[derive(Clone, Copy)]
+enum SummaryTarget<'a> {
+    Gallery(&'a Filters),
+    DeckPreview(uuid::Uuid),
+}
+
+impl SummaryFilter {
+    fn is_selected(&self, filters: &Filters) -> bool {
+        match self {
+            Self::Rarity(value) => RarityChoice::selected(filters) == *value,
+            Self::Type(value) => filters.card_type == *value,
+            Self::Color(value) => filters.color == *value,
+            Self::Language(value) => filters.language.as_ref() == Some(value),
+        }
+    }
+
+    fn toggle(self, filters: &mut Filters) {
+        let enable = !self.is_selected(filters);
+        match self {
+            Self::Rarity(value) => {
+                let choice = if enable {
+                    value
+                } else {
+                    RarityChoice::Rarity(None)
+                };
+                choice.apply(filters);
+            }
+            Self::Type(value) => filters.card_type = if enable { value } else { TypeFilter::Any },
+            Self::Color(value) => filters.color = if enable { value } else { ColorFilter::Any },
+            Self::Language(value) => filters.language = enable.then_some(value),
+        }
+    }
+}
+
+struct SummaryBucket {
+    badge: Badge,
+    label: &'static str,
+    copies: u64,
+    filter: Option<SummaryFilter>,
+}
+
+impl SummaryBucket {
+    fn filtered((badge, label): (Badge, &'static str), copies: u64, filter: SummaryFilter) -> Self {
+        Self {
+            badge,
+            label,
+            copies,
+            filter: Some(filter),
+        }
+    }
+
+    fn unknown(label: &'static str, copies: u64) -> Option<Self> {
+        (copies > 0).then_some(Self {
+            badge: Badge::Unknown,
+            label,
+            copies,
+            filter: None,
+        })
+    }
 }
 
 fn type_filter_badge(filter: TypeFilter) -> (Badge, &'static str) {
@@ -379,6 +471,7 @@ enum Message {
     CardColor(Choice<ColorFilter>),
     Faction(Choice<FactionFilter>),
     GalleryLanguage(Choice<Option<String>>),
+    SummaryFilter(SummaryFilter),
     BrowseArtist(String),
     ClearArtist,
     CollectionSet(Choice<Option<String>>),
@@ -1502,16 +1595,10 @@ impl App {
                 return self.apply_gallery_filter(|f| f.query = s);
             }
             Message::Rarity(choice) => {
-                return self.apply_gallery_filter(|f| {
-                    f.rarity = choice.key;
-                    f.tokens_only = false;
-                });
+                return self.apply_gallery_filter(|f| RarityChoice::Rarity(choice.key).apply(f));
             }
             Message::Tokens => {
-                return self.apply_gallery_filter(|f| {
-                    f.rarity = None;
-                    f.tokens_only = true;
-                });
+                return self.apply_gallery_filter(|f| RarityChoice::Tokens.apply(f));
             }
             Message::CardType(choice) => {
                 return self.apply_gallery_filter(|f| f.card_type = choice.key);
@@ -1524,6 +1611,9 @@ impl App {
             }
             Message::GalleryLanguage(choice) => {
                 return self.apply_gallery_filter(|f| f.language = choice.key);
+            }
+            Message::SummaryFilter(filter) => {
+                return self.apply_gallery_filter(|f| filter.toggle(f));
             }
             Message::BrowseArtist(name) if self.view == View::Details => {
                 self.view = self.detail_back;
@@ -2414,7 +2504,9 @@ impl App {
             .unwrap_or_default();
             let value = self.saved_value_label(estimate.as_ref(), counts.copies);
             column![self.deck_header(deck), self.summary_facts(&counts, value)]
-                .push_maybe((counts.copies > 0).then(|| self.deck_breakdown(&counts)))
+                .push_maybe((counts.copies > 0).then(|| {
+                    self.summary_breakdown(&counts, SummaryTarget::Gallery(filters), true)
+                }))
                 .spacing(11)
         } else {
             let summary = &self.collection_summary;
@@ -2426,7 +2518,11 @@ impl App {
             ]
             .align_y(Alignment::Center);
             let overview = column![heading, self.summary_facts(summary, value)].spacing(5);
-            column![overview, self.collection_breakdown(summary)].spacing(15)
+            column![
+                overview,
+                self.summary_breakdown(summary, SummaryTarget::Gallery(filters), false)
+            ]
+            .spacing(15)
         };
         content
             .push(controls)
@@ -2478,7 +2574,9 @@ impl App {
         let printings = || catalogs.clone().flat_map(|c| &c.printings);
         let options: Vec<_> = RARITIES
             .into_iter()
-            .filter(|&r| printings().any(|p| p.non_token_rarity() == Some(r)))
+            .filter(|&r| {
+                filters.rarity == Some(r) || printings().any(|p| p.non_token_rarity() == Some(r))
+            })
             .map(|r| RarityChoice::Rarity(Some(r)))
             .chain(
                 (filters.tokens_only || printings().any(|p| p.token_status() == Some(true)))
@@ -2487,9 +2585,15 @@ impl App {
             .collect();
         let types: Vec<_> = CARD_TYPES
             .into_iter()
-            .filter(|&t| printings().any(|p| p.card_types.contains(&t)))
+            .filter(|&t| {
+                filters.card_type == TypeFilter::Exact(t)
+                    || printings().any(|p| p.card_types.contains(&t))
+            })
             .collect();
-        let show_refresh = refresh && options.is_empty() && types.is_empty();
+        let spells = filters.card_type == TypeFilter::InstantOrSorcery
+            || types.contains(&CardType::Instant)
+            || types.contains(&CardType::Sorcery);
+        let show_refresh = refresh && options.is_empty() && types.is_empty() && !spells;
         let mut controls = row![
             text_input(&self.l.t("search-album"), &filters.query)
                 .on_input(Message::Search)
@@ -2503,50 +2607,41 @@ impl App {
         if let Some(set_picker) = set_picker {
             controls = controls.push(set_picker);
         }
-        if options.is_empty() && types.is_empty() {
-            if show_refresh {
-                context = context
-                    .push(self.font.at(FILTER_SIZE, self.l.t("filter-refresh-help")))
-                    .push(self.refresh_details_button(None));
-            }
-        } else {
-            if !options.is_empty() {
-                controls = controls.push(self.badge_filter(
-                    std::iter::once(RarityChoice::Rarity(None)).chain(options),
-                    if filters.tokens_only {
-                        RarityChoice::Tokens
-                    } else {
-                        RarityChoice::Rarity(filters.rarity)
-                    },
-                    |choice| match choice {
-                        RarityChoice::Rarity(r) => rarity_filter_badge(r),
-                        RarityChoice::Tokens => (Badge::Token, "filter-tokens"),
-                    },
-                    |choice| match choice.key {
-                        RarityChoice::Rarity(key) => Message::Rarity(Choice {
-                            key,
-                            label: choice.label,
-                        }),
-                        RarityChoice::Tokens => Message::Tokens,
-                    },
-                ));
-            }
-            if !types.is_empty() {
-                let spells =
-                    types.contains(&CardType::Instant) || types.contains(&CardType::Sorcery);
-                controls = controls.push(
-                    self.badge_filter(
-                        std::iter::once(TypeFilter::Any)
-                            .chain(spells.then_some(TypeFilter::InstantOrSorcery))
-                            .chain(types.into_iter().map(TypeFilter::Exact)),
-                        filters.card_type,
-                        type_filter_badge,
-                        Message::CardType,
-                    ),
-                );
-            }
+        if show_refresh {
+            context = context
+                .push(self.font.at(FILTER_SIZE, self.l.t("filter-refresh-help")))
+                .push(self.refresh_details_button(None));
         }
-        if printings().any(|p| p.colors.is_some()) {
+        if !options.is_empty() {
+            controls = controls.push(self.badge_filter(
+                std::iter::once(RarityChoice::Rarity(None)).chain(options),
+                RarityChoice::selected(filters),
+                |choice| match choice {
+                    RarityChoice::Rarity(r) => rarity_filter_badge(r),
+                    RarityChoice::Tokens => (Badge::Token, "filter-tokens"),
+                },
+                |choice| match choice.key {
+                    RarityChoice::Rarity(key) => Message::Rarity(Choice {
+                        key,
+                        label: choice.label,
+                    }),
+                    RarityChoice::Tokens => Message::Tokens,
+                },
+            ));
+        }
+        if spells || !types.is_empty() {
+            controls = controls.push(
+                self.badge_filter(
+                    std::iter::once(TypeFilter::Any)
+                        .chain(spells.then_some(TypeFilter::InstantOrSorcery))
+                        .chain(types.into_iter().map(TypeFilter::Exact)),
+                    filters.card_type,
+                    type_filter_badge,
+                    Message::CardType,
+                ),
+            );
+        }
+        if filters.color != ColorFilter::Any || printings().any(|p| p.colors.is_some()) {
             controls = controls.push(
                 self.badge_filter(
                     std::iter::once(ColorFilter::Any)
@@ -2726,15 +2821,12 @@ impl App {
             .width(self.font.scale(138.0))
     }
 
-    fn collection_breakdown(&self, summary: &CollectionSummary) -> Element<'_, Message> {
-        self.summary_breakdown(summary, false)
-    }
-
-    fn deck_breakdown(&self, summary: &CollectionSummary) -> Element<'_, Message> {
-        self.summary_breakdown(summary, true)
-    }
-
-    fn summary_breakdown(&self, summary: &CollectionSummary, deck: bool) -> Element<'_, Message> {
+    fn summary_breakdown(
+        &self,
+        summary: &CollectionSummary,
+        target: SummaryTarget<'_>,
+        deck: bool,
+    ) -> Element<'_, Message> {
         let common_types = [
             CardType::Creature,
             CardType::Enchantment,
@@ -2742,15 +2834,19 @@ impl App {
             CardType::Land,
         ];
         let type_bucket = |t| {
-            let (badge, label) = type_filter_badge(TypeFilter::Exact(t));
-            (badge, label, summary.of_type(t))
+            let filter = TypeFilter::Exact(t);
+            SummaryBucket::filtered(
+                type_filter_badge(filter),
+                summary.of_type(t),
+                SummaryFilter::Type(filter),
+            )
         };
         let collection_types = [
             type_bucket(CardType::Creature),
-            (
-                type_filter_badge(TypeFilter::InstantOrSorcery).0,
-                "summary-spells",
+            SummaryBucket::filtered(
+                (Badge::Spell, "summary-spells"),
                 summary.instants_or_sorceries,
+                SummaryFilter::Type(TypeFilter::InstantOrSorcery),
             ),
         ]
         .into_iter()
@@ -2763,42 +2859,47 @@ impl App {
                 })
                 .filter(|t| summary.of_type(*t) > 0)
                 .map(type_bucket),
-        )
-        .chain((summary.unknown_type > 0).then_some((
-            Badge::Unknown,
-            "summary-unknown-type",
-            summary.unknown_type,
-        )));
+        );
         let types = if deck {
             CARD_TYPES
                 .into_iter()
                 .map(type_bucket)
-                .filter(|bucket| bucket.2 > 0)
-                .chain((summary.unknown_type > 0).then_some((
-                    Badge::Unknown,
-                    "summary-unknown-type",
-                    summary.unknown_type,
-                )))
+                .filter(|bucket| bucket.copies > 0)
                 .collect::<Vec<_>>()
         } else {
             collection_types.collect()
         };
+        let types = types.into_iter().chain(SummaryBucket::unknown(
+            "summary-unknown-type",
+            summary.unknown_type,
+        ));
         let rarities = RARITIES
             .into_iter()
             .filter(|r| !matches!(r, Rarity::Special | Rarity::Bonus) || summary.of_rarity(*r) > 0)
             .map(|r| {
-                let (badge, label) = rarity_filter_badge(Some(r));
-                (badge, label, summary.of_rarity(r))
+                SummaryBucket::filtered(
+                    rarity_filter_badge(Some(r)),
+                    summary.of_rarity(r),
+                    SummaryFilter::Rarity(RarityChoice::Rarity(Some(r))),
+                )
             })
-            .chain((summary.unknown_rarity > 0).then_some((
-                Badge::Unknown,
+            .chain(SummaryBucket::unknown(
                 "summary-unknown-rarity",
                 summary.unknown_rarity,
-            )))
-            .chain((summary.tokens > 0).then_some((Badge::Token, "filter-tokens", summary.tokens)));
+            ))
+            .chain((summary.tokens > 0).then(|| {
+                SummaryBucket::filtered(
+                    (Badge::Token, "filter-tokens"),
+                    summary.tokens,
+                    SummaryFilter::Rarity(RarityChoice::Tokens),
+                )
+            }));
         let color_bucket = |filter, copies| {
-            let (badge, label) = color_filter_badge(filter);
-            (badge, label, copies)
+            SummaryBucket::filtered(
+                color_filter_badge(filter),
+                copies,
+                SummaryFilter::Color(filter),
+            )
         };
         let colors = CardColor::ALL
             .into_iter()
@@ -2807,30 +2908,31 @@ impl App {
                 color_bucket(ColorFilter::Multicolor, summary.multicolor),
                 color_bucket(ColorFilter::Colorless, summary.colorless),
             ])
-            .chain((summary.unknown_color > 0).then_some((
-                Badge::Unknown,
+            .chain(SummaryBucket::unknown(
                 "summary-unknown-color",
                 summary.unknown_color,
-            )));
+            ));
         let groups = row![
-            self.summary_group("summary-by-type", types),
+            self.summary_group("summary-by-type", types, target),
             self.summary_group(
                 if summary.tokens > 0 {
                     "summary-by-rarity-and-tokens"
                 } else {
                     "summary-by-rarity"
                 },
-                rarities.filter(|bucket| !deck || bucket.2 > 0),
+                rarities.filter(|bucket| !deck || bucket.copies > 0),
+                target,
             ),
             self.summary_group(
                 "summary-by-color",
-                colors.filter(|bucket| !deck || bucket.2 > 0)
+                colors.filter(|bucket| !deck || bucket.copies > 0),
+                target,
             ),
         ];
         let groups = if deck {
             groups
         } else {
-            groups.push(self.summary_languages(summary))
+            groups.push(self.summary_languages(summary, target))
         };
         groups.spacing(22).wrap().vertical_spacing(9).into()
     }
@@ -2838,37 +2940,29 @@ impl App {
     fn summary_group(
         &self,
         title: &str,
-        buckets: impl IntoIterator<Item = (Badge, &'static str, u64)>,
+        buckets: impl IntoIterator<Item = SummaryBucket>,
+        target: SummaryTarget<'_>,
     ) -> Element<'_, Message> {
         let counts = buckets
             .into_iter()
-            .fold(Row::new().spacing(5), |row, (badge, key, count)| {
+            .fold(Row::new().spacing(5), |row, bucket| {
                 let mut args = FluentArgs::new();
-                args.set("category", self.l.t(key));
-                args.set("count", count);
-                let glyph = iced::widget::image(self.summary_icons.get(badge))
+                args.set("category", self.l.t(bucket.label));
+                args.set("count", bucket.copies);
+                let glyph = iced::widget::image(self.summary_icons.get(bucket.badge))
                     .width(15)
                     .height(15)
-                    .opacity(if count == 0 { 0.72_f32 } else { 1.0 });
+                    .opacity(if bucket.copies == 0 { 0.72_f32 } else { 1.0 });
                 let label = self
                     .font
                     .text(self.l.format("summary-count", Some(&args)))
                     .size(self.font.scale(13.0));
-                let chip = container(row![glyph, label].spacing(5).align_y(Alignment::Center))
-                    .padding([3, 7])
-                    .style(container::rounded_box);
-                row.push(
-                    tooltip(
-                        chip,
-                        self.font
-                            .at(13.0, self.l.format("summary-bucket", Some(&args))),
-                        tooltip::Position::Bottom,
-                    )
-                    .gap(5)
-                    .padding(7)
-                    .delay(Duration::from_millis(220))
-                    .style(container::bordered_box),
-                )
+                row.push(self.summary_chip(
+                    row![glyph, label].spacing(5).align_y(Alignment::Center),
+                    &args,
+                    bucket.filter,
+                    target,
+                ))
             });
         column![
             self.font.at(12.0, self.l.t(title)),
@@ -2878,33 +2972,105 @@ impl App {
         .into()
     }
 
-    fn summary_languages(&self, summary: &CollectionSummary) -> Element<'_, Message> {
+    fn summary_languages(
+        &self,
+        summary: &CollectionSummary,
+        target: SummaryTarget<'_>,
+    ) -> Element<'_, Message> {
         let mut languages = summary
             .by_language
             .iter()
             .map(|(key, &copies)| (self.l.language(key), key, copies))
             .collect::<Vec<_>>();
         languages.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
-        let chips = languages
-            .into_iter()
-            .fold(Row::new().spacing(5), |row, (label, _, copies)| {
-                let mut args = FluentArgs::new();
-                args.set("category", label);
-                args.set("count", copies);
-                row.push(
-                    container(
-                        self.font
-                            .at(13.0, self.l.format("summary-bucket", Some(&args))),
+        let chips =
+            languages
+                .into_iter()
+                .fold(Row::new().spacing(5), |row, (label, key, copies)| {
+                    let mut args = FluentArgs::new();
+                    args.set("category", label);
+                    args.set("count", copies);
+                    row.push(
+                        self.summary_chip(
+                            self.font
+                                .at(13.0, self.l.format("summary-bucket", Some(&args))),
+                            &args,
+                            Some(SummaryFilter::Language(key.clone())),
+                            target,
+                        ),
                     )
-                    .padding([3, 7])
-                    .style(container::rounded_box),
-                )
-            });
+                });
         column![
             self.font.at(12.0, self.l.t("summary-by-language")),
             chips.wrap().vertical_spacing(5),
         ]
         .spacing(4)
+        .into()
+    }
+
+    fn summary_chip<'a>(
+        &self,
+        content: impl Into<Element<'a, Message>>,
+        args: &FluentArgs<'_>,
+        filter: Option<SummaryFilter>,
+        target: SummaryTarget<'_>,
+    ) -> Element<'a, Message> {
+        let padding = [3, 7];
+        let (chip, hint): (Element<'a, Message>, _) = if let Some(filter) = filter {
+            let (selected, message) = match target {
+                SummaryTarget::Gallery(filters) => {
+                    (filter.is_selected(filters), Message::SummaryFilter(filter))
+                }
+                SummaryTarget::DeckPreview(id) => (
+                    false,
+                    Message::Deck(decks_view::Action::OpenFiltered(id, filter)),
+                ),
+            };
+            let chip = button(content).padding(padding).on_press(message).style(
+                move |theme: &Theme, status| {
+                    let palette = theme.extended_palette();
+                    let hovered =
+                        matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    let pair = match (selected, hovered) {
+                        (true, true) => palette.primary.strong,
+                        (true, false) => palette.primary.base,
+                        (false, true) => palette.background.strong,
+                        (false, false) => palette.background.weak,
+                    };
+                    button::Style {
+                        background: Some(pair.color.into()),
+                        text_color: pair.text,
+                        border: iced::border::rounded(2),
+                        ..button::Style::default()
+                    }
+                },
+            );
+            (
+                chip.into(),
+                if selected {
+                    "summary-clear-filter"
+                } else {
+                    "summary-apply-filter"
+                },
+            )
+        } else {
+            (
+                container(content)
+                    .padding(padding)
+                    .style(container::rounded_box)
+                    .into(),
+                "summary-bucket",
+            )
+        };
+        tooltip(
+            chip,
+            self.font.at(13.0, self.l.format(hint, Some(args))),
+            tooltip::Position::Bottom,
+        )
+        .gap(5)
+        .padding(7)
+        .delay(Duration::from_millis(220))
+        .style(container::bordered_box)
         .into()
     }
 
@@ -3027,7 +3193,9 @@ impl App {
         let cells = cards.into_iter().map(|row| self.tile(row, false));
         column![hero]
             .push_maybe((!c.code.is_empty()).then(|| self.album_coverage(c)))
-            .push_maybe((self.summary.copies > 0).then(|| self.collection_breakdown(&self.summary)))
+            .push_maybe((self.summary.copies > 0).then(|| {
+                self.summary_breakdown(&self.summary, SummaryTarget::Gallery(filters), false)
+            }))
             .push(self.gallery_filters(
                 std::iter::once(c),
                 filters,
@@ -6754,6 +6922,154 @@ mod tests {
         assert_eq!(app.summary.of_color(CardColor::Red), 1);
         assert_eq!(app.summary.colorless, 0);
         let _ = app.view();
+        Ok(())
+    }
+
+    #[test]
+    fn summary_shortcuts_toggle_one_gallery_filter_at_a_time() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::{
+            Event, Size,
+            advanced::{
+                Shell, clipboard,
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+            mouse,
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id":"fox", "set":"demo", "number":"1", "name":"Paper Fox", "lang":"en",
+                 "finishes":["nonfoil"], "rarity":"rare", "card_types":["creature"],
+                 "colors":["red"], "classification":{"treatment":{"layout":"normal"}}},
+                {"id":"spark", "set":"demo", "number":"2", "name":"Paper Spark", "lang":"en",
+                 "finishes":["nonfoil"], "rarity":"rare", "card_types":["sorcery"],
+                 "colors":["red","blue"], "classification":{"treatment":{"layout":"normal"}}},
+                {"id":"token", "set":"demo", "number":"3", "name":"Paper Token", "lang":"en",
+                 "finishes":["nonfoil"], "rarity":"common", "card_types":["creature"],
+                 "colors":["red"], "classification":{"treatment":{"layout":"token"}}}
+            ]
+        }))?;
+        store.cache_full_set(catalog.clone())?;
+        store.apply_album_batch_to(
+            &catalog,
+            Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: [
+                    ("fox", "en", 3),
+                    ("fox", "de", 1),
+                    ("spark", "en", 1),
+                    ("token", "en", 2),
+                ]
+                .map(|(id, language, quantity)| Entry {
+                    printing_id: id.into(),
+                    language: language.into(),
+                    finish: "nonfoil".into(),
+                    quantity,
+                })
+                .to_vec(),
+            },
+            Some(decks::DeckTarget::Name("Night Watch")),
+        )?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("images"), true);
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.),
+            Some("tiny-skia"),
+        ))
+        .context("initialize the software UI renderer")?;
+        let click = |app: &App, label: &str| -> anyhow::Result<Message> {
+            let mut view = app.view();
+            let mut tree = Tree::new(view.as_widget());
+            let widget = view.as_widget_mut();
+            let size = Size::new(1080., 770.);
+            let node = widget.layout(&mut tree, &renderer, &Limits::new(size, size));
+            let layout = Layout::new(&node);
+            let mut visible = VisibleText::default();
+            widget.operate(&mut tree, layout, &renderer, &mut visible);
+            let bounds = visible
+                .0
+                .iter()
+                .find(|(text, _)| text.replace(['\u{2068}', '\u{2069}'], "") == label)
+                .map(|(_, bounds)| bounds)
+                .with_context(|| label.to_owned())?;
+            let mut messages = Vec::new();
+            for event in [
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                widget.update(
+                    &mut tree,
+                    &Event::Mouse(event),
+                    layout,
+                    mouse::Cursor::Available(bounds.center()),
+                    &renderer,
+                    &mut clipboard::Null,
+                    &mut Shell::new(&mut messages),
+                    &node.bounds(),
+                );
+            }
+            assert_eq!(messages.len(), 1, "clicking {label} should emit one action");
+            messages.pop().context("summary button click")
+        };
+        let rows = |app: &App| {
+            app.collection_cards()
+                .into_iter()
+                .map(|card| (card.printing.id.clone(), card.quantity))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let red = SummaryFilter::Color(ColorFilter::Includes(CardColor::Red));
+        let spells = SummaryFilter::Type(TypeFilter::InstantOrSorcery);
+        let german = SummaryFilter::Language("de".into());
+        let rare = SummaryFilter::Rarity(RarityChoice::Rarity(Some(Rarity::Rare)));
+        let tokens = SummaryFilter::Rarity(RarityChoice::Tokens);
+        let _ = app.update(Message::Search("Paper".into()));
+        for filter in [&red, &spells, &german] {
+            let _ = app.update(Message::SummaryFilter(filter.clone()));
+            assert!(filter.is_selected(&app.collection_filters));
+        }
+        assert!(rows(&app).is_empty());
+        let _ = app.update(Message::SummaryFilter(spells));
+        assert_eq!(rows(&app), BTreeMap::from([("fox".into(), 1)]));
+        let _ = app.update(click(&app, "German · 1")?);
+        let _ = app.update(click(&app, "5")?);
+        assert_eq!(
+            rows(&app),
+            BTreeMap::from([("fox".into(), 4), ("spark".into(), 1)])
+        );
+        let _ = app.update(Message::SummaryFilter(tokens.clone()));
+        assert!(!rare.is_selected(&app.collection_filters));
+        assert_eq!(rows(&app), BTreeMap::from([("token".into(), 2)]));
+        let _ = app.update(Message::SummaryFilter(tokens));
+        assert_eq!(rows(&app).len(), 3);
+        assert!(red.is_selected(&app.collection_filters));
+        assert_eq!(app.collection_filters.query, "Paper");
+        assert_eq!(app.collection_summary.copies, 7);
+
+        let _ = app.update(Message::OpenSavedSet(catalog.code.clone()));
+        let _ = app.update(Message::SummaryFilter(german));
+        assert_eq!(
+            app.album_cards()
+                .into_iter()
+                .map(|card| (card.printing.id.as_str(), card.quantity))
+                .collect::<Vec<_>>(),
+            [("fox", 1)]
+        );
+
+        let id = store.deck_named("Night Watch")?.deck.id;
+        let _ = app.update(Message::View(View::Decks));
+        let _ = app.update(click(&app, "5")?);
+        assert_eq!(app.active_deck().map(|deck| deck.deck.id), Some(id));
+        assert_eq!(app.deck_cards().len(), 2);
+        assert!(!rare.is_selected(&app.collection_filters));
+        let _ = app.update(Message::SummaryFilter(rare));
+        assert_eq!(app.deck_cards().len(), 3);
         Ok(())
     }
 

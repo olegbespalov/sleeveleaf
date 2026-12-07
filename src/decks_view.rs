@@ -1,4 +1,7 @@
-use super::{App, Choice, Filter, Filters, GallerySort, Message, OptionalChild, PAGE, View, brand};
+use super::{
+    App, Choice, Filter, Filters, GallerySort, Message, OptionalChild, PAGE, SummaryFilter,
+    SummaryTarget, View, brand,
+};
 use iced::{
     Alignment, Element, Length, Task,
     widget::{Column, button, column, pick_list, row, scrollable, text, text_input},
@@ -14,6 +17,7 @@ pub(super) enum Action {
     Name(String),
     Create,
     Open(Uuid),
+    OpenFiltered(Uuid, SummaryFilter),
     Rename,
     SaveName,
     ConfirmDelete,
@@ -141,13 +145,16 @@ impl App {
                     _ => self.notice = Some("deck-create-error"),
                 }
             }
-            Action::Open(id) => {
+            Action::Open(id) | Action::OpenFiltered(id, _) => {
                 if self.decks.iter().any(|deck| deck.deck.id == id) {
                     self.deck_view = State {
                         active: Some(id),
                         ..State::default()
                     };
                     self.view = View::Deck;
+                    if let Action::OpenFiltered(_, filter) = action {
+                        filter.toggle(&mut self.deck_view.filters);
+                    }
                     return self.restart_gallery();
                 }
             }
@@ -277,7 +284,9 @@ impl App {
                 self.saved_value_label(summary.estimate.as_ref(), counts.copies)
                     .map(|label| self.font.at(14.0, label)),
             )
-            .push_maybe((counts.copies > 0).then(|| self.deck_breakdown(counts)))
+            .push_maybe((counts.copies > 0).then(|| {
+                self.summary_breakdown(counts, SummaryTarget::DeckPreview(summary.deck.id), true)
+            }))
             .spacing(8);
             rows.push(
                 button(content)

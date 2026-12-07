@@ -38,6 +38,12 @@ Summaries count all cards and copies in the view before filters, including
 Etched in the foil total. A unique card is counted once per set and collector
 number, regardless of language or finish. The breakdowns use your actual
 copies, including their language. Hover over a badge to see what it means.
+Click a breakdown badge or language to toggle the corresponding gallery
+filter without clearing your other filters. A highlighted badge is active,
+and badges for unknown values are informational. A badge in the deck list
+opens that deck with the corresponding filter already selected. The color
+shortcuts use the same matching rules as the color menu, so a single color can
+also show multicolor cards.
 Tokens have their own rarity bucket and still count toward their card types.
 Multi-type cards count toward each type. Multicolor cards count only under
 Multicolor, and unknown color is separate from colorless.
