@@ -4,6 +4,7 @@ use crate::{
         Batch, CardClassification, Catalog, Entry, GalleryMetadata, ManualCard, Printing,
         language_key, normalize, number_key,
     },
+    collection_csv::{CollectionCsv, CsvError},
     decks::{self, Deck, DeckContents, DeckEdit, DeckName, DeckTarget},
     sources::CardMatch,
 };
@@ -33,6 +34,23 @@ pub enum Receipt {
 }
 
 pub struct Store(Connection);
+
+#[derive(Clone, Debug)]
+pub(crate) struct ManualAddition {
+    printing: Printing,
+    entry: Entry,
+    set_name: Option<String>,
+}
+
+impl ManualAddition {
+    pub(crate) fn quantity(&self) -> u32 {
+        self.entry.quantity
+    }
+
+    pub(crate) fn has_set(&self) -> bool {
+        !self.printing.set.is_empty()
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct SavedPrices {
@@ -461,9 +479,11 @@ impl Store {
     }
 
     pub fn sets(&self) -> Result<Vec<SavedSet>> {
-        let mut query = self
-            .0
-            .prepare("SELECT body, complete FROM set_catalogs ORDER BY code")?;
+        Self::read_sets(&self.0)
+    }
+
+    fn read_sets(conn: &Connection) -> Result<Vec<SavedSet>> {
+        let mut query = conn.prepare("SELECT body, complete FROM set_catalogs ORDER BY code")?;
         let mut sets = Vec::new();
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
@@ -474,7 +494,7 @@ impl Store {
         }
         // Keep the original table as a read fallback. Upgrading an existing
         // collection does not rewrite it or change its inventory or receipts.
-        if let Some(catalog) = Self::legacy_catalog(&self.0)?
+        if let Some(catalog) = Self::legacy_catalog(conn)?
             && !sets.iter().any(|set| set.catalog.code == catalog.code)
         {
             sets.push(SavedSet {
@@ -665,69 +685,9 @@ impl Store {
         let deck = deck.map(|target| target.resolve(&tx)).transpose()?;
         let mut sets = HashMap::new();
         for (index, row) in rows.iter().enumerate() {
-            let prepared = Self::prepare_manual_card(row)
+            Self::prepare_manual_card(row)
+                .and_then(|row| Self::write_manual_row(&tx, &mut sets, row, None, deck))
                 .with_context(|| format!("manual row {}", index + 1))?;
-            let (mut printing, mut entry, set_name) = prepared;
-            if let std::collections::hash_map::Entry::Vacant(slot) =
-                sets.entry(printing.set.clone())
-            {
-                let saved = Self::read_set(&tx, &printing.set)?.unwrap_or_else(|| SavedSet {
-                    catalog: Catalog {
-                        code: printing.set.clone(),
-                        name: String::new(),
-                        release_year: None,
-                        printings: vec![],
-                    },
-                    complete: false,
-                });
-                slot.insert(saved);
-            }
-            let saved = sets
-                .get_mut(&printing.set)
-                .context("could not load local set")?;
-            if saved.catalog.name.is_empty()
-                && let Some(name) = set_name
-            {
-                saved.catalog.name = name;
-            }
-            // Reuse a cached printing only when the name, collector number,
-            // language, and finish match one known printing of this set.
-            if !printing.set.is_empty()
-                && let Some(number) = printing.collector_number()
-            {
-                let mut matching = saved.catalog.printings.iter().filter(|old| {
-                    !old.is_manual()
-                        && old.lang == entry.language
-                        && old.finishes.contains(&entry.finish)
-                        && old
-                            .collector_number()
-                            .is_some_and(|s| number_key(s) == number_key(number))
-                        && [old.name.as_str(), old.display_name()]
-                            .into_iter()
-                            .any(|title| normalize(title) == normalize(&printing.name))
-                });
-                if let Some(known) = matching.next()
-                    && matching.next().is_none()
-                {
-                    entry.printing_id.clone_from(&known.id);
-                }
-            }
-            if entry.printing_id == printing.id {
-                if let Some(known) = saved
-                    .catalog
-                    .printings
-                    .iter_mut()
-                    .find(|p| p.id == printing.id)
-                {
-                    if !known.finishes.contains(&entry.finish) {
-                        known.finishes.push(entry.finish.clone());
-                    }
-                } else {
-                    printing.finishes.push(entry.finish.clone());
-                    saved.catalog.printings.push(printing);
-                }
-            }
-            Self::write_entry(&tx, &entry, deck)?;
         }
         for saved in sets.values() {
             Self::write_set(&tx, &saved.catalog, saved.complete)?;
@@ -737,7 +697,115 @@ impl Store {
         Ok(Receipt::Added)
     }
 
-    fn prepare_manual_card(row: &ManualCard) -> Result<(Printing, Entry, Option<String>)> {
+    pub fn import_collection_csv(&mut self, id: Uuid, csv: &CollectionCsv) -> Result<Receipt> {
+        ensure!(!csv.rows().is_empty(), "CSV contains no copies");
+        let id = id.to_string();
+        let hash = Self::addition_hash(("collection-csv", csv.digest()), None)?;
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if Self::has_receipt(&tx, &id, &hash)? {
+            return Ok(Receipt::Duplicate);
+        }
+        let mut sets = HashMap::new();
+        for row in csv.rows() {
+            Self::write_manual_row(&tx, &mut sets, row.addition.clone(), row.id, None)
+                .with_context(|| CsvError::Row(row.line))?;
+        }
+        for saved in sets.values() {
+            Self::write_set(&tx, &saved.catalog, saved.complete)?;
+        }
+        Self::record_receipt(&tx, &id, &hash)?;
+        tx.commit()?;
+        Ok(Receipt::Added)
+    }
+
+    fn write_manual_row(
+        tx: &rusqlite::Transaction<'_>,
+        sets: &mut HashMap<String, SavedSet>,
+        addition: ManualAddition,
+        exact: Option<Uuid>,
+        deck: Option<Uuid>,
+    ) -> Result<()> {
+        let ManualAddition {
+            mut printing,
+            mut entry,
+            set_name,
+        } = addition;
+        if let std::collections::hash_map::Entry::Vacant(slot) = sets.entry(printing.set.clone()) {
+            let saved = Self::read_set(tx, &printing.set)?.unwrap_or_else(|| SavedSet {
+                catalog: Catalog {
+                    code: printing.set.clone(),
+                    name: String::new(),
+                    release_year: None,
+                    printings: vec![],
+                },
+                complete: false,
+            });
+            slot.insert(saved);
+        }
+        let saved = sets
+            .get_mut(&printing.set)
+            .context("could not load local set")?;
+        if saved.catalog.name.is_empty()
+            && let Some(name) = set_name
+        {
+            saved.catalog.name = name;
+        }
+        if let Some(id) = exact {
+            if let Some(known) = saved.catalog.printing(&id.to_string()) {
+                ensure!(
+                    known.finishes.contains(&entry.finish)
+                        && printing.collector_number().is_none_or(|number| {
+                            known
+                                .collector_number()
+                                .is_some_and(|other| number_key(number) == number_key(other))
+                        }),
+                    "CSV printing does not match the saved collector number or finish"
+                );
+                entry.printing_id.clone_from(&known.id);
+            }
+            // An ID without cached metadata stays a manual copy. Do not guess
+            // another catalog reference based on its name or owned language.
+        } else if !printing.set.is_empty()
+            && let Some(number) = printing.collector_number()
+        {
+            let mut matching = saved.catalog.printings.iter().filter(|old| {
+                !old.is_manual()
+                    && old.lang == entry.language
+                    && old.finishes.contains(&entry.finish)
+                    && old
+                        .collector_number()
+                        .is_some_and(|s| number_key(s) == number_key(number))
+                    && [old.name.as_str(), old.display_name()]
+                        .into_iter()
+                        .any(|title| normalize(title) == normalize(&printing.name))
+            });
+            if let Some(known) = matching.next()
+                && matching.next().is_none()
+            {
+                entry.printing_id.clone_from(&known.id);
+            }
+        }
+        if entry.printing_id == printing.id {
+            if let Some(known) = saved
+                .catalog
+                .printings
+                .iter_mut()
+                .find(|p| p.id == printing.id)
+            {
+                if !known.finishes.contains(&entry.finish) {
+                    known.finishes.push(entry.finish.clone());
+                }
+            } else {
+                printing.finishes.push(entry.finish.clone());
+                saved.catalog.printings.push(printing);
+            }
+        }
+        Self::write_entry(tx, &entry, deck)
+    }
+
+    pub(crate) fn prepare_manual_card(row: &ManualCard) -> Result<ManualAddition> {
         let field = |value: &str, max| -> Result<String> {
             let value = value.trim();
             ensure!(
@@ -798,8 +866,8 @@ impl Store {
             finish: row.finish.key().to_owned(),
             quantity: row.quantity,
         };
-        Ok((
-            Printing {
+        Ok(ManualAddition {
+            printing: Printing {
                 id,
                 set,
                 number,
@@ -821,7 +889,7 @@ impl Store {
             },
             entry,
             set_name,
-        ))
+        })
     }
 
     pub fn save_catalog(&self, catalog: &Catalog) -> Result<()> {
@@ -1044,8 +1112,20 @@ impl Store {
         }
     }
 
+    pub(crate) fn collection_snapshot(&mut self) -> Result<(Vec<SavedSet>, Vec<Entry>)> {
+        let tx = self.0.transaction()?;
+        let sets = Self::read_sets(&tx)?;
+        let copies = Self::read_copies(&tx)?;
+        tx.commit()?;
+        Ok((sets, copies))
+    }
+
     pub fn copies(&self) -> Result<Vec<Entry>> {
-        let mut s = self.0.prepare(
+        Self::read_copies(&self.0)
+    }
+
+    fn read_copies(conn: &Connection) -> Result<Vec<Entry>> {
+        let mut s = conn.prepare(
             "SELECT printing_id,language,finish,quantity FROM inventory
              ORDER BY printing_id,language,finish",
         )?;

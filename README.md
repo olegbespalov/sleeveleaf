@@ -4,7 +4,8 @@
 
 A quiet, local collection for paper Magic cards. Sleeveleaf keeps your cards on
 your computer and uses Android as a camera and outbox, not as a second catalog.
-There are no accounts, cloud sync, or background services.
+There are no accounts, cloud sync, or services that keep running after the app
+closes.
 
 ## Desktop
 
@@ -184,16 +185,52 @@ does not pass the link to your desktop, use
 `xdg-open 'sleeveleaf://set/dsk'` or pass the quoted URL as the first argument
 to the Sleeveleaf executable.
 
+### Transfer the collection as CSV
+
+Use **Settings → Collection data** to export or import a UTF-8, comma-separated
+file. Export always includes every owned position (printing, actual language,
+and finish), regardless of the current gallery filters. The file is for
+inventory transfer, not a full database backup. Decks, notes, faction labels,
+prices, dates, art, and cached card details are not included.
+
+Use an export as a template. Required columns are `name`, `language`, `finish`,
+and `quantity`. Optional columns are `set`, `set_name`, `collector_number`, and
+`scryfall_id`. Columns can appear in any order. Keep unknown fields blank.
+A Scryfall ID or set name requires a set code. Use `nonfoil`, `foil`, or
+`etched` for the finish, a positive whole number for quantity, and a language
+code or custom label. For example:
+
+    name,set,collector_number,language,finish,quantity
+    "Lantern, Example",demo,47a,de,foil,2
+
+Import works offline and shows totals before saving. It reuses an exact
+cached printing by ID, or an unambiguous cached match when the ID is omitted.
+When the printing is not cached, the copy is saved as a manual entry with the
+provided fields. A new import adds quantities to matching positions and
+does not replace existing copies. Importing the same file again from Settings
+adds those copies again. If a row cannot be saved, none of the file is applied.
+The desktop file limit is 32 MiB.
+
 ### Work with agents over MCP
 
-Build with `cargo build --locked`.
-In your MCP client, register the absolute path to the `sleeveleaf` executable
+**Settings → Agent access (MCP)** can start a local
+[Streamable HTTP server](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http).
+It is off by default. Choose a port (the default is `8765`), enable it, and
+copy the URL and token into a trusted MCP client. The client must send
+`Authorization: Bearer <token>`. The server binds to `127.0.0.1`, rejects
+browser-origin requests, and stops when disabled or when Sleeveleaf closes.
+The port, enabled preference, and locally generated token are saved.
+
+Alternatively, build with `cargo build --locked` and register the absolute
+path to the `sleeveleaf` executable
 (`target/debug/sleeveleaf`, or `target/debug/sleeveleaf.exe` on Windows) as a
 [stdio server](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio)
 with the single argument `--mcp`. The client launches it on
 demand under the same user account as the desktop app. It uses the same local
 database and needs no running window or network listener. An
 already open desktop window picks up newly added copies automatically.
+The Settings switch only controls HTTP. An explicit `--mcp` launch works
+independently, and both transports offer the same tools.
 
 - **`find_printings`** looks up a plain card `name` on Scryfall without
   requiring a set or changing the collection. Pick a printing using its
@@ -225,6 +262,12 @@ already open desktop window picks up newly added copies automatically.
   code is supplied), and `collector_number`. Omit unknown fields instead of
   guessing. The entire batch succeeds or none is added. Reusing the same
   UUID and entries does not add copies twice.
+- **`import_collection_csv`** adds reviewed copies from inline Sleeveleaf CSV
+  content using the same offline rules as Settings. Pass the text in `csv`
+  and a new UUID in `batch_id`. It returns `status`, `batch_id`, and the input
+  totals `positions` (rows) and `copies`. Retry with the identical text and
+  batch ID to avoid adding copies twice. The tool does not read client file
+  paths or change settings.
 - **`search_cards`** returns one row per collector number, available printings,
   their languages and finishes, and the matching owned copies. Pass a cached
   `set` (otherwise the original set or first cached set is used). In a

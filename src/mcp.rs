@@ -1,6 +1,9 @@
+pub mod http;
+
 use crate::{
     album::{self, ColorFilter, FactionFilter, Filters, GallerySort, Scope, TypeFilter},
     catalog::{Batch, Catalog, Entry, ManualCard, Printing, Rarity, language_key, normalize},
+    collection_csv::CollectionCsv,
     decks::{self, DeckEdit, DeckTarget},
     deep_link::DeepLink,
     sources::{self, CardMatch, PrintingPage},
@@ -132,6 +135,15 @@ struct AddManualCards {
     /// Reviewed cards. A batch can include cards from different sets.
     #[schemars(length(min = 1, max = MAX_BATCH))]
     entries: Vec<ManualCard>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ImportCollectionCsv {
+    /// Reuse this UUID with identical CSV text to retry without adding copies again.
+    batch_id: Uuid,
+    /// UTF-8 Sleeveleaf collection CSV content, not a local file path.
+    csv: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -339,6 +351,33 @@ impl Mcp {
                 input.deck.as_deref().map(DeckTarget::Name),
             )?;
             Ok(receipt_json(input.batch_id, receipt))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Add reviewed paper copies offline from inline Sleeveleaf CSV. Required columns: name, language, finish (nonfoil, foil, or etched), quantity. Optional columns: set, set_name, collector_number, scryfall_id. All rows are added in one transaction. Reuse the same batch ID on retry.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn import_collection_csv(
+        &self,
+        Parameters(input): Parameters<ImportCollectionCsv>,
+    ) -> CallToolResult {
+        self.with_writable_collection(move |db| {
+            let csv = CollectionCsv::parse(input.csv.as_bytes())?;
+            let counts = csv.counts();
+            let receipt = db.import_collection_csv(input.batch_id, &csv)?;
+            Ok(json!({
+                "batch_id": input.batch_id,
+                "status": receipt_status(receipt),
+                "positions": counts.positions,
+                "copies": counts.copies,
+            }))
         })
         .await
     }
@@ -584,13 +623,14 @@ fn printing_results(page: u32, result: PrintingPage, prices: Option<&SavedPrices
 }
 
 fn receipt_json(id: Uuid, receipt: Receipt) -> Value {
-    json!({
-        "batch_id": id,
-        "status": match receipt {
-            Receipt::Added => "added",
-            Receipt::Duplicate => "duplicate",
-        },
-    })
+    json!({ "batch_id": id, "status": receipt_status(receipt) })
+}
+
+fn receipt_status(receipt: Receipt) -> &'static str {
+    match receipt {
+        Receipt::Added => "added",
+        Receipt::Duplicate => "duplicate",
+    }
 }
 
 fn tool_error(error: anyhow::Error) -> CallToolResult {
@@ -887,6 +927,37 @@ mod tests {
 
     fn protocol(test: impl AsyncFnOnce(Client, PathBuf) -> Result<()>) -> Result<()> {
         protocol_with_price_lookup(None, test)
+    }
+
+    #[test]
+    fn csv_tool_is_retry_safe_and_never_partially_adds_invalid_rows() -> Result<()> {
+        protocol(async |mut client, path| {
+            let arguments = json!({
+                "batch_id": Uuid::new_v4(),
+                "csv": "name,language,finish,quantity\nExample,en,foil,2\n"
+            });
+            let first = client
+                .call("import_collection_csv", arguments.clone())
+                .await?;
+            assert_eq!(first["structuredContent"]["status"], "added");
+            assert_eq!(first["structuredContent"]["copies"], 2);
+            let retry = client.call("import_collection_csv", arguments).await?;
+            assert_eq!(retry["structuredContent"]["status"], "duplicate");
+            let invalid = client
+                .call(
+                    "import_collection_csv",
+                    json!({
+                        "batch_id": Uuid::new_v4(),
+                        "csv": "name,language,finish,quantity\nExample,en,foil,3\nOther,en,foil,0\n"
+                    }),
+                )
+                .await?;
+            assert_eq!(invalid["isError"], true);
+            let inventory = Store::open_existing(&path, false)?.copies()?;
+            assert_eq!(inventory.len(), 1);
+            assert_eq!(inventory.first().map(|entry| entry.quantity), Some(2));
+            Ok(())
+        })
     }
 
     fn protocol_with_price_lookup(

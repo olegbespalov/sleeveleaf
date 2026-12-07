@@ -3,6 +3,7 @@ mod brand;
 mod card_rim;
 mod card_search;
 mod decks_view;
+mod desktop_settings;
 #[cfg(target_os = "linux")]
 mod link_activation;
 mod oracle_text;
@@ -404,6 +405,7 @@ enum Message {
     ConfirmDiscard,
     CopyQty(Entry, bool),
     SetAppearance(Appearance),
+    Settings(desktop_settings::Action),
     TogglePrices(bool),
     Prices(Result<Option<PriceCheck>, String>),
     Tick,
@@ -514,6 +516,7 @@ struct App {
     pairing: Option<Arc<receive::Session>>,
     qr: Option<image::Handle>,
     appearance: Appearance,
+    settings: desktop_settings::Settings,
     system_dark: bool,
 }
 
@@ -560,6 +563,7 @@ impl App {
             .as_ref()
             .and_then(|d| d.prices().ok())
             .unwrap_or_default();
+        let (settings, start_mcp) = desktop_settings::Settings::open(db.as_ref(), &db_path);
         let mut app = Self {
             l: I18n::default(),
             db,
@@ -627,10 +631,12 @@ impl App {
             pairing: None,
             qr: None,
             appearance,
+            settings,
             system_dark,
         };
         app.reload_inventory();
         let initial = Task::batch([
+            start_mcp.map(Message::Settings),
             app.load_art(),
             app.schedule_prices(),
             app.backfill_gallery_metadata(),
@@ -1858,6 +1864,23 @@ impl App {
                         self.notice = None;
                     }
                 }
+            }
+            Message::Settings(action) => {
+                let imported = matches!(
+                    action,
+                    desktop_settings::Action::TransferDone(
+                        desktop_settings::Direction::Import,
+                        Ok(Some(_))
+                    )
+                );
+                let task = self
+                    .settings
+                    .update(action, &self.l, self.db.as_ref(), &self.db_path)
+                    .map(Message::Settings);
+                if imported && self.reload_inventory() {
+                    return Task::batch([task, self.load_art(), self.backfill_set_numbers()]);
+                }
+                return task;
             }
             Message::TogglePrices(enabled) => {
                 if self.db.as_ref().is_some_and(|db| {
@@ -3707,57 +3730,77 @@ impl App {
 
     fn settings(&self) -> Element<'_, Message> {
         let appearances = Appearance::OPTIONS.map(|option| option.choice(&self.l));
-        self.panel(
-            "settings",
-            column![
-                row![
-                    text(self.l.t("appearance")).size(22),
-                    pick_list(
-                        appearances,
-                        Some(self.appearance.choice(&self.l)),
-                        |choice: Choice<Appearance>| Message::SetAppearance(choice.key),
-                    )
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
-                text(self.l.t("pricing")).size(22),
-                toggler(self.prices_on)
-                    .label(self.l.t("price-toggle"))
-                    .on_toggle(Message::TogglePrices),
-                text(self.l.t("price-explainer")).size(14),
-                text(self.l.t(if self.prices_loading {
-                    "price-loading"
-                } else if self.prices_on {
-                    "price-view"
-                } else {
-                    "price-off"
-                })),
-            ]
-            .push_maybe(
-                self.catalog
-                    .as_ref()
-                    .is_some_and(|c| c.printings.iter().any(|p| !p.is_manual()))
-                    .then(|| {
-                        column![
-                            text(self.l.t("card-data")).size(22),
-                            row![
-                                self.refresh_details_button(None),
-                                text(self.l.t("card-data-settings")).size(14)
-                            ]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                        ]
-                        .spacing(8)
-                        .padding(iced::Padding {
-                            top: 10.0,
-                            ..iced::Padding::ZERO
-                        })
-                    }),
-            )
-            .spacing(12)
-            .max_width(620)
-            .into(),
-        )
+        let appearance = pick_list(
+            appearances,
+            Some(self.appearance.choice(&self.l)),
+            |choice: Choice<Appearance>| Message::SetAppearance(choice.key),
+        );
+        let prices = column![
+            toggler(self.prices_on)
+                .label(self.l.t("price-toggle"))
+                .on_toggle(Message::TogglePrices),
+            text(self.l.t("price-explainer")).size(15),
+            text(self.l.t(if self.prices_loading {
+                "price-loading"
+            } else if self.prices_on {
+                "price-view"
+            } else {
+                "price-off"
+            }))
+            .size(14),
+        ]
+        .spacing(8);
+        let mut card_data = row![].spacing(8).align_y(Alignment::Center);
+        if self
+            .catalog
+            .as_ref()
+            .is_some_and(|c| c.printings.iter().any(|p| !p.is_manual()))
+        {
+            card_data = card_data
+                .push(self.refresh_details_button(None))
+                .push(text(self.l.t("card-data-settings")).size(15));
+        } else {
+            card_data = card_data.push(text(self.l.t("card-data-no-set")).size(15));
+        }
+        let available = self.db.is_some();
+        let body = column![
+            text(self.l.t("settings-subtitle")).size(16),
+            self.settings_section("appearance", appearance),
+            self.settings_section(
+                "csv-heading",
+                self.settings
+                    .csv_view(&self.l, available)
+                    .map(Message::Settings)
+            ),
+            self.settings_section(
+                "mcp-heading",
+                self.settings
+                    .mcp_view(&self.l, available)
+                    .map(Message::Settings)
+            ),
+            self.settings_section("pricing", prices),
+            self.settings_section("card-data", card_data),
+        ]
+        .spacing(22)
+        .padding(iced::Padding {
+            bottom: 20.0,
+            ..iced::Padding::ZERO
+        })
+        .max_width(660);
+        self.panel("settings", scrollable(body).height(Length::Fill).into())
+    }
+
+    fn settings_section<'a>(
+        &'a self,
+        label: &str,
+        content: impl Into<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        column![
+            text(self.l.t(label)).font(brand::TITLE_FONT).size(22),
+            content.into(),
+        ]
+        .spacing(8)
+        .into()
     }
 
     fn pair_view(&self) -> Element<'_, Message> {
