@@ -79,6 +79,16 @@ text is separate from the language of your copy. Known rules symbols appear
 inline, like on a card. Saved classification and printing traits remain
 available through [MCP](mcp-reference.md#printing-metadata).
 
+**Related in your collection** appears when you own another printing of the
+same card or a linked card, such as a token or a pair that melds. It looks
+across your whole collection, even when you opened the card from a deck or
+a filtered gallery. Click a row to open the corresponding owned printing
+and finish. Languages and finishes of the same printing don't count as
+other printings. Rows show each printing's release year when known. Other
+printings are newest first, with up to four shown by default and a button
+to reveal the rest. Linked cards are always shown separately. The section
+uses cached Scryfall data and works offline once those details are saved.
+
 ## Change the look or language
 
 In **Settings → Appearance**, choose **System** to follow the desktop theme

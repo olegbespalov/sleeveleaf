@@ -2,12 +2,15 @@ pub mod http;
 
 use crate::{
     album::{self, ColorFilter, FactionFilter, Filters, GallerySort, Scope, TypeFilter},
-    catalog::{Batch, Catalog, Entry, ManualCard, Printing, Rarity, language_key, normalize},
+    catalog::{
+        Batch, Catalog, Entry, ManualCard, ManualFinish, Printing, Rarity, language_key, normalize,
+    },
     collection_csv::CollectionCsv,
     decks::{self, DeckEdit, DeckTarget},
     deep_link::DeepLink,
     pricing::{PriceSource, SetValueSort},
     quick_search::{CardKey, Query},
+    relations::OwnedRelations,
     sources::{self, CardMatch, PrintingPage},
     store::{MAX_BATCH, Receipt, SavedPrices, Store},
 };
@@ -116,6 +119,17 @@ struct FindPrintings {
     page: u32,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListRelatedCards {
+    /// Set code from search_cards.
+    set: String,
+    /// Collector number from search_cards.
+    collector_number: String,
+    /// Owned finish from search_cards.
+    finish: ManualFinish,
+}
+
 fn first_page() -> u32 {
     1
 }
@@ -219,6 +233,7 @@ impl ServerHandler for Mcp {
                 "For owned cards across sets, call search_cards with collection: true. \
                  Use list_sets to discover sets with owned cards by name or code. \
                  For a cached set checklist, pass set and leave collection false. \
+                 Use list_related_cards to find other printings and linked cards you own. \
                  To add an exact version without loading its full set, look it up with \
                  find_printings, then save the chosen printing with add_printing. \
                  Use add_cards for a batch of cached printings from one set, or \
@@ -376,6 +391,19 @@ impl Mcp {
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
         self.with_store(false, move |db| search(db, input)).await
+    }
+
+    #[tool(
+        title = "List related cards in the collection",
+        description = "For an owned card finish, find other printings and explicit Scryfall links (tokens, meld and other named relationships) among your owned cards across all sets. Uses only local data. Returns exact Sleeveleaf detail links for the owned finishes.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_related_cards(
+        &self,
+        Parameters(input): Parameters<ListRelatedCards>,
+    ) -> CallToolResult {
+        self.with_store(false, move |db| list_related(db, input))
+            .await
     }
 
     #[tool(
@@ -796,6 +824,41 @@ fn set_catalog(db: &Store, code: Option<&str>) -> Result<Catalog> {
         Some(code) => db.set_catalog(code)?.map(|set| set.catalog).context(NO_SET),
         None => db.catalog()?.context(NO_SET),
     }
+}
+
+fn list_related(db: &mut Store, input: ListRelatedCards) -> Result<Value> {
+    let (sets, copies) = db.collection_snapshot()?;
+    let index = OwnedRelations::new(sets.iter().map(|set| &set.catalog), &copies);
+    let cards: Vec<_> = index
+        .for_card(
+            &input.set.to_ascii_lowercase(),
+            &input.collector_number,
+            input.finish,
+        )
+        .into_iter()
+        .flatten()
+        .map(|row| {
+            let card = row.card;
+            let urls: serde_json::Map<String, Value> = card
+                .finishes
+                .iter()
+                .filter_map(|finish| {
+                    let url = DeepLink::card_url(&card.set, &card.number, finish.key())?;
+                    Some((finish.key().into(), Value::String(url)))
+                })
+                .collect();
+            json!({
+                "relation": row.relation,
+                "name": card.name,
+                "set": card.set,
+                "set_name": card.set_name,
+                "collector_number": card.number,
+                "release_year": card.release_year,
+                "card_urls": urls,
+            })
+        })
+        .collect();
+    Ok(json!({ "cards": cards }))
 }
 
 fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
@@ -1708,6 +1771,63 @@ mod tests {
             let receipt = client.call("add_manual_cards", manual).await?;
             assert_eq!(receipt["structuredContent"]["status"], "duplicate");
             assert!(store.decks()?.is_empty());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn related_cards_returns_only_owned_printing_links_over_mcp() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let mut catalog = fixture::catalog();
+            let original = &mut catalog.printings[0];
+            original.classification.oracle_id = Some(Uuid::from_u128(1));
+            let mut alternate = original.clone();
+            alternate.id = "owned-reprint".into();
+            alternate.number = "12".into();
+            let mut missing = alternate.clone();
+            missing.id = "missing-reprint".into();
+            missing.number = "13".into();
+            catalog.printings.extend([alternate, missing]);
+            store.cache_full_set(catalog.clone())?;
+            store.apply(
+                &catalog,
+                &Batch {
+                    id: Uuid::new_v4(),
+                    set: catalog.code.clone(),
+                    entries: [("en-47a", "nonfoil"), ("owned-reprint", "foil")]
+                        .map(|(id, finish)| Entry {
+                            printing_id: id.into(),
+                            language: "en".into(),
+                            finish: finish.into(),
+                            quantity: 1,
+                        })
+                        .to_vec(),
+                },
+            )?;
+            let related = client
+                .call(
+                    "list_related_cards",
+                    json!({"set": "demo", "collector_number": "47a", "finish": "nonfoil"}),
+                )
+                .await?;
+            let rows = related["structuredContent"]["cards"]
+                .as_array()
+                .context("related cards")?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["relation"], "other_printing");
+            assert_eq!(rows[0]["collector_number"], "12");
+            assert_eq!(
+                rows[0]["card_urls"],
+                json!({"foil": "sleeveleaf://card/demo/12/foil"})
+            );
+            let missing = client
+                .call(
+                    "list_related_cards",
+                    json!({"set": "demo", "collector_number": "47a", "finish": "foil"}),
+                )
+                .await?;
+            assert_eq!(missing["structuredContent"]["cards"], json!([]));
             Ok(())
         })
     }

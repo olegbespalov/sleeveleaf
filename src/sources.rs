@@ -1,7 +1,7 @@
 use crate::catalog::{
     ArtistCredit, CardClassification, CardColor, CardType, Catalog, ClassifiedFace,
-    ClassifiedTypes, GalleryFields, GalleryMetadata, OracleSection, PrintTreatment, Printing,
-    Rarity,
+    ClassifiedTypes, GalleryFields, GalleryMetadata, OracleSection, PartKind, PrintTreatment,
+    Printing, Rarity, RelatedPart,
 };
 use crate::pricing::{Download, PriceDownload};
 use anyhow::{Context, Result, ensure};
@@ -157,14 +157,13 @@ pub async fn fetch_gallery_metadata(
                 let details = GalleryFields {
                     mana_costs: card.mana_costs(),
                     classification: card.classification(),
+                    related_parts: Some(card.related_parts()),
                 };
-                if details.mana_costs.is_some() || !details.classification.is_empty() {
-                    updates
-                        .entry(card.set)
-                        .or_default()
-                        .printings
-                        .insert(card.id, details);
-                }
+                updates
+                    .entry(card.set)
+                    .or_default()
+                    .printings
+                    .insert(card.id, details);
             }
         }
     }
@@ -256,6 +255,7 @@ struct Card {
     oracle_text: Option<String>,
     mana_cost: Option<String>,
     oracle_id: Option<String>,
+    all_parts: Option<Vec<SourcePart>>,
     cmc: Option<serde_json::Number>,
     keywords: Option<Vec<String>>,
     color_identity: Option<Vec<String>>,
@@ -278,6 +278,12 @@ struct Card {
 #[derive(Deserialize)]
 struct Images {
     normal: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SourcePart {
+    id: String,
+    component: String,
 }
 
 #[derive(Deserialize)]
@@ -315,6 +321,7 @@ impl Card {
         let oracle_text = self.english_oracle();
         let mana_costs = self.mana_costs();
         let classification = self.classification();
+        let related_parts = Some(self.related_parts());
         let artists = self.artist_credits();
         let release_year = self.release_year();
         let colors = self.card_colors();
@@ -350,10 +357,36 @@ impl Card {
                 oracle_text,
                 mana_costs,
                 classification,
+                related_parts,
                 artists,
                 release_year,
             },
         })
+    }
+
+    fn related_parts(&self) -> Vec<RelatedPart> {
+        let mut parts: Vec<_> = self
+            .all_parts
+            .iter()
+            .flatten()
+            .filter(|part| part.id != self.id)
+            .filter_map(|part| {
+                let component = match part.component.as_str() {
+                    "token" => PartKind::Token,
+                    "meld_part" => PartKind::MeldPart,
+                    "meld_result" => PartKind::MeldResult,
+                    "combo_piece" => PartKind::ComboPiece,
+                    _ => return None,
+                };
+                Some(RelatedPart {
+                    id: uuid::Uuid::parse_str(&part.id).ok()?,
+                    component,
+                })
+            })
+            .collect();
+        parts.sort_unstable();
+        parts.dedup();
+        parts
     }
 
     fn classification(&self) -> CardClassification {
@@ -1489,6 +1522,50 @@ mod tests {
         assert_eq!(matching_marketplace_product(&printing, &english), Some(42));
         english.collector_number = "12a".into();
         assert_eq!(matching_marketplace_product(&printing, &english), None);
+        Ok(())
+    }
+
+    #[test]
+    fn paper_printings_save_explicit_scryfall_links_and_known_empty_results() -> Result<()> {
+        let id = uuid::Uuid::from_u128(1);
+        let token = uuid::Uuid::from_u128(2);
+        let meld = uuid::Uuid::from_u128(3);
+        let mut card = serde_json::json!({
+            "id": id, "set": "demo", "set_name": "Paper Garden", "name": "Paper Lantern",
+            "collector_number": "1", "lang": "en", "games": ["paper"], "finishes": ["nonfoil"],
+            "all_parts": [
+                {"id": id, "component": "combo_piece"},
+                {"id": token, "component": "token"},
+                {"id": token, "component": "token"},
+                {"id": meld, "component": "meld_result"},
+                {"id": "bad-id", "component": "token"},
+                {"id": meld, "component": "future-role"}
+            ],
+        });
+        let parse = |value| -> Result<_> {
+            Ok(serde_json::from_value::<Card>(value)?
+                .paper_printing()
+                .context("paper printing")?
+                .printing
+                .related_parts)
+        };
+        assert_eq!(
+            parse(card.clone())?,
+            Some(vec![
+                RelatedPart {
+                    id: token,
+                    component: PartKind::Token
+                },
+                RelatedPart {
+                    id: meld,
+                    component: PartKind::MeldResult
+                },
+            ])
+        );
+        card.as_object_mut()
+            .context("card fixture")?
+            .remove("all_parts");
+        assert_eq!(parse(card)?, Some(vec![]));
         Ok(())
     }
 

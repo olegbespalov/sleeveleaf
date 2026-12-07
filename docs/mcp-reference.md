@@ -121,6 +121,16 @@ The `initialize` response includes workflow guidance for agent runners.
   pairs over partial and approximate names. Relevance comes first, with
   `sort` breaking ties. Filters, finish rows and pagination still apply.
   For example, `{"collection":true,"fuzzy":true,"query":"paepr lantern"}`.
+- **`list_related_cards`** takes the `set`, `collector_number`, and owned
+  `finish` from a search result. It returns `cards` across the entire
+  collection using saved catalog data only. Each matching printing includes
+  its name, set, collector number, `release_year` (`null` if unknown),
+  `card_urls` by owned finish, and a
+  `relation` of `other_printing`, `token`, `token_source`, `meld`, or
+  `linked`. The current printing, unowned targets, and guessed name
+  matches are excluded. An unowned source or no known match returns an
+  empty list. Other printings are newest first, with unknown years last.
+  The result includes every match, independently of the desktop preview.
 - **`add_cards`** writes a batch from one cached set to the collection.
   Every printing in the batch must already be saved locally. Pass the
   `set` and `printing_id` values from `search_cards`, a new UUID as

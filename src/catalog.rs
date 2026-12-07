@@ -32,10 +32,29 @@ pub struct Printing {
     pub mana_costs: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "CardClassification::is_empty")]
     pub classification: CardClassification,
+    /// Direct Scryfall relationships. An empty list means the source has none;
+    /// None means this printing has not been checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_parts: Option<Vec<RelatedPart>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artists: Vec<ArtistCredit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_year: Option<u16>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum PartKind {
+    Token,
+    MeldPart,
+    MeldResult,
+    ComboPiece,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RelatedPart {
+    pub id: uuid::Uuid,
+    pub component: PartKind,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -297,6 +316,7 @@ pub struct GalleryMetadata {
 pub struct GalleryFields {
     pub mana_costs: Option<Vec<String>>,
     pub classification: CardClassification,
+    pub related_parts: Option<Vec<RelatedPart>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -653,6 +673,7 @@ pub mod fixture {
             }]),
             mana_costs: None,
             classification: CardClassification::default(),
+            related_parts: None,
             artists: vec![ArtistCredit {
                 name: "Example Artist".into(),
                 face: None,

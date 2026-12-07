@@ -228,6 +228,7 @@ pub enum DetailField {
     OracleText,
     ManaCosts,
     OracleIdentity,
+    RelatedParts,
     ManaValue,
     ColorIdentity,
     Keywords,
@@ -303,6 +304,7 @@ impl DetailMerge {
         old: &mut Printing,
         costs: &Option<Vec<String>>,
         classification: &CardClassification,
+        related_parts: &Option<Vec<crate::catalog::RelatedPart>>,
     ) {
         self.field(
             &mut old.mana_costs,
@@ -311,6 +313,12 @@ impl DetailMerge {
             DetailField::ManaCosts,
         );
         self.classification(&mut old.classification, classification);
+        self.field(
+            &mut old.related_parts,
+            related_parts,
+            Option::is_none,
+            DetailField::RelatedParts,
+        );
     }
 
     fn printing(&mut self, old: &mut Printing, new: &Printing) {
@@ -327,12 +335,16 @@ impl DetailMerge {
         field!(artists, Artists, is_empty);
         field!(release_year, ReleaseYear, is_none);
         field!(oracle_text, OracleText, is_none);
-        field!(mana_costs, ManaCosts, is_none);
         field!(rarity, Rarity, is_none);
         field!(colors, Colors, is_none);
         field!(factions, Factions, is_empty);
         field!(card_types, CardTypes, is_empty);
-        self.classification(&mut old.classification, &new.classification);
+        self.gallery(
+            old,
+            &new.mana_costs,
+            &new.classification,
+            &new.related_parts,
+        );
     }
 
     fn classification(&mut self, old: &mut CardClassification, new: &CardClassification) {
@@ -626,7 +638,7 @@ impl Store {
         }
         if let Some(cached) = set.catalog.printings.iter_mut().find(|row| row.id == p.id) {
             let mut merge = DetailMerge::default();
-            merge.gallery(cached, &p.mana_costs, &p.classification);
+            merge.gallery(cached, &p.mana_costs, &p.classification, &p.related_parts);
             changed |= merge.changed;
             if cached.marketplace_id.is_none() && p.marketplace_id.is_some() {
                 cached.marketplace_id = p.marketplace_id;
@@ -897,6 +909,7 @@ impl Store {
                 oracle_text: None,
                 mana_costs: None,
                 classification: CardClassification::default(),
+                related_parts: None,
                 artists: vec![],
                 release_year: None,
             },
@@ -934,7 +947,12 @@ impl Store {
                     && let Some(details) = fields.printings.remove(&printing.id)
                 {
                     let mut merge = DetailMerge::default();
-                    merge.gallery(printing, &details.mana_costs, &details.classification);
+                    merge.gallery(
+                        printing,
+                        &details.mana_costs,
+                        &details.classification,
+                        &details.related_parts,
+                    );
                     filled |= merge.changed;
                 }
             }
@@ -2186,6 +2204,77 @@ mod tests {
         assert_eq!(p.mana_costs, exact.mana_costs);
         assert_eq!(p.release_year, Some(2003));
         assert_eq!(store.copies()?, [entry]);
+        Ok(())
+    }
+
+    #[test]
+    fn cached_card_links_are_filled_retained_and_reviewed_without_changing_copies() -> Result<()> {
+        use crate::catalog::{GalleryFields, PartKind, RelatedPart};
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        let old = catalog();
+        store.cache_full_set(old.clone())?;
+        let entries = vec![Entry {
+            printing_id: "en-47a".into(),
+            language: "en".into(),
+            finish: "nonfoil".into(),
+            quantity: 1,
+        }];
+        store.apply(
+            &old,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: old.code.clone(),
+                entries: entries.clone(),
+            },
+        )?;
+        let relation = RelatedPart {
+            id: uuid::Uuid::from_u128(1),
+            component: PartKind::Token,
+        };
+        assert!(store.fill_gallery_metadata(HashMap::from([(
+            old.code.clone(),
+            GalleryMetadata {
+                printings: HashMap::from([(
+                    "en-47a".into(),
+                    GalleryFields {
+                        related_parts: Some(vec![relation]),
+                        ..GalleryFields::default()
+                    },
+                )]),
+                ..GalleryMetadata::default()
+            },
+        )]))?);
+        store.cache_full_set(old.clone())?;
+        let mut fresh = old;
+        fresh.printings[0].related_parts = Some(vec![]);
+        let review = store.refresh_card_details(&fresh)?;
+        let [conflict] = review.conflicts.as_slice() else {
+            anyhow::bail!("expected review of the removed catalog link");
+        };
+        assert_eq!(conflict.fields, [DetailField::RelatedParts]);
+        assert_eq!(
+            conflict.previous.related_parts.as_deref(),
+            Some(&[relation][..])
+        );
+        assert!(
+            store
+                .replace_card_details(&fresh, &review.conflicts)?
+                .conflicts
+                .is_empty()
+        );
+        assert_eq!(
+            Store::open(&path)?
+                .set_catalog(&fresh.code)?
+                .context("saved set")?
+                .catalog
+                .printing("en-47a")
+                .context("saved printing")?
+                .related_parts,
+            Some(vec![]),
+        );
+        assert_eq!(store.copies()?, entries);
         Ok(())
     }
 

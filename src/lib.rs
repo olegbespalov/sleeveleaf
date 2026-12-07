@@ -8,5 +8,6 @@ pub mod mcp;
 pub mod pricing;
 pub mod quick_search;
 pub mod receive;
+pub mod relations;
 pub mod sources;
 pub mod store;

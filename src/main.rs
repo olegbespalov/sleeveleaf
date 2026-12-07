@@ -28,13 +28,16 @@ use sleeveleaf::{
     },
     catalog::{
         ArtistCredit, Batch, CardColor, CardType, Catalog, ClassifiedFace, CollectionSummary,
-        Entry, GalleryMetadata, PrintTreatment, Printing, Rarity, language_key, normalize,
+        Entry, GalleryMetadata, ManualFinish, PrintTreatment, Printing, Rarity, language_key,
+        normalize,
     },
     decks::{self, DeckContents},
     deep_link::DeepLink,
     i18n::{I18n, UiLanguage},
     pricing::{PriceCheck, PriceSource, unix_seconds},
-    receive, sources,
+    receive,
+    relations::{OwnedRelations, Relation},
+    sources,
     store::{
         self, DetailConflict, DetailField, DetailRefresh, PriceTotals, SavedPrices, SavedSet,
         Store, ValueEstimate,
@@ -55,6 +58,7 @@ use sets_view::SetSort;
 use summary_icons::{Badge, Icons};
 
 const PAGE: usize = 18;
+const RELATED_PRINTINGS_PREVIEW: usize = 4;
 const QUERY_ID: &str = "batch-query";
 const NOTE_ID: &str = "card-note";
 const FACTION_ID: &str = "card-faction";
@@ -451,6 +455,8 @@ impl Appearance {
 enum Message {
     #[cfg(target_os = "linux")]
     ActivateLink(String),
+    InspectRelated(String),
+    ToggleRelatedPrintings,
     Card(card_search::Action),
     Manual(card_search::ManualAction),
     QuickSearch(quick_search_view::Action),
@@ -588,6 +594,7 @@ struct App {
     set_coverage: HashMap<String, SetCoverage>,
     owned_set_codes: HashSet<String>,
     gallery_projection: OnceCell<GalleryProjection>,
+    owned_relations: OnceCell<OwnedRelations>,
     set_sort: SetSort,
     set_query: String,
     set_numbers_attempted: HashSet<String>,
@@ -623,6 +630,7 @@ struct App {
     detail_back: View,
     detail_note: Option<String>,
     detail_panel: DetailPanel,
+    show_all_related_printings: bool,
     draft_query: String,
     candidates: Vec<Printing>,
     draft_lang: String,
@@ -713,6 +721,7 @@ impl App {
             set_coverage: HashMap::new(),
             owned_set_codes: HashSet::new(),
             gallery_projection: OnceCell::new(),
+            owned_relations: OnceCell::new(),
             set_sort: SetSort::default(),
             set_query: String::new(),
             set_numbers_attempted: HashSet::new(),
@@ -754,6 +763,7 @@ impl App {
             detail_back: View::Album,
             detail_note: None,
             detail_panel: DetailPanel::Closed,
+            show_all_related_printings: false,
             draft_query: String::new(),
             candidates: vec![],
             draft_lang,
@@ -835,6 +845,7 @@ impl App {
                 Ok(snapshot) => {
                     self.copies = snapshot.copies;
                     self.sets = snapshot.sets;
+                    self.owned_relations.take();
                     self.decks = snapshot.decks;
                     self.latest_additions = snapshot.dates;
                     self.faction_labels = snapshot.factions;
@@ -1330,7 +1341,8 @@ impl App {
                 years.push(catalog.code.clone());
             }
             ids.extend(owned_paper.filter_map(|(p, id)| {
-                (p.mana_costs.is_none() || p.token_status().is_none()).then_some(id)
+                (p.mana_costs.is_none() || p.token_status().is_none() || p.related_parts.is_none())
+                    .then_some(id)
             }));
         }
         (ids, years)
@@ -1464,6 +1476,15 @@ impl App {
                         self.set_numbers_attempted.remove(&code);
                         self.set_numbers_retry_at = Some(Instant::now() + Duration::from_secs(300));
                     }
+                }
+            }
+            Message::InspectRelated(uri) if self.view == View::Details => {
+                return self.open_link(&uri);
+            }
+            Message::InspectRelated(_) => {}
+            Message::ToggleRelatedPrintings => {
+                if self.view == View::Details {
+                    self.show_all_related_printings = !self.show_all_related_printings;
                 }
             }
             Message::OpenSavedSet(code) => {
@@ -1812,6 +1833,7 @@ impl App {
                 self.detail_back = self.view;
                 self.view = View::Details;
                 self.detail_panel = DetailPanel::Closed;
+                self.show_all_related_printings = false;
                 match self.read_detail_note() {
                     Ok(note) => {
                         self.detail_note = note;
@@ -3807,6 +3829,7 @@ impl App {
             DetailField::OracleText => "detail-oracle-text",
             DetailField::ManaCosts => "detail-mana-cost",
             DetailField::OracleIdentity => "detail-oracle-id",
+            DetailField::RelatedParts => "detail-related-parts",
             DetailField::ManaValue => "detail-mana-value",
             DetailField::ColorIdentity => "detail-color-identity",
             DetailField::Keywords => "detail-keywords",
@@ -3970,6 +3993,15 @@ impl App {
                 .classification
                 .oracle_id
                 .map_or_else(String::new, |id| id.to_string()),
+            DetailField::RelatedParts => match p.related_parts.as_deref() {
+                None => String::new(),
+                Some([]) => self.l.t("detail-metadata-none"),
+                Some(parts) => parts
+                    .iter()
+                    .map(|part| part.id.to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            },
             DetailField::ClassifiedFaces => p
                 .classification
                 .faces
@@ -4537,6 +4569,121 @@ impl App {
         )
     }
 
+    fn related_cards_view(&self, printing: &Printing) -> Option<Element<'_, Message>> {
+        let finish = ManualFinish::ALL
+            .into_iter()
+            .find(|f| f.key() == self.detail_finish)?;
+        let index = self.owned_relations.get_or_init(|| {
+            OwnedRelations::new(self.sets.iter().map(|set| &set.catalog), &self.copies)
+        });
+        let related = index.for_card(&printing.set, printing.collector_number()?, finish)?;
+        if related.is_empty() {
+            return None;
+        }
+        let mut section = column![
+            rule::horizontal(1),
+            self.font
+                .at(19.0, self.l.t("related-in-collection"))
+                .font(brand::TITLE_FONT)
+        ]
+        .spacing(6);
+        for (is_printing, heading) in [
+            (true, "related-other-printings"),
+            (false, "related-game-links"),
+        ] {
+            let rows = related
+                .iter()
+                .filter(|row| (row.relation == Relation::OtherPrinting) == is_printing);
+            let count = rows.clone().count();
+            if count == 0 {
+                continue;
+            }
+            let remaining = if is_printing {
+                count.saturating_sub(RELATED_PRINTINGS_PREVIEW)
+            } else {
+                0
+            };
+            let visible = if self.show_all_related_printings {
+                count
+            } else {
+                count - remaining
+            };
+            let mut heading = row![self.font.at(13.0, self.l.t(heading))]
+                .spacing(8)
+                .align_y(Alignment::Center);
+            if remaining > 0 {
+                let label = if self.show_all_related_printings {
+                    self.l.t("related-show-fewer")
+                } else {
+                    self.format_count("related-show-more", remaining as u64)
+                };
+                heading = heading.push(
+                    button(self.font.at(14.0, label))
+                        .on_press(Message::ToggleRelatedPrintings)
+                        .padding([3, 8])
+                        .style(button::text),
+                );
+            }
+            section = section.push(heading.wrap());
+            for item in rows.take(visible) {
+                let card = item.card;
+                let Some(destination) = card
+                    .finishes
+                    .iter()
+                    .copied()
+                    .find(|&f| f == finish)
+                    .or_else(|| card.finishes.first().copied())
+                else {
+                    continue;
+                };
+                let Some(url) = DeepLink::card_url(&card.set, &card.number, destination.key())
+                else {
+                    continue;
+                };
+                let caption = match item.relation {
+                    Relation::OtherPrinting => None,
+                    Relation::Token => Some("related-token"),
+                    Relation::TokenSource => Some("related-token-source"),
+                    Relation::Meld => Some("related-meld"),
+                    Relation::Linked => Some("related-linked"),
+                };
+                let mut detail = card.set_name.clone();
+                if let Some(year) = card.release_year {
+                    detail.push_str(&format!(" · {year}"));
+                }
+                detail.push_str(&format!(" · #{}", card.number));
+                for label in caption
+                    .into_iter()
+                    .chain((destination != ManualFinish::Nonfoil).then_some(destination.key()))
+                {
+                    detail.push_str(" · ");
+                    detail.push_str(&self.l.t(label));
+                }
+                let show_name = !is_printing || card.name != printing.name;
+                let content = column![]
+                    .push_maybe(show_name.then(|| {
+                        self.font
+                            .at(15.0, card.name.as_str())
+                            .shaping(text::Shaping::Advanced)
+                    }))
+                    .push(
+                        self.font
+                            .at(if show_name { 13.0 } else { 15.0 }, detail)
+                            .shaping(text::Shaping::Advanced),
+                    )
+                    .spacing(1);
+                section = section.push(
+                    button(content)
+                        .on_press(Message::InspectRelated(url))
+                        .padding([5, 9])
+                        .width(Length::Fill)
+                        .style(card_surface),
+                );
+            }
+        }
+        Some(section.padding(iced::padding::top(5)).into())
+    }
+
     fn details(&self) -> Element<'_, Message> {
         let Some((c, p)) = self.detail_printing() else {
             return self.welcome();
@@ -4657,6 +4804,7 @@ impl App {
                     .map(|(cents, date)| self.dated_quote_view(cents, date)),
             )
             .push_maybe(self.detail_faction_editor(c, p))
+            .push_maybe(self.related_cards_view(p))
             .spacing(8)
             .width(Length::Fill);
         let art = column![self.art_view(
@@ -4931,6 +5079,261 @@ mod tests {
         )));
         let _ = app.update(back);
         assert!(click(&app, "Read bundled licenses").is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn card_details_open_a_linked_owned_card_outside_the_gallery_filter() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::{
+            Event, Size,
+            advanced::{
+                Shell, clipboard,
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+            mouse,
+        };
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let mut store = Store::open(&path)?;
+        let caller = uuid::Uuid::from_u128(1);
+        let token = uuid::Uuid::from_u128(2);
+        let missing = uuid::Uuid::from_u128(3);
+        let source: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": caller, "set": "demo", "number": "1", "name": "Lantern Maker",
+                 "lang": "en", "finishes": ["nonfoil"], "related_parts": [
+                    {"id": token, "component": "token"},
+                    {"id": missing, "component": "token"}
+                 ]}
+            ]
+        }))?;
+        let targets: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "moon", "name": "Paper Workshop", "printings": [
+                {"id": token, "set": "moon", "number": "2", "name": "Paper Coin",
+                 "lang": "de", "finishes": ["foil"]},
+                {"id": missing, "set": "moon", "number": "3", "name": "Paper Crown",
+                 "lang": "de", "finishes": ["foil"]}
+            ]
+        }))?;
+        for (c, id, finish, language) in [
+            (&source, caller, "nonfoil", "en"),
+            (&targets, token, "foil", "de"),
+        ] {
+            store.cache_full_set(c.clone())?;
+            store.apply(
+                c,
+                &Batch {
+                    id: uuid::Uuid::new_v4(),
+                    set: c.code.clone(),
+                    entries: vec![Entry {
+                        printing_id: id.to_string(),
+                        language: language.into(),
+                        finish: finish.into(),
+                        quantity: 1,
+                    }],
+                },
+            )?;
+        }
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        app.collection_filters.language = Some("en".into());
+        let _ = app.update(Message::InspectCollection(
+            "demo".into(),
+            caller.to_string(),
+            "nonfoil".into(),
+        ));
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let click = {
+            let mut view = app.view();
+            let mut tree = Tree::new(view.as_widget());
+            let widget = view.as_widget_mut();
+            let size = Size::new(900.0, 650.0);
+            let node = widget.layout(&mut tree, &renderer, &Limits::new(size, size));
+            let layout = Layout::new(&node);
+            let mut visible = VisibleText::default();
+            widget.operate(&mut tree, layout, &renderer, &mut visible);
+            assert!(visible.0.contains_key("Related in your collection"));
+            assert!(!visible.0.contains_key("Paper Crown"));
+            let target = visible.0.get("Paper Coin").context("linked owned token")?;
+            let mut messages = Vec::new();
+            for event in [
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                widget.update(
+                    &mut tree,
+                    &Event::Mouse(event),
+                    layout,
+                    mouse::Cursor::Available(target.center()),
+                    &renderer,
+                    &mut clipboard::Null,
+                    &mut Shell::new(&mut messages),
+                    &node.bounds(),
+                );
+            }
+            assert_eq!(messages.len(), 1);
+            messages.pop().context("linked card action")?
+        };
+        let _ = app.update(click);
+        let (set, printing) = app.detail_printing().context("linked card details")?;
+        assert_eq!(
+            (
+                set.code.as_str(),
+                printing.name.as_str(),
+                app.detail_finish.as_str()
+            ),
+            ("moon", "Paper Coin", "foil")
+        );
+        assert_eq!(app.detail_copies(set, printing)[0].language, "de");
+        assert_eq!(app.collection_filters.language.as_deref(), Some("en"));
+        Ok(())
+    }
+
+    #[test]
+    fn card_details_preview_limits_only_other_printings_and_expands_in_year_order()
+    -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::{
+            Size,
+            advanced::{
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+        };
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let mut store = Store::open(&path)?;
+        let source = uuid::Uuid::from_u128(1);
+        let token = uuid::Uuid::from_u128(2);
+        let oracle = uuid::Uuid::from_u128(3);
+        let names = [
+            (1, Some(1980)),
+            (2, Some(2000)),
+            (3, Some(2020)),
+            (4, Some(2019)),
+            (5, Some(2021)),
+            (6, Some(2018)),
+            (7, None),
+        ];
+        let mut printings: Vec<_> = names
+            .into_iter()
+            .map(|(number, year)| {
+                let id = uuid::Uuid::from_u128(if number == 1 { 1 } else { number + 10 });
+                serde_json::json!({
+                    "id": id, "set": "demo", "number": number.to_string(), "name": "Lantern Maker",
+                    "lang": "en", "finishes": ["nonfoil"], "release_year": year,
+                    "classification": { "oracle_id": oracle },
+                    "related_parts": (number == 1).then(|| vec![
+                        serde_json::json!({"id": token, "component": "token"})
+                    ]),
+                })
+            })
+            .collect();
+        printings.push(serde_json::json!({
+            "id": token, "set": "demo", "number": "8", "name": "Paper Coin",
+            "lang": "en", "finishes": ["nonfoil"], "release_year": 2022,
+        }));
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "release_year": 1970, "printings": printings,
+        }))?;
+        store.cache_full_set(catalog.clone())?;
+        store.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: catalog
+                    .printings
+                    .iter()
+                    .map(|p| Entry {
+                        printing_id: p.id.clone(),
+                        language: "en".into(),
+                        finish: "nonfoil".into(),
+                        quantity: 1,
+                    })
+                    .collect(),
+            },
+        )?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let _ = app.update(Message::InspectCollection(
+            "demo".into(),
+            source.to_string(),
+            "nonfoil".into(),
+        ));
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let visible = |app: &App| -> anyhow::Result<VisibleText> {
+            let (_, printing) = app.detail_printing().context("card details")?;
+            let mut view = app
+                .related_cards_view(printing)
+                .context("related cards widget")?;
+            let mut tree = Tree::new(view.as_widget());
+            let widget = view.as_widget_mut();
+            let node = widget.layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(700.0, 1200.0)),
+            );
+            let mut visible = VisibleText::default();
+            widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
+            visible.0 = visible
+                .0
+                .into_iter()
+                .map(|(label, bounds)| (label.replace(['\u{2068}', '\u{2069}'], ""), bounds))
+                .collect();
+            Ok(visible)
+        };
+        let order = [
+            "Paper Garden · 2021 · #5",
+            "Paper Garden · 2020 · #3",
+            "Paper Garden · 2019 · #4",
+            "Paper Garden · 2018 · #6",
+            "Paper Garden · 2000 · #2",
+            "Paper Garden · #7",
+        ];
+        let check_order = |visible: &VisibleText, labels: &[&str]| -> anyhow::Result<()> {
+            let mut previous = 0.0;
+            for label in labels {
+                let bounds = visible.0.get(*label).with_context(|| (*label).to_owned())?;
+                assert!(bounds.y > previous, "{label}");
+                previous = bounds.y;
+            }
+            Ok(())
+        };
+        let collapsed = visible(&app)?;
+        check_order(&collapsed, &order[..4])?;
+        assert!(
+            order[4..]
+                .iter()
+                .all(|label| !collapsed.0.contains_key(*label))
+        );
+        check_order(&collapsed, &["Show 2 more", "Paper Garden · 2021 · #5"])?;
+        assert!(collapsed.0.contains_key("Paper Garden · 2022 · #8 · Token"));
+
+        let _ = app.update(Message::ToggleRelatedPrintings);
+        let expanded = visible(&app)?;
+        check_order(&expanded, &order)?;
+        assert!(expanded.0.contains_key("Show fewer printings"));
+        assert!(expanded.0.contains_key("Paper Garden · 2022 · #8 · Token"));
+
+        let _ = app.update(Message::InspectRelated(
+            "sleeveleaf://card/demo/5/nonfoil".into(),
+        ));
+        let next = visible(&app)?;
+        assert!(next.0.contains_key("Show 2 more"));
+        assert!(!next.0.contains_key("Show fewer printings"));
         Ok(())
     }
 
@@ -5527,7 +5930,7 @@ mod tests {
                 {"id": old, "set": "demo", "number": "1", "name": "Lantern",
                  "lang": "en", "finishes": ["foil"], "rarity": "rare"},
                 {"id": cached, "set": "demo", "number": "2", "name": "Hill",
-                 "lang": "en", "finishes": ["nonfoil"], "mana_costs": [""],
+                 "lang": "en", "finishes": ["nonfoil"], "mana_costs": [""], "related_parts": [],
                  "classification": {"mana_value": 0, "treatment": {"layout": "normal"}}},
                 {"id": unowned, "set": "demo", "number": "3", "name": "Winter Lamp",
                  "lang": "en", "finishes": ["nonfoil"]},
@@ -5582,6 +5985,7 @@ mod tests {
                                 }}],
                                 "treatment": {"full_art": true, "layout": "normal"}
                             }))?,
+                            related_parts: Some(vec![]),
                         },
                     ),
                     (
@@ -6476,7 +6880,7 @@ mod tests {
             "code": "demo", "name": "Paper Garden", "release_year": 2025, "printings": [
                 {"id": token, "set": "demo", "number": "1", "name": "Paper Coin",
                  "lang": "en", "finishes": ["nonfoil", "foil"], "rarity": "common",
-                 "card_types": ["artifact"], "mana_costs": [""],
+                 "card_types": ["artifact"], "mana_costs": [""], "related_parts": [],
                  "classification": {"mana_value": 0}},
                 {"id": "ordinary", "set": "demo", "number": "2", "name": "Paper Clock",
                  "lang": "en", "finishes": ["nonfoil"], "rarity": "common",
@@ -6630,6 +7034,7 @@ mod tests {
                     oracle_text: None,
                     mana_costs: None,
                     classification: Default::default(),
+                    related_parts: None,
                     artists: vec![],
                     release_year: None,
                 },
@@ -7244,6 +7649,7 @@ mod tests {
             oracle_text: None,
             mana_costs: None,
             classification: Default::default(),
+            related_parts: None,
             artists: vec![],
             release_year: None,
         };
@@ -7602,6 +8008,7 @@ mod tests {
                 oracle_text: None,
                 mana_costs: None,
                 classification: Default::default(),
+                related_parts: None,
                 artists: vec![],
                 release_year: None,
             }],
@@ -7717,6 +8124,7 @@ mod tests {
             oracle_text: None,
             mana_costs: None,
             classification: Default::default(),
+            related_parts: None,
             artists: vec![],
             release_year: None,
         };
@@ -8246,6 +8654,7 @@ mod tests {
             oracle_text: None,
             mana_costs: None,
             classification: Default::default(),
+            related_parts: None,
             artists: vec![],
             release_year: None,
         };
