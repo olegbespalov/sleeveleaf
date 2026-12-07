@@ -142,7 +142,6 @@ detail-release-year = Release year
 detail-oracle-text = English Oracle text
 detail-mana-cost = Mana cost
 detail-no-mana-cost = No mana cost
-detail-classification = Card metadata
 detail-oracle-id = Oracle card ID
 detail-mana-value = Mana value
 detail-color-identity = Commander color identity

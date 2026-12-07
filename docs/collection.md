@@ -74,10 +74,10 @@ collector number. Clear either field and save to remove the note or restore
 the catalog faction.
 
 Click an artist’s name to find their work in the current set album or across
-the collection. Clear the artist chip to remove that filter. **Card metadata**
-shows the saved mana value, type lines, keywords, Commander color identity,
-and printing traits. English Oracle text is separate from the language of
-your copy. Known rules symbols appear inline, like on a card.
+the collection. Clear the artist chip to remove that filter. English Oracle
+text is separate from the language of your copy. Known rules symbols appear
+inline, like on a card. Saved classification and printing traits remain
+available through [MCP](mcp-reference.md#printing-metadata).
 
 ## Change the look or language
 

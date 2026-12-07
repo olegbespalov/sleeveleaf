@@ -142,7 +142,6 @@ detail-release-year = Erscheinungsjahr
 detail-oracle-text = Englischer Oracle-Text
 detail-mana-cost = Manakosten
 detail-no-mana-cost = Keine Manakosten
-detail-classification = Kartenmerkmale
 detail-oracle-id = Oracle-Karten-ID
 detail-mana-value = Manabetrag
 detail-color-identity = Commander-Farbidentität

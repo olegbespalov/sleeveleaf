@@ -142,7 +142,6 @@ detail-release-year = Год выпуска
 detail-oracle-text = Текст Oracle на английском
 detail-mana-cost = Мана-стоимость
 detail-no-mana-cost = Нет мана-стоимости
-detail-classification = Свойства карты
 detail-oracle-id = Идентификатор карты в Oracle
 detail-mana-value = Мана-ценность
 detail-color-identity = Цветовая принадлежность в Commander

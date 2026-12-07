@@ -3830,14 +3830,13 @@ impl App {
             .map_or_else(|| value.to_string(), |n| n.to_string())
     }
 
-    fn face_metadata(&self, face: &ClassifiedFace, review: bool) -> Option<String> {
+    fn face_metadata(&self, face: &ClassifiedFace) -> Option<String> {
         let parts: Vec<_> = [
             face.types.as_ref().map(|types| types.type_line.clone()),
             face.mana_value.as_ref().map(|value| {
                 self.metadata_pair("detail-mana-value", Self::mana_value_label(value))
             }),
             face.oracle_id
-                .filter(|_| review)
                 .map(|id| self.metadata_pair("detail-oracle-id", id.to_string())),
         ]
         .into_iter()
@@ -3856,28 +3855,33 @@ impl App {
         })
     }
 
-    fn treatment_details(&self, treatment: &PrintTreatment, review: bool) -> String {
+    fn treatment_details(&self, treatment: &PrintTreatment) -> String {
         let pair = |key, value: &Option<String>| {
             value
                 .as_ref()
                 .map(|value| self.metadata_pair(key, value.clone()))
         };
-        let flag = |key, value| match (value, review) {
-            (Some(value), true) => Some(self.metadata_pair(
-                key,
-                self.l.t(if value {
-                    "detail-metadata-yes"
-                } else {
-                    "detail-metadata-no"
-                }),
-            )),
-            (Some(true), false) => Some(self.l.t(key)),
-            _ => None,
+        let flag = |key, value: Option<bool>| {
+            value.map(|value| {
+                self.metadata_pair(
+                    key,
+                    self.l.t(if value {
+                        "detail-metadata-yes"
+                    } else {
+                        "detail-metadata-no"
+                    }),
+                )
+            })
         };
-        let list = |key, items: Option<&[String]>| match items {
-            Some([]) if review => Some(self.metadata_pair(key, self.l.t("detail-metadata-none"))),
-            Some(items) if !items.is_empty() => Some(self.metadata_pair(key, items.join(", "))),
-            _ => None,
+        let list = |key, items: Option<&[String]>| {
+            items.map(|items| {
+                let value = if items.is_empty() {
+                    self.l.t("detail-metadata-none")
+                } else {
+                    items.join(", ")
+                };
+                self.metadata_pair(key, value)
+            })
         };
         [
             pair("detail-print-layout", &treatment.layout),
@@ -3896,56 +3900,7 @@ impl App {
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
-        .join(if review { "\n" } else { " · " })
-    }
-
-    fn classification_view(&self, p: &Printing) -> Option<Element<'_, Message>> {
-        let fields = [
-            DetailField::ClassifiedFaces,
-            DetailField::ManaValue,
-            DetailField::ColorIdentity,
-            DetailField::Keywords,
-            DetailField::PrintTreatment,
-        ];
-        let mut facts = Column::new().spacing(6);
-        let mut shown = false;
-        for field in fields {
-            let value = match field {
-                DetailField::PrintTreatment => {
-                    self.treatment_details(&p.classification.treatment, false)
-                }
-                DetailField::ClassifiedFaces => p
-                    .classification
-                    .faces
-                    .iter()
-                    .flatten()
-                    .filter_map(|face| self.face_metadata(face, false))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                _ => self.detail_value(p, field),
-            };
-            if !value.is_empty() {
-                shown = true;
-                facts = facts.push(
-                    column![
-                        self.font
-                            .at(12.0, self.l.t(Self::detail_field_label(field))),
-                        self.font.at(14.0, value).shaping(text::Shaping::Advanced),
-                    ]
-                    .spacing(1),
-                );
-            }
-        }
-        shown.then(|| {
-            column![
-                self.font
-                    .at(18.0, self.l.t("detail-classification"))
-                    .font(brand::TITLE_FONT),
-                facts,
-            ]
-            .spacing(5)
-            .into()
-        })
+        .join("\n")
     }
 
     fn detail_value(&self, p: &Printing, field: DetailField) -> String {
@@ -4006,12 +3961,10 @@ impl App {
                 .faces
                 .iter()
                 .flatten()
-                .filter_map(|face| self.face_metadata(face, true))
+                .filter_map(|face| self.face_metadata(face))
                 .collect::<Vec<_>>()
                 .join("\n"),
-            DetailField::PrintTreatment => {
-                self.treatment_details(&p.classification.treatment, true)
-            }
+            DetailField::PrintTreatment => self.treatment_details(&p.classification.treatment),
             DetailField::Factions => p.factions.join(", "),
             DetailField::CardTypes => p
                 .card_types
@@ -4690,7 +4643,6 @@ impl App {
                     .map(|(cents, date)| self.dated_quote_view(cents, date)),
             )
             .push_maybe(self.detail_faction_editor(c, p))
-            .push_maybe(self.classification_view(p))
             .spacing(8)
             .width(Length::Fill);
         let art = column![self.art_view(
@@ -5669,10 +5621,17 @@ mod tests {
         );
         let mut visible = VisibleText::default();
         widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
-        for label in ["Card metadata", "3", "Blue", "Flying", "Creature — Wizard"] {
-            assert!(visible.0.contains_key(label), "missing detail: {label}");
+        for label in [
+            "Card metadata",
+            "Mana value",
+            "Commander color identity",
+            "Flying",
+            "Creature — Wizard",
+            "Printing traits",
+        ] {
+            assert!(!visible.0.contains_key(label), "unexpected detail: {label}");
         }
-        assert!(visible.0.keys().any(|label| label.contains("Full art")));
+        assert!(visible.0.contains_key(&app.l.t("oracle-heading")));
         let title = visible
             .0
             .get("Lantern")
