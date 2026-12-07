@@ -1,0 +1,167 @@
+# MCP tool reference
+
+[Connect a client and try a request](mcp.md)
+
+Both transports offer the same tools. Stdio (`--mcp`) works independently
+of the **Enable local HTTP server** switch. HTTP binds to `127.0.0.1`,
+requires an `Authorization: Bearer <token>` header, rejects browser-origin
+requests, and stops when disabled or when Sleeveleaf closes.
+
+The tools don't remove copies or change settings. Search returns data
+without changing the collection. Add calls write immediately. Give each
+new addition a fresh `batch_id` and retry that addition with the same ID
+and unchanged input. A new ID means a new addition, even with identical cards.
+The `initialize` response includes workflow guidance for agent runners.
+
+## Read-only examples
+
+- Latest owned cards across all sets. Call `search_cards` with
+  `{"collection":true,"limit":5}`.
+- Owned German copies across all sets. Call `search_cards` with
+  `{"collection":true,"language":"de"}`.
+- Missing cards from a set. Load the full set in Sleeveleaf, then call
+  `search_cards` with `{"set":"dsk","scope":"missing"}`. A partial set
+  only returns cards Sleeveleaf has saved in its catalog.
+
+## Card tools
+
+- **`find_printings`** looks up a plain card `name` on Scryfall without
+  requiring a set or changing the collection. Pick a printing using its
+  `set`, collector number, language, and supported finishes. If `has_more`
+  is true, pass the next `page`. Results also include `rarity`, `is_token`,
+  `card_types`, and `colors`. Unknown values are `null`, while `[]` for colors
+  means colorless. The source rarity is returned even for tokens. When price sync is enabled,
+  the configured source may return `cardmarket_trend` (EUR) or `scryfall_usd` (USD).
+  Each saved quote includes `finish`, `cents` in that currency, `currency`,
+  and snapshot `date`. The tool does not refresh the price source. It requires a
+  connection for the printing search.
+- **`add_printing`** saves one reviewed printing and its copies without
+  loading a full set. Take `set` and the selected printing's `printing_id`
+  from `find_printings`. Pass `set`, a new UUID as `batch_id`, and an
+  `entry` with `printing_id`, actual `language`, `finish` and
+  `quantity`. An uncached printing ID is verified on Scryfall. When
+  Cardmarket sync is on, the tool also tries to fill a missing Cardmarket ID
+  from the exact English
+  printing. A failed price lookup never blocks the addition. Retry with
+  the same batch ID and input to avoid adding copies twice.
+- **`refresh_card_price`** takes a cached `set`, `printing_id` and `finish`.
+  With price sync enabled, it returns the selected finish's dated quote from
+  the configured source, or `null` if unavailable. For Cardmarket it accepts
+  `nonfoil` or `foil`, can fill a missing product ID, and returns `cardmarket_trend`.
+  For Scryfall it also accepts `etched` and returns `scryfall_usd`. The status is
+  `quoted`, `no_quote`, `unmatched` (Cardmarket only), or `sync_disabled`.
+  The tool never downloads a price snapshot, changes settings, or adds copies.
+- **`add_manual_cards`** saves an offline batch of reviewed cards, including
+  across multiple sets. It can start a new collection and makes no network
+  requests. Pass a new UUID as `batch_id` and an `entries` array with
+  `name`, actual `language`, `finish` (`nonfoil`, `foil`, or `etched`),
+  and `quantity`. Each row can include `set` (set code), `set_name` (when a
+  code is supplied), and `collector_number`. Omit unknown fields instead of
+  guessing. The entire batch succeeds or none is added. Reusing the same
+  UUID and entries does not add copies twice.
+- **`import_collection_csv`** adds reviewed copies from inline Sleeveleaf CSV
+  content using the same offline rules as Settings. Pass the text in `csv`
+  and a new UUID in `batch_id`. It returns `status`, `batch_id`, and the input
+  totals `positions` (rows) and `copies`. Retry with the identical text and
+  batch ID to avoid adding copies twice. The tool does not read client file
+  paths or change settings.
+- **`search_cards`** returns one row per collector number, available printings,
+  their languages and finishes, and the matching owned copies. Pass a cached
+  `set` (otherwise the original set or first cached set is used). In a
+  partially cached set, results cover saved printings only. Combine `query` (collector number, English name,
+  or printed name), `scope` (`all`, `owned`, `missing`), `rarity`,
+  `card_type`, `color`, and `faction` (exact name, case-insensitive) or
+  `no_faction`, and `artist` (exact credited name, case-insensitive, including
+  face-specific credits). Pass `language` as a language code or custom label
+  to return only copies actually owned in that language, case-insensitively.
+  Use `tokens_only: true` instead of `rarity` to find catalog-confirmed
+  tokens. Ordinary rarity filters exclude tokens. Rows include `is_token`
+  (`null` if not known).
+  Quantities and addition times then reflect only those copies. Catalog printing
+  options remain available, and `scope: "missing"` has no matches with a language.
+  Use `next_offset` as `offset` to fetch the next page. The
+  default page size is 20 and the maximum is 100. Results omit art, prices,
+  and Oracle text.
+  Use `set: ""` to search manual cards with no set code. Unknown collector
+  numbers are returned as `null`.
+  `set_url` links to the saved set album (on the response for set search and
+  on each row for collection and deck search). It is `null` without a set
+  code. Each row's `card_urls` maps its matching owned finishes to exact
+  local details links. The map is empty for unowned cards or cards without
+  a set code or collector number. Share these URLs as returned.
+  For example, `{"scope":"missing","color":"blue","card_type":"instant_or_sorcery"}`
+  lists missing blue instants or sorceries.
+  Use `collection: true` to search only owned cards across all sets, newest
+  additions first. Pass `set` to narrow the results or omit it to search all
+  sets. All regular filters and pagination also work in collection mode,
+  except `scope: "missing"`. Collection results have one row per set, number
+  and owned finish, with `set`, `set_name`, `finish` and `last_added_at`
+  (UTC Unix milliseconds, or `null` if unknown). Quantities, copies and
+  printing options in each row are for that finish. With an artist filter,
+  only printings credited to that artist contribute to a collection row.
+  With `collection: true`, `sort` accepts `name`, `price_asc`, `price_desc`,
+  `quantity_asc`, `quantity_desc`, or `default` (newest additions). Name sorts
+  by the gallery's display name. Quantity sorts by matching copies of that finish.
+  Price sorting uses the selected source's saved per-copy quote for that row's finish,
+  without a refresh. Unquoted rows come last in either direction and ties
+  keep their default order. Sorting runs before pagination.
+- **`add_cards`** writes a batch from one cached set to the collection.
+  Every printing in the batch must already be saved locally. Pass the
+  `set` and `printing_id` values from `search_cards`, a new UUID as
+  `batch_id`, and an `entries` array with `printing_id`, `language`,
+  `finish`, and `quantity`
+  for each row. Use the actual language of the owned copy, even if it is not
+  in the catalog. Only finishes offered by the printing are accepted. If
+  retrying, send the same batch ID and entries to avoid adding copies twice.
+  New batches acknowledge identical retries even if an exact localization has
+  been cached since the first submission.
+
+## Deck tools
+
+- **`add_printing`**, **`add_cards`**, and **`add_manual_cards`** accept an
+  optional top-level `deck` name for the whole call. The same addition
+  records the copies and links their exact positions to that deck, creating
+  it if needed. If a batch fails, nothing is added and no deck is created.
+  Retry with the same UUID, entries and deck. Omitting `deck` leaves deck
+  membership unchanged.
+- **`list_decks`** returns `decks` with stable `id` values, display names,
+  `sets` as code/name pairs, and copy-based `counts`. Empty decks are included.
+  The counts include `copies`, `by_type`, `by_rarity`, `by_color`, and separate
+  totals for tokens, multicolor, colorless, and unknown metadata. Maps omit
+  categories with zero copies. An unrecorded set has a null code and name.
+  The `estimate` is null without saved quotes. Otherwise it includes a decimal
+  `amount` string, `currency` (EUR or USD), snapshot `date`, and `priced_copies` and
+  `total_copies` so clients can distinguish partial totals.
+- **`create_deck`** takes a `name` and returns the deck's `id` and `name`
+  without adding copies. Deck name lookup is case-insensitive.
+- **`edit_deck`** takes `deck_id` and an `edit` object. Use
+  `{"action":"rename","name":"Travel deck"}`, `{"action":"delete"}`, or
+  `{"action":"attach","positions":[{"printing_id":"…","language":"en","finish":"nonfoil"}]}`.
+  Use `detach` in place of `attach` to remove links. Attaching requires exact
+  owned positions from `owned_copies`. A position includes all of its copies
+  and can be linked to more than one deck. Edits never change copy counts.
+  Renaming to a name used by another deck is rejected.
+- Pass `deck: "Travel deck"` to **`search_cards`** to search only its owned
+  positions, with the same filters, sorting, and pagination as
+  `collection: true`. `scope: "missing"` is not supported in a deck.
+  An open desktop window also picks up changes made through MCP.
+
+## Printing metadata
+
+`find_printings` and `search_cards` include `artists` (a list of credits
+with `name` and, when available, `face`) and `release_year` for each
+printing. Unknown credits are `[]` and an unknown release year is `null`.
+Both tools also return `mana_costs` per printing, an ordered array of
+Scryfall mana notation for each face. An empty string represents a face
+without a mana cost. `"{0}"` is an explicit zero cost and `null` means the
+metadata has not been saved or supplied.
+`search_cards` also returns a cached `set_release_year` or `null` beside
+the set name. The set and printing years are separate metadata.
+Both tools include a per-printing `classification` object, or `null` when
+uncached. Its known fields include a numeric `mana_value`, `oracle_id` for
+grouping reprints, `color_identity`, `keywords`, ordered `faces` with
+canonical type lines and derived supertypes and subtypes, and `treatment`
+with layout, set type, frame, border, frame effects, full art, promo types
+and reprint information. Omitted values are unknown, not zero, empty or
+false. A reversible layout can carry its Oracle ID and mana value per face.
+These fields are returned as data and do not add new search parameters yet.

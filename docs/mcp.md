@@ -1,170 +1,208 @@
-# Work with agents over MCP
+# Connect Sleeveleaf to your agent
 
-A trusted MCP client can search your local collection, add copies, and manage
-decks. The tools do not remove copies or change settings.
+MCP is how an agent talks to Sleeveleaf. You ask in your own words, and the
+agent can look up cards, add copies, or work with decks. You don't need to
+call the tools yourself. Connect a client you trust with those actions.
 
 [Back to the README](../README.md)
 
-## Connect a client
+## Add Sleeveleaf to your agent runner
 
-### HTTP while the desktop is open
+Open the **MCP servers** settings or config file in the app that runs your
+agent (your *harness*). If it can launch a local command, choose **stdio**.
+The runner starts Sleeveleaf in the background under your account. It uses
+the desktop collection, and you don't need a token or an open Sleeveleaf
+window. If your runner takes a URL instead of a command, follow the
+[local HTTP setup](#connect-over-http-uses-a-token).
 
-**Settings → Agent access (MCP)** can start a local
-[Streamable HTTP server](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http).
-It is off by default. Choose a port (the default is `8765`), enable it, and
-copy the URL and token into a trusted MCP client. The client must send
-`Authorization: Bearer <token>`. The server binds to `127.0.0.1`, rejects
-browser-origin requests, and stops when disabled or when Sleeveleaf closes.
-The port, enabled preference, and locally generated token are saved.
+Use the name `sleeveleaf`, the full path to the executable as **Command**,
+and `--mcp` as its only **Argument**. Use the executable AppImage on Linux,
+or `/Applications/Sleeveleaf.app/Contents/MacOS/sleeveleaf` on macOS if that
+is where you installed it. If you built it from source with
+`cargo build --locked`, use the full path to `target/debug/sleeveleaf`
+(`target/debug/sleeveleaf.exe` on Windows).
 
-### Stdio without a running desktop
+If your runner uses an `mcpServers` JSON config, add the `sleeveleaf` entry
+below to that object. Use your actual path and keep any existing entries.
 
-Build with `cargo build --locked` and register the absolute
-path to the built executable
-(`target/debug/sleeveleaf`, or `target/debug/sleeveleaf.exe` on Windows) as a
-[stdio server](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio)
-with the single argument `--mcp`. The client launches it on
-demand under the same user account as the desktop app. It uses the same local
-database and needs no running window or network listener. An
-already open desktop window picks up newly added copies automatically.
-The Settings switch only controls HTTP. An explicit `--mcp` launch works
-independently, and both transports offer the same tools.
+```json
+{
+  "mcpServers": {
+    "sleeveleaf": {
+      "command": "/absolute/path/to/sleeveleaf",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
 
-## Card tools
+Reload the runner or start a new agent session. Check that `search_cards`
+appears in its list of tools, then [try a request](#try-a-request). The
+config file name and top-level key depend on the runner. For example, in
+Claude Desktop use **Settings → Developer → Edit Config**.
+[Claude Desktop's local MCP setup](https://modelcontextprotocol.io/docs/develop/connect-local-servers)
 
-- **`find_printings`** looks up a plain card `name` on Scryfall without
-  requiring a set or changing the collection. Pick a printing using its
-  `set`, collector number, language, and supported finishes. If `has_more`
-  is true, pass the next `page`. Results also include `rarity`, `is_token`,
-  `card_types`, and `colors`. Unknown values are `null`, while `[]` for colors
-  means colorless. The source rarity is returned even for tokens. When price sync is enabled,
-  the configured source may return `cardmarket_trend` (EUR) or `scryfall_usd` (USD).
-  Each saved quote includes `finish`, `cents` in that currency, `currency`,
-  and snapshot `date`. The tool does not refresh the price source. It requires a
-  connection for the printing search.
-- **`add_printing`** saves one reviewed printing and its copies without
-  loading a full set. Pass `set`, a new UUID as `batch_id`, and an `entry`
-  with `printing_id`, actual `language`, `finish` and `quantity`. An
-  uncached printing ID is verified on Scryfall. When Cardmarket sync is on, the
-  tool also tries to fill a missing Cardmarket ID from the exact English
-  printing. A failed price lookup never blocks the addition. Retry with
-  the same batch ID and input to avoid adding copies twice.
-- **`refresh_card_price`** takes a cached `set`, `printing_id` and `finish`.
-  With price sync enabled, it returns the selected finish's dated quote from
-  the configured source, or `null` if unavailable. For Cardmarket it accepts
-  `nonfoil` or `foil`, can fill a missing product ID, and returns `cardmarket_trend`.
-  For Scryfall it also accepts `etched` and returns `scryfall_usd`. The status is
-  `quoted`, `no_quote`, `unmatched` (Cardmarket only), or `sync_disabled`.
-  The tool never downloads a price snapshot, changes settings, or adds copies.
-- **`add_manual_cards`** saves an offline batch of reviewed cards, including
-  across multiple sets. It can start a new collection and makes no network
-  requests. Pass a new UUID as `batch_id` and an `entries` array with
-  `name`, actual `language`, `finish` (`nonfoil`, `foil`, or `etched`),
-  and `quantity`. Each row can include `set` (set code), `set_name` (when a
-  code is supplied), and `collector_number`. Omit unknown fields instead of
-  guessing. The entire batch succeeds or none is added. Reusing the same
-  UUID and entries does not add copies twice.
-- **`import_collection_csv`** adds reviewed copies from inline Sleeveleaf CSV
-  content using the same offline rules as Settings. Pass the text in `csv`
-  and a new UUID in `batch_id`. It returns `status`, `batch_id`, and the input
-  totals `positions` (rows) and `copies`. Retry with the identical text and
-  batch ID to avoid adding copies twice. The tool does not read client file
-  paths or change settings.
-- **`search_cards`** returns one row per collector number, available printings,
-  their languages and finishes, and the matching owned copies. Pass a cached
-  `set` (otherwise the original set or first cached set is used). In a
-  partially cached set, results cover saved printings only. Combine `query` (collector number, English name,
-  or printed name), `scope` (`all`, `owned`, `missing`), `rarity`,
-  `card_type`, `color`, and `faction` (exact name, case-insensitive) or
-  `no_faction`, and `artist` (exact credited name, case-insensitive, including
-  face-specific credits). Pass `language` as a language code or custom label
-  to return only copies actually owned in that language, case-insensitively.
-  Use `tokens_only: true` instead of `rarity` to find catalog-confirmed
-  tokens. Ordinary rarity filters exclude tokens. Rows include `is_token`
-  (`null` if not known).
-  Quantities and addition times then reflect only those copies. Catalog printing
-  options remain available, and `scope: "missing"` has no matches with a language.
-  Use `next_offset` as `offset` to fetch the next page. The
-  default page size is 20 and the maximum is 100. Results omit art, prices,
-  and Oracle text.
-  Use `set: ""` to search manual cards with no set code. Unknown collector
-  numbers are returned as `null`.
-  `set_url` links to the saved set album (on the response for set search and
-  on each row for collection and deck search). It is `null` without a set
-  code. Each row's `card_urls` maps its matching owned finishes to exact
-  local details links. The map is empty for unowned cards or cards without
-  a set code or collector number. Share these URLs as returned.
-  For example, `{"scope":"missing","color":"blue","card_type":"instant_or_sorcery"}`
-  lists missing blue instants or sorceries.
-  Use `collection: true` to search only owned cards across all sets, newest
-  additions first. Pass `set` to narrow the results or omit it to search all
-  sets. All regular filters and pagination also work in collection mode,
-  except `scope: "missing"`. Collection results have one row per set, number
-  and owned finish, with `set`, `set_name`, `finish` and `last_added_at`
-  (UTC Unix milliseconds, or `null` if unknown). Quantities, copies and
-  printing options in each row are for that finish. With an artist filter,
-  only printings credited to that artist contribute to a collection row.
-  With `collection: true`, `sort` accepts `name`, `price_asc`, `price_desc`,
-  `quantity_asc`, `quantity_desc`, or `default` (newest additions). Name sorts
-  by the gallery's display name. Quantity sorts by matching copies of that finish.
-  Price sorting uses the selected source's saved per-copy quote for that row's finish,
-  without a refresh. Unquoted rows come last in either direction and ties
-  keep their default order. Sorting runs before pagination.
-- **`add_cards`** writes a batch from a cached set to the collection. Pass the `set` and
-  `printing_id` values from search, a new UUID as `batch_id`, and an
-  `entries` array with `printing_id`, `language`, `finish`, and `quantity`
-  for each row. Use the actual language of the owned copy, even if it is not
-  in the catalog. Only finishes offered by the printing are accepted. If
-  retrying, send the same batch ID and entries to avoid adding copies twice.
-  New batches acknowledge identical retries even if an exact localization has
-  been cached since the first submission.
+### Codex example
 
-## Deck tools
+1. In Codex, open **Settings → MCP servers → Add server**.
+2. Name it `sleeveleaf` and select **STDIO**.
+3. Enter the full executable path as **Command** and `--mcp` as its own argument.
+4. Save, select **Restart**, and type `/mcp` in a new chat to check that
+   `sleeveleaf` is connected.
 
-- **`add_printing`**, **`add_cards`**, and **`add_manual_cards`** accept an
-  optional top-level `deck` name for the whole call. The same addition
-  records the copies and links their exact positions to that deck, creating
-  it if needed. If a batch fails, nothing is added and no deck is created.
-  Retry with the same UUID, entries and deck. Omitting `deck` leaves deck
-  membership unchanged.
-- **`list_decks`** returns `decks` with stable `id` values, display names,
-  `sets` as code/name pairs, and copy-based `counts`. Empty decks are included.
-  The counts include `copies`, `by_type`, `by_rarity`, `by_color`, and separate
-  totals for tokens, multicolor, colorless, and unknown metadata. Maps omit
-  categories with zero copies. An unrecorded set has a null code and name.
-  The `estimate` is null without saved quotes. Otherwise it includes a decimal
-  `amount` string, `currency` (EUR or USD), snapshot `date`, and `priced_copies` and
-  `total_copies` so clients can distinguish partial totals.
-- **`create_deck`** takes a `name` and returns the deck's `id` and `name`
-  without adding copies. Deck name lookup is case-insensitive.
-- **`edit_deck`** takes `deck_id` and an `edit` object. Use
-  `{"action":"rename","name":"Travel deck"}`, `{"action":"delete"}`, or
-  `{"action":"attach","positions":[{"printing_id":"…","language":"en","finish":"nonfoil"}]}`.
-  Use `detach` in place of `attach` to remove links. Attaching requires exact
-  owned positions from `owned_copies`. A position includes all of its copies
-  and can be linked to more than one deck. Edits never change copy counts.
-  Renaming to a name used by another deck is rejected.
-- Pass `deck: "Travel deck"` to **`search_cards`** to search only its owned
-  positions, with the same filters, sorting, and pagination as
-  `collection: true`. `scope: "missing"` is not supported in a deck.
-  An open desktop window also picks up changes made through MCP.
+If you use Codex in a terminal, register the same executable with
+`codex mcp add sleeveleaf -- /absolute/path/to/sleeveleaf --mcp`.
+If you've cloned this repository, you can copy and run these two commands
+from the repository root on Linux or macOS instead.
 
-## Printing metadata
+```sh
+cargo build --locked
+codex mcp add sleeveleaf -- "$PWD/target/debug/sleeveleaf" --mcp
+```
 
-`find_printings` and `search_cards` include `artists` (a list of credits
-with `name` and, when available, `face`) and `release_year` for each
-printing. Unknown credits are `[]` and an unknown release year is `null`.
-Both tools also return `mana_costs` per printing, an ordered array of
-Scryfall mana notation for each face. An empty string represents a face
-without a mana cost. `"{0}"` is an explicit zero cost and `null` means the
-metadata has not been saved or supplied.
-`search_cards` also returns a cached `set_release_year` or `null` beside
-the set name. The set and printing years are separate metadata.
-Both tools include a per-printing `classification` object, or `null` when
-uncached. Its known fields include a numeric `mana_value`, `oracle_id` for
-grouping reprints, `color_identity`, `keywords`, ordered `faces` with
-canonical type lines and derived supertypes and subtypes, and `treatment`
-with layout, set type, frame, border, frame effects, full art, promo types
-and reprint information. Omitted values are unknown, not zero, empty or
-false. A reversible layout can carry its Oracle ID and mana value per face.
-These fields are returned as data and do not add new search parameters yet.
+[Official Codex setup instructions](https://learn.chatgpt.com/docs/extend/mcp?surface=desktop)
+
+### If you wrote the runner yourself
+
+Use an MCP client in the runner. After connecting, give the model the
+server's instructions from `initialize` and the tool names, descriptions,
+and input schemas from `tools/list`. When the model asks to use a tool,
+call it over that session and return the result to the model.
+
+To check the connection before wiring it into the model, save this as
+`check_sleeveleaf.py`. It lists the tools and reads up to five entries from
+your collection. Open Sleeveleaf once and add a card first if the
+collection hasn't been created.
+
+```python
+import asyncio
+import json
+import os
+import sys
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+
+async def main():
+    # Keep the same data location as the app if you set XDG_DATA_HOME.
+    data_home = os.environ.get("XDG_DATA_HOME")
+    server = StdioServerParameters(
+        command=sys.argv[1],
+        args=["--mcp"],
+        env={"XDG_DATA_HOME": data_home} if data_home else None,
+    )
+    async with stdio_client(server) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            tools = await session.list_tools()
+            print("Tools:", ", ".join(tool.name for tool in tools.tools))
+            result = await session.call_tool(
+                "search_cards", {"collection": True, "limit": 5}
+            )
+            if result.isError:
+                raise SystemExit(result.content)
+            print(json.dumps(result.structuredContent, indent=2))
+
+
+asyncio.run(main())
+```
+
+Install the Python MCP SDK in your Python environment with
+`python -m pip install "mcp>=1,<2"`, then run the script.
+[Python MCP SDK](https://pypi.org/project/mcp/)
+
+```sh
+python check_sleeveleaf.py /absolute/path/to/sleeveleaf
+```
+
+## Try a request
+
+Start with something read-only. Add a card in Sleeveleaf first if your
+collection is empty.
+
+> Use Sleeveleaf to show me the last five cards I added across all sets.
+> Include the set, language, finish, and how many copies I own.
+
+For a photo or a stack you want to import, ask to see the matches before
+anything is saved.
+
+> Use these photos to identify the cards. Show me the exact versions, languages,
+> finishes, and quantities you'd add. Ask me about anything unclear and wait
+> for my confirmation before saving.
+
+That review is something you ask the agent to do. Sleeveleaf's write tools
+save when called, without opening a confirmation dialog in the app.
+
+## Why there are different ways to add a card
+
+The agent chooses the tool based on what it knows about your cards.
+
+- **You want to add an exact version from a set you haven't loaded.**
+  `find_printings` looks up the card on Scryfall without saving anything.
+  Once you know which version you have, `add_printing` records it and the
+  number of copies you own. It doesn't download the rest of the set. Here a
+  *printing* is a specific version of a card, like the German version of
+  collector number 47 in a particular set.
+- **You want to enter a stack from a set already saved in Sleeveleaf.**
+  `add_cards` uses that saved card list. It can record several different
+  cards from that set at once, without going online.
+- **The catalog doesn't have your version, or you're offline and it's not
+  saved yet.** `add_manual_cards` records the details you know without
+  requiring a catalog match. Don't guess the set or collector number.
+- **You already have a Sleeveleaf CSV.** `import_collection_csv` imports it
+  as a batch. It adds copies rather than replacing your inventory.
+
+For searches, “my cards across all sets” is different from “the cards in
+this set.” The first lists only copies you own. The second can also show
+cards from the saved set list that you're missing.
+
+The agent can check a saved price for a particular finish, but it doesn't
+download a new price list. For updates, use **Refresh price** in the
+desktop app. See the [MCP tool reference](mcp-reference.md) for arguments
+and response fields.
+
+## Connect over HTTP (uses a token)
+
+Use this option if your client runs on the same computer but wants a URL
+rather than a command. It won't connect from another device or a cloud
+agent. Leave the Sleeveleaf window open while you use it.
+
+1. In **Sleeveleaf → Settings → Agent access (MCP)**, turn on
+   **Enable local HTTP server**. Keep port `8765` unless it's already in use.
+   If you change it, choose **Apply port**.
+2. Click **Copy URL** and paste it into your client's **Streamable HTTP**
+   server URL field. The default is `http://127.0.0.1:8765/mcp`.
+3. Click **Copy token**. Sleeveleaf generates this token the first time you
+   enable HTTP and saves it on your computer. Paste it into the client's
+   **Bearer token** field. If it only offers custom headers, set
+   `Authorization` to `Bearer <copied token>`, replacing the placeholder
+   with the actual token. Keep it out of chats and shared config files.
+
+### Use HTTP with the Codex CLI
+
+On Linux or macOS, register the URL and tell Codex where to read the token.
+This example uses the default URL and a different server name so it doesn't
+replace a STDIO entry named `sleeveleaf`. Register just one connection if you
+don't need both.
+
+```sh
+codex mcp add sleeveleaf-http --url http://127.0.0.1:8765/mcp --bearer-token-env-var SLEEVELEAF_MCP_TOKEN
+```
+
+In Bash or Zsh, run the snippet below whenever you start a new terminal for
+this connection. When prompted, paste the token from **Copy token** and
+press Enter. The token won't be echoed. It is passed to the Codex process
+instead of going into the command or its configuration file.
+
+```sh
+printf 'Paste the Sleeveleaf token and press Enter: '
+read -rs SLEEVELEAF_MCP_TOKEN
+printf '\n'
+export SLEEVELEAF_MCP_TOKEN
+codex
+```
+
+If you get **401 Unauthorized**, check that the client has the token copied
+from Sleeveleaf. If it can't connect at all, make sure the app is still open,
+HTTP is enabled, and the configured URL matches **Copy URL**.
