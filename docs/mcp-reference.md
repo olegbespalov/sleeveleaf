@@ -19,12 +19,18 @@ The `initialize` response includes workflow guidance for agent runners.
   `{"collection":true,"limit":5}`.
 - Owned German copies across all sets. Call `search_cards` with
   `{"collection":true,"language":"de"}`.
+- Find an owned set by name or code. Call `list_sets` with
+  `{"query":"duskmourn"}`.
 - Missing cards from a set. Load the full set in Sleeveleaf, then call
   `search_cards` with `{"set":"dsk","scope":"missing"}`. A partial set
   only returns cards Sleeveleaf has saved in its catalog.
 
 ## Card tools
 
+- **`list_sets`** lists sets with owned cards, optionally filtered by a
+  case-insensitive name or code substring in `query`. Each entry includes
+  `set`, `set_name`, the known `release_year`, and the local album
+  `set_url`. It doesn't load new sets.
 - **`find_printings`** looks up a plain card `name` on Scryfall without
   requiring a set or changing the collection. Pick a printing using its
   `set`, collector number, language, and supported finishes. If `has_more`

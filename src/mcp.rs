@@ -29,6 +29,13 @@ use uuid::Uuid;
 const MAX_PAGE: usize = 100;
 const NO_SET: &str = "No set loaded. Load a set in Sleeveleaf first.";
 
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(default, deny_unknown_fields)]
+struct ListSets {
+    /// Optional case-insensitive substring of the set name or code.
+    query: String,
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct SearchCards {
@@ -203,6 +210,7 @@ impl ServerHandler for Mcp {
             .with_server_info(Implementation::new("sleeveleaf", env!("CARGO_PKG_VERSION")))
             .with_instructions(
                 "For owned cards across sets, call search_cards with collection: true. \
+                 Use list_sets to discover sets with owned cards by name or code. \
                  For a cached set checklist, pass set and leave collection false. \
                  To add an exact version without loading its full set, look it up with \
                  find_printings, then save the chosen printing with add_printing. \
@@ -222,6 +230,45 @@ impl Mcp {
             router: Self::tool_router(),
             #[cfg(test)]
             product_lookup: None,
+        }
+    }
+
+    #[tool(
+        description = "List sets with cards in your collection, optionally filtering by set name or code. Returns local album links without loading new sets.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_sets(&self, Parameters(input): Parameters<ListSets>) -> CallToolResult {
+        match self.db.try_exists() {
+            Ok(false) => CallToolResult::structured(json!({ "sets": [] })),
+            Ok(true) => {
+                self.with_store(false, move |db| {
+                    let (sets, copies) = db.collection_snapshot()?;
+                    let owned_ids = copies
+                        .iter()
+                        .filter(|entry| entry.quantity > 0)
+                        .map(|entry| entry.printing_id.as_str())
+                        .collect();
+                    let rows: Vec<_> = sets
+                        .iter()
+                        .map(|set| &set.catalog)
+                        .filter(|catalog| {
+                            catalog.has_owned_printing(&owned_ids)
+                                && catalog.matches_set_query(&input.query)
+                        })
+                        .map(|catalog| {
+                            json!({
+                                "set": catalog.code,
+                                "set_name": catalog.name,
+                                "release_year": catalog.release_year,
+                                "set_url": DeepLink::set_url(&catalog.code),
+                            })
+                        })
+                        .collect();
+                    Ok(json!({ "sets": rows }))
+                })
+                .await
+            }
+            Err(error) => tool_error(error.into()),
         }
     }
 
@@ -1090,6 +1137,52 @@ mod tests {
                 })
                 .await?
             })
+    }
+
+    #[test]
+    fn list_sets_filters_owned_sets_by_case_insensitive_name_or_code() -> Result<()> {
+        protocol(async |mut client, path| {
+            let empty = client.call("list_sets", json!({})).await?;
+            assert_eq!(empty["structuredContent"]["sets"], json!([]));
+            assert!(!path.exists());
+
+            let mut store = Store::open(&path)?;
+            store.cache_full_set(fixture::catalog())?;
+            let copies =
+                [("grove", "Birch Grove"), ("sky", "Échos in the Sky")].map(|(code, name)| {
+                    ManualCard {
+                        set: Some(code.into()),
+                        set_name: Some(name.into()),
+                        name: "Paper Lantern".into(),
+                        language: "en".into(),
+                        quantity: 1,
+                        ..Default::default()
+                    }
+                });
+            store.add_manual_cards(Uuid::new_v4(), &copies)?;
+
+            for (query, expected) in [
+                ("", json!(["grove", "sky"])),
+                ("  ÉCHOS ", json!(["sky"])),
+                (" RoVe ", json!(["grove"])),
+                ("demo", json!([])),
+            ] {
+                let result = client.call("list_sets", json!({ "query": query })).await?;
+                let rows = result["structuredContent"]["sets"]
+                    .as_array()
+                    .with_context(|| format!("set results for {query}: {result}"))?;
+                assert_eq!(
+                    json!(rows.iter().map(|row| &row["set"]).collect::<Vec<_>>()),
+                    expected
+                );
+                for row in rows {
+                    let code = row["set"].as_str().context("set code")?;
+                    assert_eq!(row["set_url"], format!("sleeveleaf://set/{code}"));
+                }
+            }
+            assert_eq!(store.copies()?.len(), 2);
+            Ok(())
+        })
     }
 
     #[test]

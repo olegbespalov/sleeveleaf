@@ -551,6 +551,22 @@ impl Printing {
 }
 
 impl Catalog {
+    /// Cards with no set code do not have a set-list entry.
+    pub fn has_owned_printing(&self, owned_ids: &HashSet<&str>) -> bool {
+        !self.code.is_empty()
+            && self
+                .printings
+                .iter()
+                .any(|printing| owned_ids.contains(printing.id.as_str()))
+    }
+
+    pub fn matches_set_query(&self, input: &str) -> bool {
+        let query = normalize(input);
+        query.is_empty()
+            || normalize(&self.code).contains(&query)
+            || normalize(&self.name).contains(&query)
+    }
+
     pub fn printing(&self, id: &str) -> Option<&Printing> {
         self.printings.iter().find(|p| p.id == id)
     }

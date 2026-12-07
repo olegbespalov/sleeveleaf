@@ -4,12 +4,14 @@
 
 ## Add a stack from one set
 
-In **Sets**, enter a set code (for example, **DSK**) and choose **Open set**.
-This downloads the reference list for that set without adding anything to your
-collection. Once the set is fully loaded, choose **Add cards** inside its
-album. Set the language and finish, enter collector numbers or printed titles,
-and review your entries before choosing **Save batch**. You can use a custom
-language label if the catalog doesn’t have your printing in that language.
+If you don't own any cards from the set yet, add one from **Collection**.
+In **Sets**, filter your albums by set name or code, then click the set.
+If needed, choose **Load card list for batch entry and scanning** inside its
+album. This saves the reference list without adding any copies. Once loaded,
+choose **Add cards**, set the language and finish, and enter collector numbers
+or printed titles. Review your entries before choosing **Save batch**. You can
+use a custom language label if the catalog doesn't have your printing in that
+language.
 
 For a single card, search by name from **Collection**. Select **Change
 printing** to pick another language or printing. The review screen uses a

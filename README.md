@@ -53,7 +53,8 @@ The optional Android app reads collector numbers from cards in one set at a
 time. [Build the Android app](docs/development.md#android-setup), install the
 APK on your phone, and put both devices on the same local network.
 
-1. On the desktop, load the set, open **Receive from Android**, and choose **Start receiving**.
+1. On the desktop, open an album from **Sets** and load its card list if needed.
+   Open **Receive from Android** and choose **Start receiving**.
 2. On Android, scan the pairing QR code, then scan your cards.
 3. Review the matches and fix any wrong language or finish before sending.
    If the connection drops, resend the same batch. The phone keeps it until

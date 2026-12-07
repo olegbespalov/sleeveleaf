@@ -95,7 +95,9 @@ impl App {
             .sets
             .iter()
             .map(|set| &set.catalog)
-            .filter(|c| !c.code.is_empty())
+            .filter(|c| {
+                self.owned_set_codes.contains(&c.code) && c.matches_set_query(&self.set_query)
+            })
             .map(|c| (c, self.coverage(c)))
             .collect();
         rows.sort_by(|&a, &b| self.set_sort.compare(a, b));
@@ -112,25 +114,13 @@ impl App {
     pub(super) fn sets_view(&self) -> Element<'_, Message> {
         let rows = self.set_rows();
         let controls = row![
-            row![
-                text_input(&self.l.t("set-code"), &self.code)
-                    .size(self.font.base())
-                    .id("set-code-entry")
-                    .on_input(Message::Code)
-                    .on_submit(Message::OpenSet)
-                    .padding([10, 12]),
-                button(self.font.text(self.l.t("open-set")))
-                    .padding([10, 15])
-                    .on_press_maybe(
-                        (!self.loading && !self.code.trim().is_empty() && self.db.is_some())
-                            .then_some(Message::OpenSet)
-                    ),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
+            text_input(&self.l.t("sets-search"), &self.set_query)
+                .size(self.font.base())
+                .on_input(Message::SetQuery)
+                .padding([10, 12])
+                .width(Length::Fill),
         ];
-        let controls = if rows.len() > 1 {
+        let controls = if self.owned_set_codes.len() > 1 {
             controls.push(
                 row![
                     self.font.at(14.0, self.l.t("sets-sort-label")),
@@ -151,7 +141,14 @@ impl App {
             controls
         };
         let list = if rows.is_empty() {
-            column![self.font.at(15.0, self.l.t("sets-empty"))]
+            column![self.font.at(
+                15.0,
+                self.l.t(if self.owned_set_codes.is_empty() {
+                    "sets-empty"
+                } else {
+                    "sets-no-matches"
+                }),
+            )]
         } else {
             let mut prices = self
                 .prices
@@ -167,13 +164,14 @@ impl App {
         self.panel(
             "sets",
             column![controls.spacing(18).align_y(Alignment::Center)]
-                .push_maybe(
-                    self.loading
-                        .then(|| self.font.at(14.0, self.l.t("loading-set"))),
+                .push(
+                    scrollable(list)
+                        .id(SET_LIST_ID)
+                        .width(Length::Fill)
+                        .height(Length::Fill),
                 )
-                .push(scrollable(list).id(SET_LIST_ID).height(Length::Fill))
                 .spacing(12)
-                .max_width(880)
+                .width(Length::Fill)
                 .into(),
         )
     }

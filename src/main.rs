@@ -453,8 +453,8 @@ enum Message {
     Card(card_search::Action),
     Manual(card_search::ManualAction),
     Deck(decks_view::Action),
-    Code(String),
-    OpenSet,
+    SetQuery(String),
+    LoadAlbumCatalog,
     OpenSavedSet(String),
     SetSort(Choice<SetSort>),
     SetNumbersFetched(String, Result<HashSet<String>, String>),
@@ -584,8 +584,10 @@ struct App {
     decks: Vec<DeckContents>,
     deck_view: decks_view::State,
     set_coverage: HashMap<String, SetCoverage>,
+    owned_set_codes: HashSet<String>,
     gallery_projection: OnceCell<GalleryProjection>,
     set_sort: SetSort,
+    set_query: String,
     set_numbers_attempted: HashSet<String>,
     set_numbers_pending: bool,
     set_numbers_retry_at: Option<Instant>,
@@ -609,7 +611,6 @@ struct App {
     album_sort: GallerySort,
     collection_page: usize,
     faction_labels: FactionOverrides,
-    code: String,
     loading: bool,
     refresh_review: Option<RefreshReview>,
     notice: Option<&'static str>,
@@ -707,8 +708,10 @@ impl App {
             decks: vec![],
             deck_view: decks_view::State::default(),
             set_coverage: HashMap::new(),
+            owned_set_codes: HashSet::new(),
             gallery_projection: OnceCell::new(),
             set_sort: SetSort::default(),
+            set_query: String::new(),
             set_numbers_attempted: HashSet::new(),
             set_numbers_pending: false,
             set_numbers_retry_at: None,
@@ -738,7 +741,6 @@ impl App {
             album_sort: GallerySort::Default,
             collection_page: PAGE,
             faction_labels: HashMap::new(),
-            code: String::new(),
             loading: false,
             refresh_review: None,
             notice,
@@ -849,6 +851,13 @@ impl App {
             .iter()
             .filter(|entry| entry.quantity > 0)
             .map(|entry| entry.printing_id.as_str())
+            .collect();
+        self.owned_set_codes = self
+            .sets
+            .iter()
+            .map(|set| &set.catalog)
+            .filter(|catalog| catalog.has_owned_printing(&owned_ids))
+            .map(|catalog| catalog.code.clone())
             .collect();
         self.set_coverage = self
             .sets
@@ -1404,22 +1413,22 @@ impl App {
             Message::Card(action) => return self.update_card_search(action),
             Message::Manual(action) => return self.update_manual_card(action),
             Message::Deck(action) => return self.update_deck(action),
-            Message::Code(value) => self.code = value,
-            Message::OpenSet => {
-                let code = self.code.trim().to_ascii_lowercase();
-                if self.loading || code.is_empty() || self.db.is_none() {
-                    return Task::none();
-                }
-                if self
-                    .sets
-                    .iter()
-                    .any(|set| set.catalog.code == code && set.complete)
+            Message::SetQuery(value) => {
+                self.set_query = value;
+                return Self::scroll_sets_to_top();
+            }
+            Message::LoadAlbumCatalog => {
+                if self.view == View::Album
+                    && !self.loading
+                    && self.db.is_some()
+                    && !self.album_complete()
+                    && let Some(code) = self.selected_set.as_ref()
+                    && self.owned_set_codes.contains(code)
                 {
-                    return self.update(Message::OpenSavedSet(code));
+                    self.loading = true;
+                    self.notice = Some("loading-set");
+                    return Self::fetch_set(code.clone(), Message::Loaded);
                 }
-                self.loading = true;
-                self.notice = None;
-                return Self::fetch_set(code, Message::Loaded);
             }
             Message::SetSort(choice) => {
                 self.set_sort = choice.key;
@@ -1465,20 +1474,17 @@ impl App {
             }
             Message::Loaded(result) => {
                 self.loading = false;
+                if self.notice == Some("loading-set") {
+                    self.notice = None;
+                }
                 match result {
                     Ok(catalog) => {
-                        let code = catalog.code.clone();
                         if self
                             .db
                             .as_mut()
                             .is_some_and(|db| db.cache_full_set(catalog).is_ok())
                         {
-                            if self.reload_inventory()
-                                && matches!(self.view, View::Sets | View::Album)
-                                && self.select_set(&code)
-                            {
-                                self.view = View::Album;
-                            }
+                            self.reload_inventory();
                             return Task::batch([self.load_art(), self.schedule_prices()]);
                         }
                         self.notice = Some("storage-error");
@@ -3165,6 +3171,7 @@ impl App {
     fn album<'a>(&'a self, c: &'a Catalog) -> Element<'a, Message> {
         let complete = self.album_complete();
         let value = self.set_value_label(c);
+        let may_load_reference = !complete && self.owned_set_codes.contains(&c.code);
         let hero = row![
             column![
                 self.font.at(12.0, self.l.t("local-album")),
@@ -3183,6 +3190,14 @@ impl App {
                 self.action("add-cards", Message::View(View::FindCard))
             }]
             .push_maybe(complete.then(|| self.quiet("receive-android", Message::View(View::Pair))))
+            .push_maybe(may_load_reference.then(|| {
+                button(self.font.at(14.0, self.l.t("load-set-reference")))
+                    .style(button::text)
+                    .padding([9, 14])
+                    .on_press_maybe(
+                        (!self.loading && self.db.is_some()).then_some(Message::LoadAlbumCatalog),
+                    )
+            }))
             .spacing(5)
             .align_x(Alignment::End)
         ]
@@ -5182,6 +5197,84 @@ mod tests {
     }
 
     #[test]
+    fn sets_filter_only_owned_albums_by_name_or_code_and_use_the_page_width() -> anyhow::Result<()>
+    {
+        use anyhow::Context;
+        use iced::{
+            Size,
+            advanced::{
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut db = Store::open(&path)?;
+        db.cache_full_set(deck_fixture()?)?;
+        let copies = [
+            (Some("wood"), Some("Birch Grove")),
+            (Some("sky"), Some("Échos in the Sky")),
+            (None, None),
+        ]
+        .map(|(code, name)| sleeveleaf::catalog::ManualCard {
+            set: code.map(str::to_owned),
+            set_name: name.map(str::to_owned),
+            name: "Paper Lantern".into(),
+            language: "en".into(),
+            quantity: 1,
+            ..Default::default()
+        });
+        db.add_manual_cards(uuid::Uuid::new_v4(), &copies)?;
+
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let _ = app.update(Message::View(View::Sets));
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let render = |app: &App| {
+            let mut view = app.view();
+            let mut tree = Tree::new(view.as_widget());
+            let widget = view.as_widget_mut();
+            let node = widget.layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(1280.0, 770.0)),
+            );
+            let mut visible = VisibleText::default();
+            widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
+            visible.0
+        };
+        let all = render(&app);
+        assert!(all.contains_key("Birch Grove"));
+        assert!(all.contains_key("Échos in the Sky"));
+        assert!(!all.contains_key("Paper Garden"));
+        assert!(!all.contains_key("Open set"));
+        let arrow = all.get("›").context("album row action")?;
+        assert!(
+            arrow.x + arrow.width > 1200.0,
+            "row stops before the right margin: {arrow:?}"
+        );
+
+        for (query, expected) in [("  ÉCHOS ", "Échos in the Sky"), (" OoD ", "Birch Grove")] {
+            let _ = app.update(Message::SetQuery(query.into()));
+            let filtered = render(&app);
+            assert!(filtered.contains_key(expected));
+            assert_eq!(app.set_rows().len(), 1);
+        }
+        let _ = app.update(Message::SetQuery("demo".into()));
+        assert!(render(&app).contains_key(&app.l.t("sets-no-matches")));
+        let _ = app.update(Message::SetQuery(String::new()));
+        assert_eq!(app.set_rows().len(), 2);
+        assert_eq!(db.copies()?.len(), 3);
+        Ok(())
+    }
+
+    #[test]
     fn set_sort_orders_exact_completion_and_year_with_unknown_values_last() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("collection.sqlite3");
@@ -5189,7 +5282,7 @@ mod tests {
         for (code, name, year, owned, total) in [
             ("a", "Apple", Some(2001), 2, 4),
             ("b", "Birch", Some(2004), 1, 1),
-            ("c", "Cedar", Some(2004), 0, 1),
+            ("c", "Cedar", Some(2004), 1, 5),
             ("d", "Dogwood", None, 1, 2),
         ] {
             let printings = (1..=total)
@@ -7520,6 +7613,12 @@ mod tests {
 
         let (mut app, _) = App::open_at(path, tmp.path().join("images"), true);
         let _ = app.update(Message::View(View::Sets));
+        let _ = app.update(Message::LoadAlbumCatalog);
+        assert!(!app.loading);
+        let _ = app.update(Message::OpenSavedSet(catalog.code.clone()));
+        assert!(!app.album_complete());
+        let _ = app.update(Message::LoadAlbumCatalog);
+        assert!(app.loading);
         let _ = app.update(Message::Loaded(Ok(catalog.clone())));
         assert_eq!(app.view, View::Album);
         assert!(app.album_complete());
