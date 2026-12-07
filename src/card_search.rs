@@ -140,6 +140,7 @@ impl App {
                      id: Option<&'static str>| {
             let label = self.l.t(label);
             let input = text_input(&label, value)
+                .size(self.font.base())
                 .on_input(move |s| Message::Manual(action(s)))
                 .padding(9);
             let input = if let Some(id) = id {
@@ -147,7 +148,7 @@ impl App {
             } else {
                 input
             };
-            column![text(label).size(14), input].spacing(4)
+            column![self.font.at(14.0, label), input].spacing(4)
         };
         let finish_choices: Vec<_> = ManualFinish::ALL
             .into_iter()
@@ -164,7 +165,7 @@ impl App {
         let set_name = manual.card.set_name.as_deref().unwrap_or_default();
         let number = manual.card.collector_number.as_deref().unwrap_or_default();
         let body = column![
-            text(self.l.t("manual-help")).size(15),
+            self.font.at(15.0, self.l.t("manual-help")),
             field(
                 "printing-search",
                 &manual.card.name,
@@ -190,10 +191,11 @@ impl App {
                     None
                 ),
                 column![
-                    text(self.l.t("finish")).size(14),
+                    self.font.at(14.0, self.l.t("finish")),
                     pick_list(finish_choices, finish, |choice| Message::Manual(
                         ManualAction::Finish(choice.key)
                     ))
+                    .text_size(self.font.base())
                     .padding(9)
                 ]
                 .spacing(4),
@@ -209,7 +211,7 @@ impl App {
         )
         .push_maybe(self.deck_target_picker())
         .push(
-            button(text(self.l.t("printing-save")))
+            button(self.font.text(self.l.t("printing-save")))
                 .padding([9, 14])
                 .on_press_maybe(
                     (self.db.is_some()
@@ -424,27 +426,31 @@ impl App {
     pub(super) fn card_search_view(&self, welcome: bool) -> Element<'_, Message> {
         let lookup = &self.card_search;
         let content = column![
-            text(self.l.t("local-album")).size(12),
-            text(self.l.t(if welcome {
-                "welcome-title"
-            } else {
-                "add-cards"
-            }))
-            .font(brand::TITLE_FONT)
-            .size(38),
-            text(self.l.t("welcome-body")).size(17),
+            self.font.at(12.0, self.l.t("local-album")),
+            self.font
+                .at(
+                    38.0,
+                    self.l.t(if welcome {
+                        "welcome-title"
+                    } else {
+                        "add-cards"
+                    })
+                )
+                .font(brand::TITLE_FONT),
+            self.font.at(17.0, self.l.t("welcome-body")),
         ]
         .spacing(12);
         let content = if let Some(selection) = &lookup.selected {
             let p = &selection.card.printing;
             content
                 .push(
-                    text(p.display_name())
+                    self.font
+                        .text(p.display_name())
                         .font(brand::TITLE_FONT)
                         .shaping(text::Shaping::Advanced)
-                        .size(24),
+                        .size(self.font.scale(24.0)),
                 )
-                .push(text(self.printing_caption(
+                .push(self.font.text(self.printing_caption(
                     &selection.card.set_name,
                     p,
                     Some(&p.lang),
@@ -453,10 +459,10 @@ impl App {
                     row![
                         self.review_finish(selection),
                         column![
-                            text(self.l.t("printing-quantity")),
+                            self.font.text(self.l.t("printing-quantity")),
                             row![
                                 self.quiet("copy-remove", Message::Card(Action::Quantity(false))),
-                                text(selection.quantity.to_string()),
+                                self.font.text(selection.quantity.to_string()),
                                 self.quiet("copy-add", Message::Card(Action::Quantity(true)))
                             ]
                             .spacing(5)
@@ -471,7 +477,7 @@ impl App {
                 .push_maybe(self.deck_target_picker())
                 .push(
                     row![
-                        button(text(self.l.t("printing-save")))
+                        button(self.font.text(self.l.t("printing-save")))
                             .padding([9, 14])
                             .on_press_maybe(
                                 (language_key(&p.lang).is_some()
@@ -487,11 +493,12 @@ impl App {
             let content = content.push(
                 row![
                     text_input(&self.l.t("printing-search"), &lookup.query)
+                        .size(self.font.base())
                         .id(SEARCH_ID)
                         .on_input(|value| Message::Card(Action::Query(value)))
                         .on_submit(Message::Card(Action::Search))
                         .padding(12),
-                    button(text(self.l.t("printing-search-action")))
+                    button(self.font.text(self.l.t("printing-search-action")))
                         .padding([12, 18])
                         .on_press_maybe(
                             (!lookup.busy && lookup.can_search() && self.db.is_some())
@@ -501,7 +508,7 @@ impl App {
                 .spacing(10),
             );
             if lookup.busy {
-                content.push(text(self.l.t("printing-search-loading")).size(14))
+                content.push(self.font.at(14.0, self.l.t("printing-search-loading")))
             } else if let Some(results) = &lookup.results {
                 let rows = results
                     .cards
@@ -510,11 +517,11 @@ impl App {
                         rows.push(self.printing_result(card))
                     });
                 let pagination = row![
-                    button(text(self.l.t("printing-prev"))).on_press_maybe(
+                    button(self.font.text(self.l.t("printing-prev"))).on_press_maybe(
                         (lookup.page > 1)
                             .then(|| Message::Card(Action::Page(lookup.page.saturating_sub(1))))
                     ),
-                    button(text(self.l.t("printing-next"))).on_press_maybe(
+                    button(self.font.text(self.l.t("printing-next"))).on_press_maybe(
                         results
                             .has_more
                             .then(|| Message::Card(Action::Page(lookup.page.saturating_add(1))))
@@ -523,7 +530,7 @@ impl App {
                 .spacing(8);
                 content
                     .push(if results.cards.is_empty() {
-                        Element::from(text(self.l.t("printing-search-empty")))
+                        Element::from(self.font.text(self.l.t("printing-search-empty")))
                     } else {
                         Element::from(scrollable(rows).height(Length::FillPortion(1)))
                     })
@@ -553,16 +560,18 @@ impl App {
             .and_then(|product| self.prices.quote(product, &selection.finish));
         Some(match quote {
             Some((cents, date)) => self.trend_quote_view(cents, date),
-            None => text(
-                self.l
-                    .t(if self.prices_loading || selection.marketplace_pending {
-                        "price-loading"
-                    } else {
-                        "printing-price-unavailable"
-                    }),
-            )
-            .size(13)
-            .into(),
+            None => self
+                .font
+                .text(
+                    self.l
+                        .t(if self.prices_loading || selection.marketplace_pending {
+                            "price-loading"
+                        } else {
+                            "printing-price-unavailable"
+                        }),
+                )
+                .size(self.font.scale(13.0))
+                .into(),
         })
     }
 
@@ -573,10 +582,13 @@ impl App {
                 .spacing(4);
         button(
             column![
-                row![text(p.display_name()).size(16).width(Length::Fill), badges,]
+                row![self.font.text(p.display_name()).width(Length::Fill), badges,]
                     .spacing(8)
                     .align_y(Alignment::Center),
-                text(self.printing_caption(&card.set_name, p, Some(&p.lang))).size(13),
+                self.font.at(
+                    13.0,
+                    self.printing_caption(&card.set_name, p, Some(&p.lang))
+                ),
             ]
             .spacing(3),
         )
@@ -592,6 +604,7 @@ impl App {
         let control: Element<'_, Message> = match finishes.as_slice() {
             [ordinary, foil] if ordinary.key == "nonfoil" && foil.key == "foil" => {
                 toggler(selection.finish == "foil")
+                    .text_size(self.font.base())
                     .label(self.l.t("foil"))
                     .on_toggle(|is_foil| {
                         Message::Card(Action::Finish(
@@ -600,16 +613,19 @@ impl App {
                     })
                     .into()
             }
-            [only] => text(only.label.clone()).into(),
+            [only] => self.font.text(only.label.clone()).into(),
             _ => {
                 let selected = finishes.iter().find(|f| f.key == selection.finish).cloned();
                 pick_list(finishes, selected, |choice| {
                     Message::Card(Action::Finish(choice.key))
                 })
+                .text_size(self.font.base())
                 .into()
             }
         };
-        column![text(self.l.t("finish")), control].spacing(4).into()
+        column![self.font.text(self.l.t("finish")), control]
+            .spacing(4)
+            .into()
     }
 
     pub(super) fn printing_caption(

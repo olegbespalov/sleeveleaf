@@ -225,10 +225,11 @@ impl App {
     pub(super) fn decks_view(&self) -> Element<'_, Message> {
         let create = row![
             text_input(&self.l.t("deck-name"), &self.deck_view.name)
+                .size(self.font.base())
                 .on_input(|name| Message::Deck(Action::Name(name)))
                 .on_submit(Message::Deck(Action::Create))
                 .padding([9, 12]),
-            button(text(self.l.t("deck-create")))
+            button(self.font.text(self.l.t("deck-create")))
                 .padding([9, 14])
                 .on_press_maybe(
                     (self.db.is_some() && !self.deck_view.name.trim().is_empty())
@@ -261,20 +262,20 @@ impl App {
             let copy_label = self.summary_total(counts);
             let content = column![
                 row![
-                    text(summary.deck.name.as_str())
+                    self.font
+                        .at(22.0, summary.deck.name.as_str())
                         .font(brand::TITLE_FONT)
-                        .size(22)
                         .shaping(text::Shaping::Advanced)
                         .width(Length::Fill),
-                    text(copy_label).size(15),
+                    self.font.at(15.0, copy_label),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-                text(sets).size(14),
+                self.font.at(14.0, sets),
             ]
             .push_maybe(
                 self.saved_value_label(summary.estimate.as_ref(), counts.copies)
-                    .map(|label| text(label).size(14)),
+                    .map(|label| self.font.at(14.0, label)),
             )
             .push_maybe((counts.copies > 0).then(|| self.deck_breakdown(counts)))
             .spacing(8);
@@ -292,7 +293,7 @@ impl App {
                 .push_maybe(
                     self.decks
                         .is_empty()
-                        .then(|| text(self.l.t("decks-empty")).size(15)),
+                        .then(|| self.font.at(15.0, self.l.t("decks-empty"))),
                 )
                 .push(scrollable(rows).height(Length::Fill))
                 .spacing(14)
@@ -304,6 +305,7 @@ impl App {
         match self.deck_view.form {
             Form::Rename => row![
                 text_input(&self.l.t("deck-name"), &self.deck_view.name)
+                    .size(self.font.base())
                     .on_input(|name| Message::Deck(Action::Name(name)))
                     .on_submit(Message::Deck(Action::SaveName))
                     .padding([9, 12]),
@@ -311,16 +313,19 @@ impl App {
                 self.quiet("close", Message::Deck(Action::CancelEdit)),
             ],
             Form::Delete => row![
-                text(self.l.t("deck-delete-help")).width(Length::Fill),
+                self.font
+                    .text(self.l.t("deck-delete-help"))
+                    .width(Length::Fill),
                 self.action("deck-delete", Message::Deck(Action::Delete)),
                 self.quiet("close", Message::Deck(Action::CancelEdit)),
             ],
             Form::None => row![
                 self.quiet("back", Message::View(View::Decks)),
-                text(deck.deck.name.clone())
+                self.font
+                    .text(deck.deck.name.clone())
                     .font(brand::TITLE_FONT)
                     .shaping(text::Shaping::Advanced)
-                    .size(28)
+                    .size(self.font.scale(28.0))
                     .width(Length::Fill),
                 self.quiet("deck-rename", Message::Deck(Action::Rename)),
                 self.quiet("deck-delete", Message::Deck(Action::ConfirmDelete)),
@@ -358,10 +363,11 @@ impl App {
         let selected = choices.iter().find(|choice| choice.key == target).cloned();
         Some(
             row![
-                text(self.l.t("deck-add-target")).size(14),
+                self.font.at(14.0, self.l.t("deck-add-target")),
                 pick_list(choices, selected, |choice| Message::Deck(Action::Target(
                     choice.key
                 )))
+                .text_size(self.font.base())
                 .padding([6, 9]),
             ]
             .spacing(8)
@@ -394,6 +400,7 @@ impl App {
             pick_list(choices, None::<Choice<Uuid>>, move |choice| {
                 Message::Deck(Action::Attach(choice.key, entry.clone()))
             })
+            .text_size(self.font.base())
             .placeholder(self.l.t("deck-attach"))
             .padding([5, 8])
             .into(),

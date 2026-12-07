@@ -114,11 +114,12 @@ impl App {
         let controls = row![
             row![
                 text_input(&self.l.t("set-code"), &self.code)
+                    .size(self.font.base())
                     .id("set-code-entry")
                     .on_input(Message::Code)
                     .on_submit(Message::OpenSet)
                     .padding([10, 12]),
-                button(text(self.l.t("open-set")))
+                button(self.font.text(self.l.t("open-set")))
                     .padding([10, 15])
                     .on_press_maybe(
                         (!self.loading && !self.code.trim().is_empty() && self.db.is_some())
@@ -132,13 +133,13 @@ impl App {
         let controls = if rows.len() > 1 {
             controls.push(
                 row![
-                    text(self.l.t("sets-sort-label")).size(14),
+                    self.font.at(14.0, self.l.t("sets-sort-label")),
                     pick_list(
                         SetSort::OPTIONS.map(|sort| sort.choice(&self.l)).to_vec(),
                         Some(self.set_sort.choice(&self.l)),
                         Message::SetSort,
                     )
-                    .text_size(15)
+                    .text_size(self.font.scale(15.0))
                     .text_shaping(text::Shaping::Advanced)
                     .padding([10, 12])
                     .width(176),
@@ -150,7 +151,7 @@ impl App {
             controls
         };
         let list = if rows.is_empty() {
-            column![text(self.l.t("sets-empty")).size(15)]
+            column![self.font.at(15.0, self.l.t("sets-empty"))]
         } else {
             let mut prices = self
                 .prices
@@ -166,7 +167,10 @@ impl App {
         self.panel(
             "sets",
             column![controls.spacing(18).align_y(Alignment::Center)]
-                .push_maybe(self.loading.then(|| text(self.l.t("loading-set")).size(14)))
+                .push_maybe(
+                    self.loading
+                        .then(|| self.font.at(14.0, self.l.t("loading-set"))),
+                )
                 .push(scrollable(list).id(SET_LIST_ID).height(Length::Fill))
                 .spacing(12)
                 .max_width(880)
@@ -180,30 +184,37 @@ impl App {
         coverage: SetCoverage,
         value: Option<String>,
     ) -> Element<'_, Message> {
-        let code = container(text(catalog.code.to_ascii_uppercase()).size(13))
+        let code = container(self.font.at(13.0, catalog.code.to_ascii_uppercase()))
             .center_x(50)
             .padding([4, 3])
             .style(crate::mana_chip);
         let title = column![
-            text(self.set_label(catalog))
+            self.font
+                .at(19.0, self.set_label(catalog))
                 .font(brand::TITLE_FONT)
-                .size(19)
                 .shaping(text::Shaping::Advanced),
         ]
-        .push_maybe(catalog.release_year.map(|year| muted(year.to_string())))
-        .push_maybe(value.map(muted))
+        .push_maybe(
+            catalog
+                .release_year
+                .map(|year| muted(self.font, year.to_string())),
+        )
+        .push_maybe(value.map(|value| muted(self.font, value)))
         .width(Length::Fill);
         let progress = match coverage {
             SetCoverage::Known { owned, total } => self.known_set_progress(owned, total, 166),
             SetCoverage::Unknown { owned } => column![
-                text(self.fmt("sets-owned-cards", &[("owned", owned.to_string())])).size(14),
-                muted(self.l.t("sets-size-unknown")),
+                self.font.at(
+                    14.0,
+                    self.fmt("sets-owned-cards", &[("owned", owned.to_string())])
+                ),
+                muted(self.font, self.l.t("sets-size-unknown")),
             ]
             .width(166)
             .into(),
         };
         button(
-            row![code, title, progress, text("›").size(21)]
+            row![code, title, progress, self.font.at(21.0, "›")]
                 .spacing(13)
                 .align_y(Alignment::Center),
         )
@@ -218,7 +229,7 @@ impl App {
         if let SetCoverage::Known { owned, total } = self.coverage(catalog) {
             return self.known_set_progress(owned, total, 236);
         }
-        muted(self.l.t("sets-size-unknown")).into()
+        muted(self.font, self.l.t("sets-size-unknown")).into()
     }
 
     fn known_set_progress(&self, owned: usize, total: usize, width: u32) -> Element<'_, Message> {
@@ -228,11 +239,11 @@ impl App {
         );
         column![
             row![
-                text(cards).size(14),
+                self.font.at(14.0, cards),
                 space().width(Length::Fill),
-                text(self.progress_percent(owned, total))
+                self.font
+                    .at(15.0, self.progress_percent(owned, total))
                     .font(brand::TITLE_FONT)
-                    .size(15)
                     .style(text::primary),
             ]
             .spacing(4)
@@ -255,14 +266,21 @@ impl App {
         let amount = if tenths.is_multiple_of(10) {
             (tenths / 10).to_string()
         } else {
-            format!("{}.{}", tenths / 10, tenths % 10)
+            format!(
+                "{}{}{}",
+                tenths / 10,
+                self.l.decimal_separator(),
+                tenths % 10
+            )
         };
         self.fmt("sets-progress-percent", &[("amount", amount)])
     }
 }
 
-fn muted(value: String) -> text::Text<'static> {
-    text(value).size(13).style(|theme: &Theme| text::Style {
-        color: Some(theme.palette().text.scale_alpha(0.76)),
-    })
+fn muted(font: brand::FontSize, value: String) -> text::Text<'static> {
+    font.text(value)
+        .size(font.scale(13.0))
+        .style(|theme: &Theme| text::Style {
+            color: Some(theme.palette().text.scale_alpha(0.76)),
+        })
 }

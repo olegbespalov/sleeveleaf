@@ -84,7 +84,11 @@ class MainActivity : ComponentActivity() {
             } else {
                 lightColorScheme(primary = Color(0xFF306546), background = Color(0xFFF6F8F3))
             }
-            MaterialTheme(colorScheme = colors) { Surface(Modifier.fillMaxSize()) { ScannerApp(model) } }
+            MaterialTheme(colorScheme = colors) {
+                Surface(Modifier.fillMaxSize()) {
+                    ScannerApp(model) { UiLocalization.select(this, it) }
+                }
+            }
         }
     }
 }
@@ -92,7 +96,7 @@ class MainActivity : ComponentActivity() {
 private enum class Shoot { Card, Pair }
 
 @Composable
-private fun ScannerApp(model: ScannerModel) {
+private fun ScannerApp(model: ScannerModel, onUiLanguage: (UiLanguage) -> Unit) {
     val s by model.screen.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var camera by rememberSaveable { mutableStateOf<Shoot?>(null) }
@@ -180,6 +184,7 @@ private fun ScannerApp(model: ScannerModel) {
             Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineLarge)
         }
         Text(stringResource(R.string.tagline), style = MaterialTheme.typography.bodyMedium)
+        InterfaceLanguageMenu(onUiLanguage)
         if (index == null) Text(stringResource(R.string.intro))
         if (index != null) {
             Text(
@@ -263,6 +268,28 @@ private fun ScannerApp(model: ScannerModel) {
             s.notice?.let { Text(stringResource(it), style = MaterialTheme.typography.bodyMedium) }
         }
         Text(stringResource(R.string.offline_note), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun InterfaceLanguageMenu(onSelect: (UiLanguage) -> Unit) {
+    val selected = UiLocalization.language(LocalContext.current)
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { expanded = true }) {
+            Text(stringResource(R.string.ui_language, stringResource(selected.label)))
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            UiLanguage.entries.forEach { language ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(language.label)) },
+                    onClick = {
+                        expanded = false
+                        onSelect(language)
+                    }
+                )
+            }
+        }
     }
 }
 

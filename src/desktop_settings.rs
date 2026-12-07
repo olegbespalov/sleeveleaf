@@ -1,7 +1,8 @@
+use crate::brand::FontSize;
 use fluent_bundle::FluentArgs;
 use iced::{
     Alignment, Element, Length, Task, clipboard,
-    widget::{button, column, row, text, text_input, toggler},
+    widget::{button, column, row, text_input, toggler},
 };
 use sleeveleaf::{
     collection_csv::{self, CollectionCsv, CsvCounts, CsvError},
@@ -225,14 +226,14 @@ impl Settings {
         task
     }
 
-    pub fn csv_view(&self, l: &I18n, available: bool) -> Element<'_, Action> {
+    pub fn csv_view(&self, l: &I18n, font: FontSize, available: bool) -> Element<'_, Action> {
         let idle = available && matches!(self.transfer, Transfer::Idle);
         let mut section = column![
-            text(l.t("csv-explainer")).size(15),
+            font.at(15.0, l.t("csv-explainer")),
             row![
-                button(text(l.t("csv-import")))
+                button(font.text(l.t("csv-import")))
                     .on_press_maybe(idle.then_some(Action::ChooseCsv(Direction::Import))),
-                button(text(l.t("csv-export")))
+                button(font.text(l.t("csv-export")))
                     .on_press_maybe(idle.then_some(Action::ChooseCsv(Direction::Export))),
             ]
             .spacing(8),
@@ -241,34 +242,37 @@ impl Settings {
         match &self.transfer {
             Transfer::Review(csv) => {
                 section = section
-                    .push(text(counts_message(l, "csv-review", csv.counts())).size(15))
+                    .push(font.at(15.0, counts_message(l, "csv-review", csv.counts())))
                     .push(
                         row![
-                            button(text(l.t("csv-confirm"))).on_press(Action::ConfirmImport),
-                            button(text(l.t("detail-cancel")))
+                            button(font.text(l.t("csv-confirm"))).on_press(Action::ConfirmImport),
+                            button(font.text(l.t("detail-cancel")))
                                 .style(button::secondary)
                                 .on_press(Action::CancelImport),
                         ]
                         .spacing(8),
                     );
             }
-            Transfer::Busy => section = section.push(text(l.t("csv-working")).size(14)),
+            Transfer::Busy => section = section.push(font.at(14.0, l.t("csv-working"))),
             Transfer::Idle => {}
         }
         if let Some(feedback) = self.csv_feedback {
-            section = section.push(text(csv_feedback(l, feedback)).size(15));
+            section = section.push(font.at(15.0, csv_feedback(l, feedback)));
         }
         section.into()
     }
 
-    pub fn mcp_view(&self, l: &I18n, available: bool) -> Element<'_, Action> {
-        let toggle = toggler(self.mcp.enabled).label(l.t("mcp-toggle"));
+    pub fn mcp_view(&self, l: &I18n, font: FontSize, available: bool) -> Element<'_, Action> {
+        let toggle = toggler(self.mcp.enabled)
+            .text_size(font.base())
+            .label(l.t("mcp-toggle"));
         let toggle = if available {
             toggle.on_toggle(Action::ToggleMcp)
         } else {
             toggle
         };
         let port = text_input(&l.t("mcp-port"), &self.port)
+            .size(font.base())
             .on_input_maybe(available.then_some(Action::EditPort))
             .on_submit_maybe(available.then_some(Action::ApplyPort))
             .width(92);
@@ -276,12 +280,12 @@ impl Settings {
             && (self.port != self.mcp.port.to_string()
                 || self.mcp.enabled && self.server.is_none());
         let mut section = column![
-            text(l.t("mcp-help")).size(15),
+            font.at(15.0, l.t("mcp-help")),
             toggle,
             row![
-                text(l.t("mcp-port")),
+                font.text(l.t("mcp-port")),
                 port,
-                button(text(l.t("mcp-apply-port")))
+                button(font.text(l.t("mcp-apply-port")))
                     .on_press_maybe(can_apply.then_some(Action::ApplyPort)),
             ]
             .spacing(8)
@@ -290,20 +294,20 @@ impl Settings {
         .spacing(8);
         if let Some(server) = &self.server {
             section = section
-                .push(text(server.url()))
+                .push(font.text(server.url()))
                 .push(
                     row![
-                        button(text(l.t("mcp-copy-endpoint"))).on_press(Action::CopyEndpoint),
-                        button(text(l.t("mcp-copy-token"))).on_press(Action::CopyToken),
+                        button(font.text(l.t("mcp-copy-endpoint"))).on_press(Action::CopyEndpoint),
+                        button(font.text(l.t("mcp-copy-token"))).on_press(Action::CopyToken),
                     ]
                     .spacing(8),
                 )
-                .push(text(l.t("mcp-bearer-help")).size(14));
+                .push(font.at(14.0, l.t("mcp-bearer-help")));
         } else if !self.mcp.enabled {
-            section = section.push(text(l.t("mcp-off")).size(14));
+            section = section.push(font.at(14.0, l.t("mcp-off")));
         }
         if let Some(feedback) = self.mcp_feedback {
-            section = section.push(text(l.t(feedback)).size(15));
+            section = section.push(font.at(15.0, l.t(feedback)));
         }
         section.width(Length::Fill).into()
     }

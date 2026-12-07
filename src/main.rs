@@ -29,7 +29,7 @@ use sleeveleaf::{
     },
     decks::{self, DeckContents},
     deep_link::DeepLink,
-    i18n::I18n,
+    i18n::{I18n, UiLanguage},
     receive, sources,
     store::{
         self, DetailConflict, DetailField, DetailRefresh, PriceTotals, SavedPrices, SavedSet,
@@ -43,6 +43,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use brand::FontSize;
 use sets_view::SetSort;
 use summary_icons::{Badge, Icons};
 
@@ -52,9 +53,11 @@ const NOTE_ID: &str = "card-note";
 const FACTION_ID: &str = "card-faction";
 const GALLERY_ID: &str = "card-gallery";
 const TILE_ART_HEIGHT: f32 = 210.0;
-const FILTER_SIZE: u32 = 13;
+const FILTER_SIZE: f32 = 13.0;
 const FILTER_PADDING: [u16; 2] = [5, 8];
 const APPEARANCE_SETTING: &str = "appearance";
+const UI_LANGUAGE_SETTING: &str = "ui-language";
+const FONT_SIZE_SETTING: &str = "font-size";
 
 trait OptionalChild<'a> {
     fn push_maybe(self, child: Option<impl Into<Element<'a, Message>>>) -> Self;
@@ -287,12 +290,13 @@ type FilterPicker<'a, K> =
     iced::widget::PickList<'a, Choice<K>, Vec<Choice<K>>, Choice<K>, Message>;
 
 fn filter_picker<'a, K: Clone + Eq + 'a>(
+    font: FontSize,
     choices: Vec<Choice<K>>,
     selected: Option<Choice<K>>,
     select: impl Fn(Choice<K>) -> Message + 'a,
 ) -> FilterPicker<'a, K> {
     pick_list(choices, selected, select)
-        .text_size(FILTER_SIZE)
+        .text_size(font.scale(FILTER_SIZE))
         .text_shaping(text::Shaping::Advanced)
         .padding(FILTER_PADDING)
 }
@@ -405,6 +409,8 @@ enum Message {
     ConfirmDiscard,
     CopyQty(Entry, bool),
     SetAppearance(Appearance),
+    SetUiLanguage(UiLanguage),
+    SetFontSize(FontSize),
     Settings(desktop_settings::Action),
     TogglePrices(bool),
     Prices(Result<Option<PriceCheck>, String>),
@@ -457,6 +463,7 @@ enum DetailPanel {
 
 struct App {
     l: I18n,
+    font: FontSize,
     db: Option<Store>,
     db_path: PathBuf,
     cache: PathBuf,
@@ -565,7 +572,16 @@ impl App {
             .unwrap_or_default();
         let (settings, start_mcp) = desktop_settings::Settings::open(db.as_ref(), &db_path);
         let mut app = Self {
-            l: I18n::default(),
+            l: I18n::new(
+                s(UI_LANGUAGE_SETTING)
+                    .as_deref()
+                    .map(UiLanguage::from_setting)
+                    .unwrap_or_default(),
+            ),
+            font: s(FONT_SIZE_SETTING)
+                .as_deref()
+                .map(FontSize::from_setting)
+                .unwrap_or_default(),
             db,
             db_path,
             cache,
@@ -1865,6 +1881,35 @@ impl App {
                     }
                 }
             }
+            Message::SetUiLanguage(language) => {
+                if self.l.ui_language() != language {
+                    if self.db.as_ref().is_some_and(|db| {
+                        db.set_setting(UI_LANGUAGE_SETTING, language.code()).is_ok()
+                    }) {
+                        self.l = I18n::new(language);
+                        if self.notice == Some("ui-language-save-error") {
+                            self.notice = None;
+                        }
+                    } else {
+                        self.notice = Some("ui-language-save-error");
+                    }
+                }
+            }
+            Message::SetFontSize(size) => {
+                if self.font != size {
+                    if self.db.as_ref().is_some_and(|db| {
+                        db.set_setting(FONT_SIZE_SETTING, &size.base().to_string())
+                            .is_ok()
+                    }) {
+                        self.font = size;
+                        if self.notice == Some("font-size-save-error") {
+                            self.notice = None;
+                        }
+                    } else {
+                        self.notice = Some("font-size-save-error");
+                    }
+                }
+            }
             Message::Settings(action) => {
                 let imported = matches!(
                     action,
@@ -2093,7 +2138,7 @@ impl App {
     }
 
     fn action(&self, key: &str, msg: Message) -> iced::widget::Button<'_, Message> {
-        button(text(self.l.t(key)).size(14))
+        button(self.font.at(14.0, self.l.t(key)))
             .on_press(msg)
             .padding([9, 14])
     }
@@ -2119,7 +2164,7 @@ impl App {
 
     fn nav_tab(&self, key: &str, section: View, active: View) -> Element<'_, Message> {
         // Reserve the same space in every tab so switching sections doesn't move the labels.
-        let label = container(text(self.l.t(key)).size(14)).padding(iced::padding::bottom(5));
+        let label = container(self.font.at(14.0, self.l.t(key))).padding(iced::padding::bottom(5));
         let mut content = stack![label];
         if section == active {
             let underline = rule::horizontal(2).style(|theme: &Theme| rule::Style {
@@ -2157,7 +2202,7 @@ impl App {
                 .style(button::text)
                 .padding(8)
                 .on_press(Message::SetAppearance(next)),
-            text(self.l.t(label)).size(13),
+            self.font.at(13.0, self.l.t(label)),
             tooltip::Position::Bottom,
         )
         .gap(5)
@@ -2172,7 +2217,9 @@ impl App {
         row![
             row![
                 brand::header_logo(),
-                text(self.l.t("app-name")).font(brand::TITLE_FONT).size(24)
+                self.font
+                    .at(24.0, self.l.t("app-name"))
+                    .font(brand::TITLE_FONT)
             ]
             .spacing(9)
             .align_y(Alignment::Center),
@@ -2210,15 +2257,18 @@ impl App {
             View::Settings => self.settings(),
             View::About => self.panel(
                 "about",
-                column![text(self.l.t("about-body")), text(self.l.t("about-data"))]
-                    .spacing(14)
-                    .into(),
+                column![
+                    self.font.text(self.l.t("about-body")),
+                    self.font.text(self.l.t("about-data"))
+                ]
+                .spacing(14)
+                .into(),
             ),
             View::Pair => self.pair_view(),
             View::Details => self.details(),
         };
         let notice = self.notice.map(|k| {
-            container(text(self.l.t(k)).size(14))
+            container(self.font.at(14.0, self.l.t(k)))
                 .style(container::rounded_box)
                 .padding([9, 12])
                 .width(Length::Fill)
@@ -2292,9 +2342,9 @@ impl App {
             .map(choice)
             .collect();
         let selected = choices.iter().find(|c| &c.key == set).cloned();
-        let set_picker = filter_picker(choices, selected, Message::CollectionSet)
+        let set_picker = filter_picker(self.font, choices, selected, Message::CollectionSet)
             .placeholder(self.l.t("filter-any-set"))
-            .width(151);
+            .width(self.font.scale(151.0));
         let cards = if deck.is_some() {
             self.deck_cards()
         } else {
@@ -2405,9 +2455,9 @@ impl App {
         let mut controls = row![
             text_input(&self.l.t("search-album"), &filters.query)
                 .on_input(Message::Search)
-                .size(FILTER_SIZE)
+                .size(self.font.scale(FILTER_SIZE))
                 .padding(FILTER_PADDING)
-                .width(205)
+                .width(self.font.scale(205.0))
         ]
         .spacing(7)
         .align_y(Alignment::Center);
@@ -2418,7 +2468,7 @@ impl App {
         if options.is_empty() && types.is_empty() {
             if show_refresh {
                 context = context
-                    .push(text(self.l.t("filter-refresh-help")).size(FILTER_SIZE))
+                    .push(self.font.at(FILTER_SIZE, self.l.t("filter-refresh-help")))
                     .push(self.refresh_details_button(None));
             }
         } else {
@@ -2499,11 +2549,12 @@ impl App {
             .collect();
         controls = controls.push(
             filter_picker(
+                self.font,
                 options,
                 Some(choice(filters.faction.clone())),
                 Message::Faction,
             )
-            .width(125),
+            .width(self.font.scale(125.0)),
         );
         controls = controls
             .push(self.gallery_language_picker(filters))
@@ -2514,10 +2565,10 @@ impl App {
                 .find(|a| normalize(&a.name) == *key)
                 .map_or(key, |a| &a.name);
             context = context.push(
-                button(
-                    text(self.fmt("filter-artist-chip", &[("artist", artist.clone())]))
-                        .size(FILTER_SIZE),
-                )
+                button(self.font.at(
+                    FILTER_SIZE,
+                    self.fmt("filter-artist-chip", &[("artist", artist.clone())]),
+                ))
                 .padding(FILTER_PADDING)
                 .style(button::secondary)
                 .on_press(Message::ClearArtist),
@@ -2528,12 +2579,15 @@ impl App {
             args.set("count", i64::try_from(result_count).unwrap_or(i64::MAX));
             context = context
                 .push(
-                    button(text(self.l.t("filter-clear")).size(FILTER_SIZE))
+                    button(self.font.at(FILTER_SIZE, self.l.t("filter-clear")))
                         .padding(FILTER_PADDING)
                         .style(button::text)
                         .on_press(Message::ClearFilters),
                 )
-                .push(text(self.l.format("filter-results", Some(&args))).size(FILTER_SIZE));
+                .push(
+                    self.font
+                        .at(FILTER_SIZE, self.l.format("filter-results", Some(&args))),
+                );
         }
         column![controls.wrap()]
             .push_maybe((active || show_refresh).then(|| context.wrap()))
@@ -2557,6 +2611,7 @@ impl App {
             },
             select,
             &self.summary_icons,
+            self.font.scale(FILTER_SIZE),
         )
     }
 
@@ -2590,7 +2645,12 @@ impl App {
         .into_iter()
         .map(choice)
         .collect();
-        filter_picker(options, Some(choice(selected)), Message::GallerySort)
+        filter_picker(
+            self.font,
+            options,
+            Some(choice(selected)),
+            Message::GallerySort,
+        )
     }
 
     fn gallery_language_picker(&self, filters: &Filters) -> FilterPicker<'_, Option<String>> {
@@ -2624,7 +2684,8 @@ impl App {
             .collect::<Vec<_>>();
         options.sort_by(|a, b| (&a.label, &a.key).cmp(&(&b.label, &b.key)));
         options.insert(0, choice(None));
-        filter_picker(options, Some(selected), Message::GalleryLanguage).width(138)
+        filter_picker(self.font, options, Some(selected), Message::GalleryLanguage)
+            .width(self.font.scale(138.0))
     }
 
     fn collection_breakdown(&self, summary: &CollectionSummary) -> Element<'_, Message> {
@@ -2751,14 +2812,18 @@ impl App {
                     .width(15)
                     .height(15)
                     .opacity(if count == 0 { 0.72 } else { 1.0 });
-                let label = text(self.l.format("summary-count", Some(&args))).size(13);
+                let label = self
+                    .font
+                    .text(self.l.format("summary-count", Some(&args)))
+                    .size(self.font.scale(13.0));
                 let chip = container(row![glyph, label].spacing(5).align_y(Alignment::Center))
                     .padding([3, 7])
                     .style(container::rounded_box);
                 row.push(
                     tooltip(
                         chip,
-                        text(self.l.format("summary-bucket", Some(&args))).size(13),
+                        self.font
+                            .at(13.0, self.l.format("summary-bucket", Some(&args))),
                         tooltip::Position::Bottom,
                     )
                     .gap(5)
@@ -2768,7 +2833,7 @@ impl App {
                 )
             });
         column![
-            text(self.l.t(title)).size(12),
+            self.font.at(12.0, self.l.t(title)),
             counts.wrap().vertical_spacing(5),
         ]
         .spacing(4)
@@ -2789,13 +2854,16 @@ impl App {
                 args.set("category", label);
                 args.set("count", copies);
                 row.push(
-                    container(text(self.l.format("summary-bucket", Some(&args))).size(13))
-                        .padding([3, 7])
-                        .style(container::rounded_box),
+                    container(
+                        self.font
+                            .at(13.0, self.l.format("summary-bucket", Some(&args))),
+                    )
+                    .padding([3, 7])
+                    .style(container::rounded_box),
                 )
             });
         column![
-            text(self.l.t("summary-by-language")).size(12),
+            self.font.at(12.0, self.l.t("summary-by-language")),
             chips.wrap().vertical_spacing(5),
         ]
         .spacing(4)
@@ -2823,7 +2891,7 @@ impl App {
             self.summary_counts(summary)
                 .into_iter()
                 .chain(value)
-                .map(|fact| text(fact).size(14).into()),
+                .map(|fact| self.font.at(14.0, fact).into()),
         )
         .spacing(14)
         .wrap()
@@ -2887,11 +2955,12 @@ impl App {
         let value = self.set_value_label(c);
         let hero = row![
             column![
-                text(self.l.t("local-album")).size(12),
-                text(self.set_label_with_year(c))
+                self.font.at(12.0, self.l.t("local-album")),
+                self.font
+                    .text(self.set_label_with_year(c))
                     .font(brand::TITLE_FONT)
                     .shaping(text::Shaping::Advanced)
-                    .size(37),
+                    .size(self.font.scale(37.0)),
                 self.summary_facts(&self.summary, value),
             ]
             .spacing(4),
@@ -2945,13 +3014,15 @@ impl App {
         if count == 0 {
             container(
                 column![
-                    text(self.l.t(if active {
-                        "filter-empty"
-                    } else {
-                        "empty-library"
-                    }))
-                    .size(24),
-                    text(self.l.t(if active {
+                    self.font.at(
+                        24.0,
+                        self.l.t(if active {
+                            "filter-empty"
+                        } else {
+                            "empty-library"
+                        })
+                    ),
+                    self.font.text(self.l.t(if active {
                         "filter-empty-body"
                     } else {
                         empty_body
@@ -3000,7 +3071,7 @@ impl App {
                     || self.l.t("no-card-art"),
                     |n| self.fmt("card-number", &[("number", n.to_owned())]),
                 );
-                container(text(label).size(27))
+                container(self.font.at(27.0, label))
                     .style(container::rounded_box)
                     .height(height)
                     .width(height * 0.72)
@@ -3021,9 +3092,9 @@ impl App {
     fn copy_badge(&self, quantity: u32) -> Element<'_, Message> {
         tooltip(
             container(
-                text(self.format_count("tile-copy-quantity", quantity))
+                self.font
+                    .at(19.0, self.format_count("tile-copy-quantity", quantity))
                     .font(brand::TITLE_FONT)
-                    .size(19)
                     .line_height(1.0),
             )
             .padding([5, 9])
@@ -3041,7 +3112,7 @@ impl App {
                     ..Default::default()
                 }
             }),
-            text(self.count(quantity)).size(13),
+            self.font.at(13.0, self.count(quantity)),
             tooltip::Position::Bottom,
         )
         .gap(5)
@@ -3062,9 +3133,9 @@ impl App {
             ..
         } = card;
         let mut heading = row![
-            text(name)
+            self.font
+                .text(name)
                 .font(brand::TITLE_FONT)
-                .size(16)
                 .line_height(1.15)
                 .width(Length::Fill)
         ]
@@ -3101,9 +3172,9 @@ impl App {
             .marketplace_id
             .and_then(|id| self.prices.quote(id, finish));
         let captions = Column::new()
-            .push_maybe(collection.then(|| text(self.set_label_with_year(catalog)).size(12)))
+            .push_maybe(collection.then(|| self.font.at(12.0, self.set_label_with_year(catalog))))
             .push_maybe(quote.map(|(cents, date)| self.tile_price(cents, date)))
-            .push_maybe(reference_art.then(|| text(self.l.t("tile-reference-art")).size(12)))
+            .push_maybe(reference_art.then(|| self.font.at(12.0, self.l.t("tile-reference-art"))))
             .spacing(2);
         // Fit the art after laying out the heading and captions so a narrow
         // tile with a wrapped name cannot hide the price or artwork label.
@@ -3128,8 +3199,11 @@ impl App {
 
     fn tile_price(&self, cents: i64, date: &str) -> Element<'_, Message> {
         tooltip(
-            text(self.price_label(cents)).size(11),
-            text(self.fmt("price-trend-date", &[("date", date.to_owned())])).size(12),
+            self.font.at(11.0, self.price_label(cents)),
+            self.font.at(
+                12.0,
+                self.fmt("price-trend-date", &[("date", date.to_owned())]),
+            ),
             tooltip::Position::Bottom,
         )
         .gap(5)
@@ -3160,7 +3234,7 @@ impl App {
                         ..Default::default()
                     }
                 }),
-            text(self.l.t(label)).size(13),
+            self.font.at(13.0, self.l.t(label)),
             tooltip::Position::Right,
         )
         .gap(5)
@@ -3184,7 +3258,7 @@ impl App {
         let rows = costs.iter().enumerate().map(|(i, &cost)| {
             let mut chips = Row::new().align_y(Alignment::Center).spacing(2);
             if i > 0 {
-                chips = chips.push(text("//").size(11));
+                chips = chips.push(self.font.at(11.0, "//"));
             }
             for symbol in cost
                 .strip_prefix('{')
@@ -3200,9 +3274,9 @@ impl App {
                 } else {
                     chips = chips.push(
                         container(
-                            text(symbol)
+                            self.font
+                                .at(11.0, symbol)
                                 .font(brand::TITLE_FONT)
-                                .size(11)
                                 .line_height(1.0),
                         )
                         .width(if symbol.len() == 1 {
@@ -3229,10 +3303,10 @@ impl App {
                     .align_x(Alignment::End)
                     .spacing(2),
                 column![
-                    text(self.l.t("detail-mana-cost"))
-                        .font(brand::TITLE_FONT)
-                        .size(13),
-                    text(costs.join(" // ")).size(13),
+                    self.font
+                        .at(13.0, self.l.t("detail-mana-cost"))
+                        .font(brand::TITLE_FONT),
+                    self.font.at(13.0, costs.join(" // ")),
                 ],
                 tooltip::Position::Bottom,
             )
@@ -3250,7 +3324,7 @@ impl App {
             container(glyph)
                 .padding([4, 6])
                 .style(container::rounded_box),
-            text(self.l.t(label)).size(13),
+            self.font.at(13.0, self.l.t(label)),
             tooltip::Position::Bottom,
         )
         .gap(5)
@@ -3261,7 +3335,7 @@ impl App {
     }
 
     fn section_title(&self, key: &str) -> iced::widget::Text<'_> {
-        text(self.l.t(key)).font(brand::TITLE_FONT).size(28)
+        self.font.at(28.0, self.l.t(key)).font(brand::TITLE_FONT)
     }
 
     fn panel<'a>(&'a self, key: &str, body: Element<'a, Message>) -> Element<'a, Message> {
@@ -3335,7 +3409,7 @@ impl App {
             return self.panel(
                 "draft-title",
                 column![
-                    text(self.l.t("discard-title")).size(24),
+                    self.font.at(24.0, self.l.t("discard-title")),
                     row![
                         self.action("keep-editing", Message::KeepEditing),
                         self.quiet("discard-batch", Message::ConfirmDiscard)
@@ -3354,9 +3428,12 @@ impl App {
             .find(|c| c.key == self.draft_finish)
             .cloned();
         let controls = row![
-            pick_list(langs, lang, Message::Language).width(183),
-            pick_list(finishes, finish, Message::Finish).width(113),
+            pick_list(langs, lang, Message::Language)
+                .text_size(self.font.base())
+                .width(self.font.scale(183.0)),
+            pick_list(finishes, finish, Message::Finish).text_size(self.font.base()),
             text_input(&self.l.t("search-draft"), &self.draft_query)
+                .size(self.font.base())
                 .id(QUERY_ID)
                 .on_input(Message::Query)
                 .on_submit(Message::SubmitQuery)
@@ -3370,7 +3447,7 @@ impl App {
             .take(6)
             .fold(Column::new().spacing(4), |c, p| {
                 c.push(
-                    button(text(self.draft_caption(p)).size(14))
+                    button(self.font.at(14.0, self.draft_caption(p)))
                         .on_press(Message::Choose(p.id.clone()))
                         .style(button::secondary)
                         .padding([6, 9]),
@@ -3393,13 +3470,16 @@ impl App {
                 c.push(
                     container(
                         row![
-                            text(self.draft_caption(card)).size(14).width(Length::Fill),
+                            self.font
+                                .at(14.0, self.draft_caption(card))
+                                .width(Length::Fill),
                             text_input(&self.l.t("language"), &e.language)
+                                .size(self.font.base())
                                 .on_input(move |value| Message::DraftLanguage(i, value))
                                 .width(95),
                             pick_list(allowed, finish, move |p| Message::DraftFinish(i, p))
-                                .width(95),
-                            text(e.quantity.to_string()).size(14),
+                                .text_size(self.font.base()),
+                            self.font.at(14.0, e.quantity.to_string()),
                             self.quiet("copy-remove", Message::DraftQty(i, false)),
                             self.quiet("copy-add", Message::DraftQty(i, true)),
                             self.quiet("row-remove", Message::Remove(i))
@@ -3413,22 +3493,23 @@ impl App {
             });
         self.panel(
             "draft-title",
-            column![text(self.l.t("draft-body")).size(14), controls]
+            column![self.font.at(14.0, self.l.t("draft-body")), controls]
                 .push_maybe(self.deck_target_picker())
                 .push_maybe((self.draft_lang == "@other").then(|| {
                     text_input(&self.l.t("enter-language"), &self.custom_lang)
+                        .size(self.font.base())
                         .on_input(Message::CustomLanguage)
                         .padding(8)
                 }))
                 .push(choices)
                 .push(if self.draft.is_empty() {
-                    Element::from(text(self.l.t("draft-empty")))
+                    Element::from(self.font.text(self.l.t("draft-empty")))
                 } else {
                     Element::from(scrollable(draft).height(Length::Fill))
                 })
                 .push(
                     row![
-                        button(text(self.l.t("save-batch")))
+                        button(self.font.text(self.l.t("save-batch")))
                             .padding([9, 14])
                             .on_press_maybe(
                                 (!self.draft.is_empty() && self.deck_target_is_available())
@@ -3463,7 +3544,7 @@ impl App {
                 (!self.loading && self.db.is_some() && self.catalog.is_some())
                     .then_some(Message::RefreshCardDetails(printing)),
             ),
-            container(text(self.l.t(label)).size(13))
+            container(self.font.at(13.0, self.l.t(label)))
                 .padding([5, 8])
                 .style(container::rounded_box),
             tooltip::Position::Bottom,
@@ -3623,8 +3704,9 @@ impl App {
                 shown = true;
                 facts = facts.push(
                     column![
-                        text(self.l.t(Self::detail_field_label(field))).size(12),
-                        text(value).size(14).shaping(text::Shaping::Advanced),
+                        self.font
+                            .at(12.0, self.l.t(Self::detail_field_label(field))),
+                        self.font.at(14.0, value).shaping(text::Shaping::Advanced),
                     ]
                     .spacing(1),
                 );
@@ -3632,9 +3714,9 @@ impl App {
         }
         shown.then(|| {
             column![
-                text(self.l.t("detail-classification"))
-                    .font(brand::TITLE_FONT)
-                    .size(18),
+                self.font
+                    .at(18.0, self.l.t("detail-classification"))
+                    .font(brand::TITLE_FONT),
                 facts,
             ]
             .spacing(5)
@@ -3727,16 +3809,23 @@ impl App {
             let old = &conflict.previous;
             let new = &conflict.proposed;
             let mut fields = column![
-                text(old.display_name()).size(19),
-                text(self.printing_caption(&review.fetched.name, old, Some(&old.lang))).size(13),
+                self.font.at(19.0, old.display_name()),
+                self.font.at(
+                    13.0,
+                    self.printing_caption(&review.fetched.name, old, Some(&old.lang))
+                ),
             ]
             .spacing(6);
             for &field in &conflict.fields {
                 let label = Self::detail_field_label(field);
-                fields = fields.push(text(self.l.t(label)).size(14)).push(
+                fields = fields.push(self.font.at(14.0, self.l.t(label))).push(
                     row![
-                        text(self.detail_value(old, field)).width(Length::Fill),
-                        text(self.detail_value(new, field)).width(Length::Fill),
+                        self.font
+                            .text(self.detail_value(old, field))
+                            .width(Length::Fill),
+                        self.font
+                            .text(self.detail_value(new, field))
+                            .width(Length::Fill),
                     ]
                     .spacing(18),
                 );
@@ -3750,18 +3839,26 @@ impl App {
         let more = (review.conflicts.len() > PREVIEW).then(|| {
             let mut preview = FluentArgs::new();
             preview.set("count", u32::try_from(PREVIEW).unwrap_or(u32::MAX));
-            text(self.l.format("filter-refresh-preview", Some(&preview))).size(13)
+            self.font.at(
+                13.0,
+                self.l.format("filter-refresh-preview", Some(&preview)),
+            )
         });
         let body = column![
-            text(self.l.t("filter-refresh-review-title")).size(28),
-            text(self.l.format("filter-refresh-review-body", Some(&args))),
+            self.font.at(28.0, self.l.t("filter-refresh-review-title")),
+            self.font
+                .text(self.l.format("filter-refresh-review-body", Some(&args))),
         ]
         .push_maybe(more)
         .push(
             container(
                 row![
-                    text(self.l.t("filter-refresh-saved-column")).width(Length::Fill),
-                    text(self.l.t("filter-refresh-source-column")).width(Length::Fill),
+                    self.font
+                        .text(self.l.t("filter-refresh-saved-column"))
+                        .width(Length::Fill),
+                    self.font
+                        .text(self.l.t("filter-refresh-source-column"))
+                        .width(Length::Fill),
                 ]
                 .spacing(18),
             )
@@ -3785,26 +3882,73 @@ impl App {
             .into()
     }
 
-    fn settings(&self) -> Element<'_, Message> {
+    fn appearance_settings(&self) -> Element<'_, Message> {
+        let language_choice = |key: UiLanguage| Choice {
+            key,
+            label: key.autonym().into(),
+        };
+        let ui_language = pick_list(
+            UiLanguage::OPTIONS.map(language_choice),
+            Some(language_choice(self.l.ui_language())),
+            |choice| Message::SetUiLanguage(choice.key),
+        )
+        .text_size(self.font.base());
         let appearances = Appearance::OPTIONS.map(|option| option.choice(&self.l));
         let appearance = pick_list(
             appearances,
             Some(self.appearance.choice(&self.l)),
             |choice: Choice<Appearance>| Message::SetAppearance(choice.key),
-        );
+        )
+        .text_size(self.font.base());
+        let step = |increase, symbol, label| {
+            tooltip(
+                button(self.font.text(symbol))
+                    .style(button::secondary)
+                    .on_press_maybe(self.font.step(increase).map(Message::SetFontSize)),
+                self.font.text(self.l.t(label)),
+                tooltip::Position::Top,
+            )
+        };
+        let font_size = row![
+            step(false, "−", "font-size-decrease"),
+            self.font.text(self.font.base().to_string()),
+            step(true, "+", "font-size-increase"),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let field = |key, control: Element<'static, Message>| {
+            column![self.font.text(self.l.t(key)), control].spacing(4)
+        };
+        self.settings_section(
+            "appearance",
+            row![
+                field("ui-language", ui_language.into()),
+                field("theme-label", appearance.into()),
+                field("font-size", font_size.into()),
+            ]
+            .spacing(22)
+            .wrap()
+            .vertical_spacing(12),
+        )
+    }
+
+    fn settings(&self) -> Element<'_, Message> {
         let prices = column![
             toggler(self.prices_on)
+                .text_size(self.font.base())
                 .label(self.l.t("price-toggle"))
                 .on_toggle(Message::TogglePrices),
-            text(self.l.t("price-explainer")).size(15),
-            text(self.l.t(if self.prices_loading {
-                "price-loading"
-            } else if self.prices_on {
-                "price-view"
-            } else {
-                "price-off"
-            }))
-            .size(14),
+            self.font.at(15.0, self.l.t("price-explainer")),
+            self.font.at(
+                14.0,
+                self.l.t(if self.prices_loading {
+                    "price-loading"
+                } else if self.prices_on {
+                    "price-view"
+                } else {
+                    "price-off"
+                })
+            ),
         ]
         .spacing(8);
         let mut card_data = row![].spacing(8).align_y(Alignment::Center);
@@ -3815,24 +3959,24 @@ impl App {
         {
             card_data = card_data
                 .push(self.refresh_details_button(None))
-                .push(text(self.l.t("card-data-settings")).size(15));
+                .push(self.font.at(15.0, self.l.t("card-data-settings")));
         } else {
-            card_data = card_data.push(text(self.l.t("card-data-no-set")).size(15));
+            card_data = card_data.push(self.font.at(15.0, self.l.t("card-data-no-set")));
         }
         let available = self.db.is_some();
         let body = column![
-            text(self.l.t("settings-subtitle")).size(16),
-            self.settings_section("appearance", appearance),
+            self.font.text(self.l.t("settings-subtitle")),
+            self.appearance_settings(),
             self.settings_section(
                 "csv-heading",
                 self.settings
-                    .csv_view(&self.l, available)
+                    .csv_view(&self.l, self.font, available)
                     .map(Message::Settings)
             ),
             self.settings_section(
                 "mcp-heading",
                 self.settings
-                    .mcp_view(&self.l, available)
+                    .mcp_view(&self.l, self.font, available)
                     .map(Message::Settings)
             ),
             self.settings_section("pricing", prices),
@@ -3853,7 +3997,7 @@ impl App {
         content: impl Into<Element<'a, Message>>,
     ) -> Element<'a, Message> {
         column![
-            text(self.l.t(label)).font(brand::TITLE_FONT).size(22),
+            self.font.at(22.0, self.l.t(label)).font(brand::TITLE_FONT),
             content.into(),
         ]
         .spacing(8)
@@ -3864,7 +4008,7 @@ impl App {
         let control: Element<'_, Message> = if let Some(qr) = &self.qr {
             column![
                 iced::widget::image(qr.clone()).width(268).height(268),
-                text(self.l.t("pair-expires")).size(14),
+                self.font.at(14.0, self.l.t("pair-expires")),
                 self.action("stop-receive", Message::StopPair)
             ]
             .spacing(14)
@@ -3876,8 +4020,9 @@ impl App {
                     self.address.clone(),
                     Message::Address
                 )
+                .text_size(self.font.base())
                 .width(180),
-                button(text(self.l.t("start-receive")))
+                button(self.font.text(self.l.t("start-receive")))
                     .padding(10)
                     .on_press_maybe(
                         (self.address.is_some() && !self.pairing_busy)
@@ -3889,26 +4034,35 @@ impl App {
         };
         self.panel(
             "pair-title",
-            column![text(self.l.t("pair-help")), control]
+            column![self.font.text(self.l.t("pair-help")), control]
                 .spacing(18)
                 .into(),
         )
     }
 
     fn oracle_view<'a>(&'a self, p: &'a Printing) -> Element<'a, Message> {
-        let header = column![text(self.l.t("oracle-heading")).size(13)].spacing(8);
+        let header = column![self.font.at(13.0, self.l.t("oracle-heading"))].spacing(8);
         let body = match p.oracle_text.as_deref() {
-            None => header.push(text(self.l.t("oracle-not-cached")).size(14)),
-            Some([]) => header.push(text(self.l.t("oracle-empty")).size(14)),
+            None => header.push(self.font.at(14.0, self.l.t("oracle-not-cached"))),
+            Some([]) => header.push(self.font.at(14.0, self.l.t("oracle-empty"))),
             Some(sections) => {
                 let contents = sections.iter().fold(header, |c, section| {
                     let body = Column::new()
-                        .push_maybe(section.heading.as_ref().map(|name| text(name).size(15)))
-                        .push(oracle_text::view(&section.text, &self.summary_icons))
+                        .push_maybe(
+                            section
+                                .heading
+                                .as_ref()
+                                .map(|name| self.font.at(15.0, name)),
+                        )
+                        .push(oracle_text::view(
+                            &section.text,
+                            &self.summary_icons,
+                            self.font,
+                        ))
                         .spacing(4);
                     c.push(body)
                 });
-                contents.push(text(self.l.t("oracle-source")).size(12))
+                contents.push(self.font.at(12.0, self.l.t("oracle-source")))
             }
         };
         container(body)
@@ -3939,7 +4093,7 @@ impl App {
         }
         (!credits.is_empty()).then(|| {
             rich_text(credits)
-                .size(13)
+                .size(self.font.scale(13.0))
                 .on_link_click(Message::BrowseArtist)
                 .into()
         })
@@ -3984,14 +4138,20 @@ impl App {
     }
 
     fn price_label(&self, cents: i64) -> String {
-        let amount = format!("{}.{:02}", cents / 100, cents % 100);
+        let amount = format!(
+            "{}{}{:02}",
+            cents / 100,
+            self.l.decimal_separator(),
+            cents % 100
+        );
         self.fmt("price-eur", &[("amount", amount)])
     }
 
     fn trend_quote_view(&self, cents: i64, date: &str) -> Element<'_, Message> {
         column![
-            text(self.price_label(cents)).size(23),
-            text(self.fmt("price-trend-date", &[("date", date.into())])).size(11),
+            self.font.at(23.0, self.price_label(cents)),
+            self.font
+                .at(11.0, self.fmt("price-trend-date", &[("date", date.into())])),
         ]
         .spacing(2)
         .into()
@@ -4021,7 +4181,7 @@ impl App {
     }
 
     fn card_actions_button(&self) -> Element<'_, Message> {
-        let trigger = button(text(self.l.t("detail-actions-symbol")).size(20))
+        let trigger = button(self.font.at(20.0, self.l.t("detail-actions-symbol")))
             .style(button::secondary)
             .padding([3, 10])
             .height(34)
@@ -4031,7 +4191,7 @@ impl App {
         }
         tooltip(
             trigger,
-            text(self.l.t("detail-actions")).size(13),
+            self.font.at(13.0, self.l.t("detail-actions")),
             tooltip::Position::Bottom,
         )
         .gap(5)
@@ -4061,7 +4221,7 @@ impl App {
                 can_edit_faction.then(|| action("faction-input", Message::OpenCustomFaction)),
             )
             .push_maybe(can_refresh_price.then(|| {
-                button(text(self.l.t("price-refresh-action")).size(14))
+                button(self.font.at(14.0, self.l.t("price-refresh-action")))
                     .style(button::text)
                     .width(Length::Fill)
                     .padding([7, 12])
@@ -4090,16 +4250,16 @@ impl App {
             let original = self.detail_note.as_deref().unwrap_or_default();
             return Some(
                 column![
-                    text(self.l.t("note-label")).size(13),
+                    self.font.at(13.0, self.l.t("note-label")),
                     text_editor(content)
                         .id(NOTE_ID)
                         .placeholder(self.l.t("note-placeholder"))
                         .on_action(Message::EditCardNote)
                         .height(100)
-                        .size(15)
+                        .size(self.font.scale(15.0))
                         .padding(8),
                     row![
-                        button(text(self.l.t("note-save")).size(14))
+                        button(self.font.at(14.0, self.l.t("note-save")))
                             .padding([8, 12])
                             .on_press_maybe(
                                 (content.text().trim() != original)
@@ -4116,9 +4276,9 @@ impl App {
         }
         self.detail_note.as_ref().map(|note| {
             column![
-                text(self.l.t("note-label")).size(12),
-                text(note)
-                    .size(15)
+                self.font.at(12.0, self.l.t("note-label")),
+                self.font
+                    .at(15.0, note)
                     .width(Length::Fill)
                     .shaping(text::Shaping::Advanced),
             ]
@@ -4135,11 +4295,12 @@ impl App {
             column![
                 row![
                     text_input(&self.l.t("faction-input"), draft)
+                        .size(self.font.base())
                         .id(FACTION_ID)
                         .on_input(Message::FactionLabel)
                         .padding(8)
                         .width(230),
-                    button(text(self.l.t("faction-save")).size(14))
+                    button(self.font.at(14.0, self.l.t("faction-save")))
                         .padding([8, 12])
                         .on_press_maybe(
                             (draft.trim() != self.custom_faction(c, card))
@@ -4149,7 +4310,7 @@ impl App {
                 ]
                 .spacing(8)
                 .wrap(),
-                text(self.l.t("faction-hint")).size(13),
+                self.font.at(13.0, self.l.t("faction-hint")),
             ]
             .spacing(4)
             .into(),
@@ -4182,14 +4343,14 @@ impl App {
             .align_y(Alignment::Center);
         if self.detail_finish == "foil" {
             tags = tags.push(
-                container(text(self.l.t("foil")).size(13))
+                container(self.font.at(13.0, self.l.t("foil")))
                     .padding([4, 8])
                     .style(container::rounded_box),
             );
         }
         let tags = factions.fold(tags, |row, label| {
             row.push(
-                container(text(label.to_owned()).size(13))
+                container(self.font.at(13.0, label.to_owned()))
                     .padding([4, 8])
                     .style(container::rounded_box),
             )
@@ -4200,10 +4361,11 @@ impl App {
             p.display_name()
         };
         let mut title = row![
-            text(name)
+            self.font
+                .text(name)
                 .font(brand::TITLE_FONT)
                 .shaping(text::Shaping::Advanced)
-                .size(30)
+                .size(self.font.scale(30.0))
                 .width(Length::Fill)
         ]
         .spacing(10)
@@ -4229,11 +4391,12 @@ impl App {
         };
         let details = column![
             title,
-            text(self.printing_caption(&c.name, p, caption_language)),
+            self.font
+                .text(self.printing_caption(&c.name, p, caption_language)),
         ]
         .push_maybe(
             p.is_manual()
-                .then(|| text(self.l.t("manual-card-details")).size(13)),
+                .then(|| self.font.at(13.0, self.l.t("manual-card-details"))),
         )
         .push_maybe(
             (printing_rarity_badge(p).is_some()
@@ -4247,9 +4410,9 @@ impl App {
         let copies_view = copies.into_iter().fold(details, |c, e| {
             let mut quantity = Row::new().spacing(10).align_y(Alignment::Center);
             if single_language.is_none() {
-                quantity = quantity.push(text(self.l.language(&e.language)));
+                quantity = quantity.push(self.font.text(self.l.language(&e.language)));
             }
-            let quantity = quantity.push(text(self.count(e.quantity)));
+            let quantity = quantity.push(self.font.text(self.count(e.quantity)));
             let quantity = if self.detail_back == View::Deck {
                 quantity.push(self.quiet(
                     "deck-detach",
@@ -4286,11 +4449,13 @@ impl App {
         )]
         .push_maybe(self.art_credit(p))
         .push_maybe(show_image_language.then(|| {
-            text(self.fmt(
-                "representative-image",
-                &[("language", self.l.language(&p.lang))],
-            ))
-            .size(12)
+            self.font.at(
+                12.0,
+                self.fmt(
+                    "representative-image",
+                    &[("language", self.l.language(&p.lang))],
+                ),
+            )
         }))
         .spacing(7)
         .width(270)
@@ -5448,6 +5613,115 @@ mod tests {
 
         assert_eq!(open(false).theme().palette().background, light);
         assert_eq!(open(true).theme().palette().background, dark);
+        Ok(())
+    }
+
+    #[test]
+    fn appearance_font_size_changes_labels_and_headings_and_survives_restart() -> anyhow::Result<()>
+    {
+        use anyhow::Context;
+        use iced::{
+            Size,
+            advanced::{
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+        };
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("collection.sqlite3");
+        let open = || App::open_at(path.clone(), dir.path().join("art"), false).0;
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let fields = |app: &App| -> anyhow::Result<(f32, f32)> {
+            let mut view = app.view();
+            let mut tree = Tree::new(view.as_widget());
+            let widget = view.as_widget_mut();
+            let node = widget.layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(1080.0, 770.0)),
+            );
+            let mut visible = VisibleText::default();
+            widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
+            let heading = visible.0.get("Appearance").context("appearance heading")?;
+            let next_section = visible
+                .0
+                .get("Collection data")
+                .context("collection data")?;
+            for name in ["Interface language", "Theme", "Base font size"] {
+                let label = visible.0.get(name).context(name)?;
+                assert!(heading.y < label.y && label.y < next_section.y);
+            }
+            Ok((
+                heading.height,
+                visible
+                    .0
+                    .get("Base font size")
+                    .context("font control")?
+                    .height,
+            ))
+        };
+        let mut app = open();
+        let _ = app.update(Message::View(View::Settings));
+        let normal = fields(&app)?;
+        let _ = app.update(Message::SetFontSize(FontSize::from_setting("20")));
+        let large = fields(&app)?;
+        assert!(large.0 > normal.0 && large.1 > normal.1);
+        drop(app);
+
+        let mut app = open();
+        let _ = app.update(Message::View(View::Settings));
+        assert_eq!(fields(&app)?, large);
+        let _ = app.update(Message::SetFontSize(FontSize::from_setting("14")));
+        let small = fields(&app)?;
+        assert!(small.0 < normal.0 && small.1 < normal.1);
+        Ok(())
+    }
+
+    #[test]
+    fn interface_language_switches_in_place_without_changing_card_languages() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("collection.sqlite3");
+        let cache = dir.path().join("images");
+        let open = || App::open_at(path.clone(), cache.clone(), false).0;
+        let mut db = Store::open(&path)?;
+        db.set_setting("batch-language", "ja")?;
+        db.add_manual_cards(
+            uuid::Uuid::new_v4(),
+            &[sleeveleaf::catalog::ManualCard {
+                name: "Paper Lantern".into(),
+                language: "de".into(),
+                quantity: 1,
+                ..Default::default()
+            }],
+        )?;
+
+        let mut app = open();
+        assert_eq!(app.l.t("collection"), "Collection");
+        let _ = app.update(Message::View(View::Settings));
+        let _ = app.update(Message::SetUiLanguage(UiLanguage::German));
+        assert_eq!(app.l.t("settings"), "Einstellungen");
+        assert_eq!(app.view, View::Settings);
+        let _ = app.update(Message::SetUiLanguage(UiLanguage::Russian));
+        assert_eq!(app.l.t("settings"), "Настройки");
+        assert!(app.price_label(123).contains("1,23"));
+        drop(app);
+
+        let app = open();
+        assert_eq!(app.l.t("collection"), "Коллекция");
+        assert_eq!(app.copies[0].language, "de");
+        assert_eq!(db.setting("batch-language")?.as_deref(), Some("ja"));
+        drop(app);
+
+        db.set_setting(UI_LANGUAGE_SETTING, "unsupported")?;
+        assert_eq!(open().l.t("collection"), "Collection");
         Ok(())
     }
 

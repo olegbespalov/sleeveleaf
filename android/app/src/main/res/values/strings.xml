@@ -2,6 +2,10 @@
 <resources>
     <string name="app_name">Sleeveleaf Scanner</string>
     <string name="tagline">Capture on your phone. Collect on your computer.</string>
+    <string name="ui_language">Interface language · %1$s</string>
+    <string name="ui_lang_en" translatable="false">English</string>
+    <string name="ui_lang_de" translatable="false">Deutsch</string>
+    <string name="ui_lang_ru" translatable="false">Русский</string>
     <string name="intro">On your computer, open Receive from Android. Pair once to load a set, then scan cards offline. Reopen receiving when you are ready to send.</string>
     <string name="pair">Pair with computer</string>
     <string name="pair_title">Scan the pairing code</string>

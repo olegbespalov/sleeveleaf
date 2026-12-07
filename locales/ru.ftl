@@ -1,0 +1,372 @@
+app-name = Sleeveleaf
+collection = Коллекция
+sets = Выпуски
+decks = Колоды
+deck-name = Название колоды
+deck-create = Создать колоду
+decks-empty = Колод пока нет. Создайте колоду, чтобы собрать в ней карты из коллекции.
+deck-empty = Эта колода пуста. Добавьте новые карты или выберите экземпляры из коллекции.
+deck-no-sets = Нет выпусков
+deck-sets = Выпуски · { $sets }
+deck-add-target = Колода (необязательно)
+deck-no-target = Без колоды
+deck-target-removed = Колода удалена
+deck-attach = Добавить в колоду…
+deck-detach = Убрать из колоды
+deck-rename = Переименовать
+deck-save-name = Сохранить название
+deck-delete = Удалить колоду
+deck-delete-help = Удалить эту колоду? Все её карты останутся в коллекции.
+deck-create-error = Не удалось создать колоду. Проверьте название и попробуйте ещё раз.
+deck-rename-error = Не удалось переименовать колоду. Проверьте, что название допустимо и ещё не занято.
+deck-edit-error = Не удалось изменить колоду. Возможно, она или выбранные экземпляры больше не существуют.
+deck-updated = Колода обновлена.
+local-album = ВАША ЛОКАЛЬНАЯ КОЛЛЕКЦИЯ
+welcome-title = Добавьте первую карту
+welcome-body = Найдите карту, которая у вас есть.
+printing-search = Название карты
+printing-search-action = Найти
+printing-search-loading = Поиск бумажных изданий…
+printing-search-empty = Бумажные издания не найдены. Попробуйте другое название.
+printing-search-error = Не удалось найти карты. Проверьте подключение и попробуйте ещё раз.
+set-caption = { $set } ({ $code })
+manual-add = Добавить вручную
+manual-help = Введите известные данные. Подключение к интернету не требуется.
+manual-set-code = Код выпуска (необязательно)
+manual-set-name = Название выпуска (необязательно)
+manual-number = Коллекционный номер (необязательно)
+manual-save-error = Карта не сохранена. Проверьте название, код выпуска, язык и количество.
+manual-card-details = Добавлено вручную
+no-card-art = Нет изображения карты
+printing-prev = Предыдущая страница
+printing-next = Следующая страница
+printing-quantity = Количество
+printing-change = Выбрать другое издание
+printing-save = Добавить в коллекцию
+printing-saved = Карта добавлена в коллекцию.
+printing-save-error = Карта не сохранена. Проверьте отделку и количество и попробуйте ещё раз.
+printing-price-unavailable = Для этой отделки нет сохранённой цены Cardmarket Trend
+set-code = Код выпуска (например, DSK)
+open-set = Открыть выпуск
+sets-empty = Сохранённых выпусков пока нет. Введите код выпуска или добавьте карту в коллекцию.
+sets-sort-label = Сортировать по
+sets-sort-name = Название выпуска
+sets-sort-newest = Сначала новые
+sets-sort-oldest = Сначала старые
+sets-sort-most-complete = Сначала более полные
+sets-sort-least-complete = Сначала менее полные
+sets-size-unknown = Размер выпуска неизвестен
+sets-owned-cards = В коллекции: { $owned }
+sets-progress-cards = { $owned } из { $total } карт
+sets-progress-percent = { $amount } %
+sets-progress-tiny = <0,1 %
+sets-progress-nearly-full = >99,9 %
+loading-set = Поиск бумажных изданий на всех доступных языках…
+load-set-error = Не удалось загрузить выпуск. Проверьте код и подключение и попробуйте ещё раз.
+link-invalid = Недействительная ссылка Sleeveleaf.
+link-not-found = Этого выпуска или карты с такой отделкой нет в вашей локальной коллекции.
+link-busy = Завершите или закройте текущую операцию, затем снова откройте ссылку Sleeveleaf.
+about = О программе
+about-body = Sleeveleaf — неофициальный фанатский проект, разрешённый правилами использования фанатского контента. Wizards не одобряла и не поддерживает проект. Часть использованных материалов принадлежит Wizards of the Coast. © Wizards of the Coast LLC.
+about-data = Сведения о картах и изображения предоставляет Scryfall. Оценки в евро доступны через Cardmarket.
+settings = Настройки
+settings-subtitle = Выберите язык и оформление интерфейса, управляйте файлами коллекции и подключайте локальные инструменты.
+ui-language = Язык интерфейса
+ui-language-save-error = Не удалось сохранить язык интерфейса.
+csv-heading = Данные коллекции
+csv-explainer = Экспортируйте всю коллекцию или добавьте экземпляры из CSV-файла Sleeveleaf. Колоды, заметки, цены и сохранённые сведения о картах не включены.
+csv-import = Импортировать CSV…
+csv-export = Экспортировать CSV…
+csv-file-type = Файлы CSV
+csv-confirm = Добавить экземпляры
+csv-working = Обработка CSV-файла коллекции…
+csv-review = Добавить экземпляры из CSV? Экземпляров: { $copies }, строк: { $rows }. Имеющиеся экземпляры останутся, а количество совпадающих позиций сложится.
+csv-imported = Импорт из CSV завершён. Добавлено экземпляров: { $copies }, обработано строк: { $rows }.
+csv-exported = Экспорт в CSV завершён. Экземпляров: { $copies }, строк: { $rows }.
+csv-empty = В этом CSV-файле нет экземпляров.
+csv-header-error = Названия столбцов CSV не соответствуют формату Sleeveleaf. Экспортируйте файл, чтобы увидеть нужный формат.
+csv-row-error = Не удалось обработать запись, начинающуюся на строке { $line }. Ни одного экземпляра не добавлено.
+csv-size-error = Размер CSV-файла превышает 32 МиБ.
+csv-read-error = Не удалось прочитать CSV-файл.
+csv-import-error = Не удалось импортировать коллекцию. Ни одного экземпляра не добавлено.
+csv-export-error = Не удалось сохранить CSV-файл коллекции.
+mcp-heading = Доступ для агентов (MCP)
+mcp-help = Доверенный MCP-клиент может просматривать и добавлять карты и управлять колодами на этом компьютере, пока Sleeveleaf открыт.
+mcp-toggle = Включить локальный HTTP-сервер
+mcp-port = Порт
+mcp-apply-port = Применить порт
+mcp-off = HTTP-сервер выключен.
+mcp-copy-endpoint = Копировать URL
+mcp-copy-token = Копировать токен
+mcp-bearer-help = Для подключения укажите токен Bearer в MCP-клиенте.
+mcp-invalid-port = Введите номер порта от 1 до 65535.
+mcp-port-in-use = Этот порт уже занят. Выберите другой.
+mcp-start-error = Не удалось запустить MCP-сервер на этом порту.
+mcp-save-error = Не удалось сохранить настройку MCP.
+mcp-stopped = MCP-сервер остановился. Примените порт, чтобы запустить его снова.
+appearance = Оформление
+theme-label = Тема
+font-size = Базовый размер шрифта
+font-size-decrease = Уменьшить шрифт
+font-size-increase = Увеличить шрифт
+font-size-save-error = Не удалось сохранить размер шрифта.
+theme-system = Системное
+theme-light = Светлое
+theme-dark = Тёмное
+theme-switch-light = Переключиться на светлую тему
+theme-switch-dark = Переключиться на тёмную тему
+theme-save-error = Тема изменена, но сохранить настройку не удалось.
+card-data = Данные карт
+card-data-settings = Обновите сведения о сохранённых картах текущего выпуска.
+card-data-no-set = Откройте выпуск с картами из каталога, чтобы обновить их сведения.
+detail-artists = Иллюстрация
+detail-release-year = Год выпуска
+detail-oracle-text = Текст Oracle на английском
+detail-mana-cost = Мана-стоимость
+detail-no-mana-cost = Нет мана-стоимости
+detail-classification = Свойства карты
+detail-oracle-id = Идентификатор карты в Oracle
+detail-mana-value = Мана-ценность
+detail-color-identity = Цветовая принадлежность в Commander
+detail-keywords = Ключевые слова
+detail-type-lines = Строки типов по сторонам
+detail-print-treatment = Особенности издания
+detail-print-layout = Компоновка
+detail-print-set-type = Тип выпуска
+detail-print-frame = Рамка
+detail-print-border = Край карты
+detail-print-frame-effects = Эффекты рамки
+detail-print-full-art = Иллюстрация на всю карту
+detail-print-promo = Промокарта
+detail-print-promo-types = Типы промокарт
+detail-print-reprint = Переиздание
+detail-metadata-yes = Да
+detail-metadata-no = Нет
+detail-metadata-none = Нет
+detail-metadata-pair = { $label } — { $value }
+detail-rarity = Редкость
+detail-colors = Цвета
+detail-factions = Фракции по каталогу
+detail-types = Типы карты
+artist-credit-face = { $artist } ({ $face })
+art-credit-separator = { " – " }
+art-artist-separator = { " · " }
+oracle-heading = ТЕКСТ ORACLE · АНГЛИЙСКИЙ
+oracle-source = Текст правил из Scryfall
+oracle-not-cached = Для этой карты нет сохранённого текста правил на английском.
+oracle-empty = У этой карты нет текста правил.
+close = Закрыть
+back = Назад
+empty-library = Здесь пока ничего нет.
+empty-collection-body = Нажмите «Добавить карты», чтобы сохранить имеющиеся у вас карты.
+filter-any-set = Все выпуски
+filter-no-set = Без выпуска
+tile-copy-quantity = { $count }
+set-name-year = { $name } · { $year }
+tile-reference-art = Справочное изображение
+search-album = Название или коллекционный номер
+sort-recent = Недавно добавленные
+sort-number = Коллекционный номер
+sort-name = По названию
+sort-price-asc = Сначала дешевле
+sort-price-desc = Сначала дороже
+sort-quantity-asc = Сначала меньше экземпляров
+sort-quantity-desc = Сначала больше экземпляров
+filter-any-rarity = Любая редкость
+filter-tokens = Фишки
+badge-token = Фишка
+filter-any-type = Любой тип
+filter-any-color = Любой цвет
+filter-any-faction = Любая фракция
+filter-any-language = Любой язык
+filter-no-faction = Без фракции
+filter-artist-chip = { $artist } ×
+color-white = Белый
+color-blue = Синий
+color-black = Чёрный
+color-red = Красный
+color-green = Зелёный
+color-multicolor = Многоцветный
+color-colorless = Бесцветный
+detail-actions = Действия с картой
+detail-actions-symbol = ⋯
+detail-cancel = Отмена
+note-label = Заметка
+note-add = Добавить заметку
+note-edit = Изменить заметку
+note-placeholder = Напишите заметку…
+note-save = Сохранить заметку
+note-load-error = Не удалось загрузить заметку.
+note-save-error = Не удалось сохранить заметку.
+faction-input = Своя фракция
+faction-save = Сохранить фракцию
+faction-hint = Заменяет фракцию из каталога для всех языков и вариантов отделки этой карты. Очистите поле и сохраните, чтобы вернуть значение из каталога.
+faction-saved = Фракция сохранена.
+faction-save-error = Не удалось сохранить фракцию.
+filter-instant-or-sorcery = Мгновенное заклинание или волшебство
+filter-clear = Сбросить фильтры
+filter-results =
+    { $count ->
+        [one] { $count } подходящая карта
+        [few] { $count } подходящие карты
+        [many] { $count } подходящих карт
+       *[other] { $count } подходящей карты
+    }
+filter-empty = Нет карт, подходящих под эти фильтры.
+filter-empty-body = Измените условия или сбросьте фильтры.
+filter-refresh = Обновить данные карты
+filter-refresh-set = Обновить данные карт выпуска
+filter-refresh-help = Обновите выпуск, чтобы загрузить сведения о картах.
+filter-refreshing = Обновление сведений о картах…
+filter-refresh-done = Сведения о картах обновлены. Коллекция не изменилась.
+filter-refresh-current = Новых сведений о картах нет. Коллекция не изменилась.
+filter-refresh-kept = Сохранённые значения оставлены. Где возможно, недостающие данные дополнены из Scryfall.
+filter-refresh-error = Не удалось обновить сведения о картах. Коллекция не изменилась.
+filter-refresh-review-title = Заменить сохранённые сведения о картах?
+filter-refresh-review-body =
+    { $count ->
+        [one] В Scryfall отличаются данные для { $count } издания.
+        [few] В Scryfall отличаются данные для { $count } изданий.
+        [many] В Scryfall отличаются данные для { $count } изданий.
+       *[other] В Scryfall отличаются данные для { $count } издания.
+    } Недостающие сведения уже добавлены. Можно заменить остальные различия или оставить сохранённые данные. В обоих случаях ваши экземпляры не изменятся.
+filter-refresh-preview = Количество изданий в предпросмотре: { $count }. При замене будут учтены все различия, в том числе не показанные здесь.
+filter-refresh-saved-column = Сохранённое значение
+filter-refresh-source-column = Значение из Scryfall
+filter-refresh-keep = Оставить сохранённые значения
+filter-refresh-replace = Заменить сохранённые значения
+rarity-common = Обычная
+rarity-uncommon = Необычная
+rarity-rare = Редкая
+rarity-mythic = Мифическая
+rarity-special = Особая
+rarity-bonus = Бонусная
+type-artifact = Артефакт
+type-battle = Битва
+type-conspiracy = Заговор
+type-creature = Существо
+type-dungeon = Подземелье
+type-enchantment = Чары
+type-instant = Мгновенное заклинание
+type-kindred = Родственный
+type-land = Земля
+type-phenomenon = Явление
+type-plane = Мир
+type-planeswalker = Planeswalker
+type-scheme = Замысел
+type-sorcery = Волшебство
+type-vanguard = Авангард
+search-draft = Введите название или коллекционный номер
+add-cards = Добавить карты
+receive-android = Принять с Android
+summary-unique-total =
+    { $count ->
+        [one] { $count } уникальная карта
+        [few] { $count } уникальные карты
+        [many] { $count } уникальных карт
+       *[other] { $count } уникальной карты
+    }
+summary-copy-total =
+    { $count ->
+        [one] Всего { $count } экземпляр
+        [few] Всего { $count } экземпляра
+        [many] Всего { $count } экземпляров
+       *[other] Всего { $count } экземпляра
+    }
+summary-foil-total =
+    { $count ->
+        [one] { $count } фольгированная карта
+        [few] { $count } фольгированные карты
+        [many] { $count } фольгированных карт
+       *[other] { $count } фольгированной карты
+    }
+summary-value = Сохранённая оценка { $price }
+summary-value-partial = Сохранённая оценка { $price } · есть цена для { $priced } из { $total } экз.
+summary-value-unavailable = Нет сохранённых цен
+summary-by-type = ПО ТИПАМ
+summary-by-rarity = ПО РЕДКОСТИ
+summary-by-rarity-and-tokens = ПО РЕДКОСТИ И ФИШКАМ
+summary-by-color = ПО ЦВЕТАМ
+summary-by-language = ПО ЯЗЫКАМ
+summary-spells = Мгновенные заклинания и волшебство
+summary-unknown-type = Неизвестный тип
+summary-unknown-rarity = Неизвестная редкость
+summary-unknown-color = Неизвестный цвет
+summary-count = { $count }
+summary-bucket = { $category } · { $count }
+card-number = #{ $number }
+copy-count =
+    { $count ->
+        [one] { $count } экземпляр
+        [few] { $count } экземпляра
+        [many] { $count } экземпляров
+       *[other] { $count } экземпляра
+    }
+draft-title = Добавить несколько карт
+draft-body = Выберите язык и отделку. Если найдено точное совпадение, нажмите Enter, чтобы добавить карту. Проверьте список перед сохранением.
+draft-empty = Список пока пуст.
+draft-language = Язык карт
+language = Язык
+finish = Отделка
+other-language = Другой язык…
+enter-language = Введите язык, на котором напечатана карта
+nonfoil = Без фольги
+foil = Фольга
+etched = Травлёная фольга
+finish-not-available = Выберите доступную отделку для этого издания.
+save-batch = Сохранить список
+discard-batch = Отменить добавление
+keep-editing = Продолжить
+discard-title = Отменить добавление карт из списка?
+draft-added = Карта добавлена в список.
+draft-choose = Выберите нужный коллекционный номер.
+draft-no-matches = В этом выпуске нет подходящих карт.
+batch-saved = Карты из списка сохранены в альбоме.
+batch-error = Список не сохранён. Проверьте язык, отделку и количество.
+row-remove = Удалить
+more = Загрузить ещё
+copy-add = +1
+copy-remove = −1
+representative-image = Язык изображения: { $language }
+pricing = Цены Cardmarket
+price-toggle = Синхронизировать цены Cardmarket
+price-explainer = По умолчанию выключено. Если включить, Sleeveleaf будет читать ежедневный открытый прайс-лист, пока приложение работает. Оценки учитывают издание и отделку, но не язык и состояние.
+price-loading = Обновление цен…
+price-error = Не удалось обновить цены. Сохранённые цены не изменились.
+price-success = Прайс-лист обновлён.
+price-refresh-action = Обновить цену
+price-refresh-throttled = Цены недавно проверялись или Cardmarket попросил подождать. Показаны сохранённые цены, если они есть.
+price-refresh-current = Сохранённый прайс-лист Cardmarket уже актуален.
+price-product-unmatched = На Cardmarket не найден товар для этого издания.
+price-eur = { $amount } €
+price-trend-date = Cardmarket Trend · { $date }
+price-view = Cardmarket Trend
+price-off = Синхронизация выключена. Сохранённые цены остаются.
+pair-title = Принять с Android
+pair-help = Запустите приём на этом компьютере, затем отсканируйте код в Sleeveleaf на телефоне в той же локальной сети.
+pair-expires = Код действует до 10 минут. Если закрыть этот экран, приём прекратится.
+pair-unavailable = Не удалось запустить приём. Подключите компьютер к частной локальной сети и попробуйте ещё раз.
+pair-ended = Сеанс приёма завершён.
+start-receive = Начать приём
+stop-receive = Остановить приём
+android-received = Карты из списка на Android сохранены.
+storage-error = Не удалось открыть или обновить локальную коллекцию.
+unavailable = Недоступно
+lang-en = Английский
+lang-de = Немецкий
+lang-fr = Французский
+lang-es = Испанский
+lang-it = Итальянский
+lang-pt = Португальский
+lang-ja = Японский
+lang-ko = Корейский
+lang-ru = Русский
+lang-zhs = Китайский упрощённый
+lang-zht = Китайский традиционный
+lang-he = Иврит
+lang-la = Латынь
+lang-grc = Древнегреческий
+lang-ar = Арабский
+lang-sa = Санскрит
+lang-ph = Фирексийский
+lang-qya = Квенья

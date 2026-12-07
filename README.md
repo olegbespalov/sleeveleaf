@@ -19,6 +19,9 @@ On Linux a working Wayland or X11 desktop is required. Click the sun or moon
 next to **Settings** to switch between light and dark. Sleeveleaf remembers
 your choice. Choose **System** under **Settings → Appearance** to use the
 desktop preference detected at startup.
+The same **Appearance** section lets you choose the interface language and
+adjust the base font size from 14 to 20 (default 16). Headings, labels, and
+inputs scale together without zooming the card artwork.
 
 1. On the first screen, search by card name. Find the printing by set,
    collector number, and language. Results include icons for known rarity,
@@ -421,11 +424,18 @@ same submission returns the same acknowledgement without increasing counts.
 
 ## Localization
 
-The default application language is English. Desktop strings live in
-`locales/en.ftl` and support per-message fallback to English. Android
-uses default Compose string and plural resources under `android/app/src/main/res/values`.
-The language of a card is independent of the UI language and remains unchanged
-when a translation is added. Never localize data keys or network fields.
+English is the first-launch language. On desktop, open **Settings →
+Appearance → Interface language**. In the Android scanner, use **Interface
+language** on the main screen.
+Choose English, Deutsch, or Русский. The choice applies immediately and is
+remembered separately on each device. On Android 13 and later, it is also
+available in Android's per-app language settings.
+
+Desktop strings use Fluent catalogs in `locales/` with per-message fallback
+to English. Android uses string and plural resources in `values`, `values-de`,
+and `values-ru`. The interface language does not change card names, Oracle text,
+owned languages, or search and scanner matching. Data keys and network fields
+are not localized.
 
 ## Verification
 

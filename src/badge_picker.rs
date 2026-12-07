@@ -1,7 +1,7 @@
 //! An icon-and-label picker for gallery filters with shared badges.
 //! Iced's text-only PickList cannot display image badges.
 
-use crate::{Badge, Choice, FILTER_PADDING, FILTER_SIZE, Icons, Message};
+use crate::{Badge, Choice, FILTER_PADDING, Icons, Message};
 use iced::{
     Element, Event, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
@@ -25,6 +25,7 @@ pub fn picker<K: Copy + Eq>(
     describe: impl Fn(K) -> (String, Badge),
     on_select: impl Fn(Choice<K>) -> Message,
     icons: &Icons,
+    text_size: f32,
 ) -> Element<'static, Message> {
     let (selected_label, selected_badge) = describe(selected);
     let options: Vec<_> = keys.into_iter().map(|key| (key, describe(key))).collect();
@@ -43,12 +44,12 @@ pub fn picker<K: Copy + Eq>(
         .and_then(|index| options.get(index + 1))
         .map(message);
     let anchor = button(
-        row_content(selected_label.clone(), selected_badge, icons).push(
+        row_content(selected_label.clone(), selected_badge, icons, text_size).push(
             row![
                 space::horizontal(),
                 label_widget(Renderer::ARROW_DOWN_ICON)
                     .font(Renderer::ICON_FONT)
-                    .size(FILTER_SIZE),
+                    .size(text_size),
             ]
             .align_y(alignment::Vertical::Center),
         ),
@@ -75,7 +76,7 @@ pub fn picker<K: Copy + Eq>(
 
     let list = column(options.iter().map(|option @ (key, (label, badge))| {
         let active = *key == selected;
-        button(row_content(label.clone(), *badge, icons))
+        button(row_content(label.clone(), *badge, icons, text_size))
             .width(Length::Fill)
             .padding(FILTER_PADDING)
             .style(move |theme, status| {
@@ -111,6 +112,7 @@ pub fn picker<K: Copy + Eq>(
         menu: menu.into(),
         previous,
         next,
+        text_size,
     })
 }
 
@@ -118,11 +120,12 @@ fn row_content<T: 'static>(
     label: String,
     badge: Badge,
     icons: &Icons,
+    text_size: f32,
 ) -> iced::widget::Row<'static, T> {
     row![
         image(icons.get(badge)).width(ICON).height(ICON),
         label_widget(label)
-            .size(FILTER_SIZE)
+            .size(text_size)
             .shaping(text::Shaping::Advanced),
     ]
     .spacing(GAP)
@@ -135,6 +138,7 @@ struct Picker {
     menu: Element<'static, Message>,
     previous: Option<Message>,
     next: Option<Message>,
+    text_size: f32,
 }
 
 #[derive(Default)]
@@ -143,12 +147,12 @@ struct State {
     menu: Option<Tree>,
     modifiers: keyboard::Modifiers,
 }
-fn label(content: &str, font: iced::Font, bounds: Size) -> text::Text<&str> {
+fn label(content: &str, font: iced::Font, bounds: Size, size: f32) -> text::Text<&str> {
     text::Text {
         content,
         bounds,
         font,
-        size: Pixels(FILTER_SIZE as f32),
+        size: Pixels(size),
         line_height: text::LineHeight::default(),
         align_x: text::Alignment::Left,
         align_y: alignment::Vertical::Center,
@@ -196,8 +200,13 @@ impl Widget<Message, Theme, Renderer> for Picker {
         limits: &layout::Limits,
     ) -> layout::Node {
         let measure = |value, font| {
-            <Renderer as text::Renderer>::Paragraph::with_text(label(value, font, Size::INFINITE))
-                .min_width()
+            <Renderer as text::Renderer>::Paragraph::with_text(label(
+                value,
+                font,
+                Size::INFINITE,
+                self.text_size,
+            ))
+            .min_width()
         };
         let width = self.labels.iter().fold(0.0_f32, |width, name| {
             width.max(measure(name, renderer.default_font()))

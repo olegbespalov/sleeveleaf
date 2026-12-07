@@ -2,24 +2,60 @@ use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use unic_langid::LanguageIdentifier;
 
 const ENGLISH: &str = include_str!("../locales/en.ftl");
+const GERMAN: &str = include_str!("../locales/de.ftl");
+const RUSSIAN: &str = include_str!("../locales/ru.ftl");
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UiLanguage {
+    #[default]
+    English,
+    German,
+    Russian,
+}
+
+impl UiLanguage {
+    pub const OPTIONS: [Self; 3] = [Self::English, Self::German, Self::Russian];
+
+    pub fn from_setting(value: &str) -> Self {
+        Self::OPTIONS
+            .into_iter()
+            .find(|language| language.code() == value)
+            .unwrap_or_default()
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::German => "de",
+            Self::Russian => "ru",
+        }
+    }
+
+    // Keep the choices recognizable even when the current UI language is unfamiliar.
+    pub fn autonym(self) -> &'static str {
+        match self {
+            Self::English => "English",
+            Self::German => "Deutsch",
+            Self::Russian => "Русский",
+        }
+    }
+}
 
 pub struct I18n {
+    ui_language: UiLanguage,
     english: FluentBundle<FluentResource>,
     translation: Option<FluentBundle<FluentResource>>,
 }
 
 impl Default for I18n {
     fn default() -> Self {
-        Self {
-            english: bundle("en", ENGLISH),
-            translation: None,
-        }
+        Self::new(UiLanguage::default())
     }
 }
 
 #[expect(
     clippy::expect_used,
-    reason = "Production uses only the bundled English catalog, validated by tests"
+    reason = "Only bundled locale identifiers and catalogs validated by tests are used"
 )]
 fn bundle(locale: &str, data: &str) -> FluentBundle<FluentResource> {
     let id: LanguageIdentifier = locale.parse().expect("valid locale identifier");
@@ -31,6 +67,30 @@ fn bundle(locale: &str, data: &str) -> FluentBundle<FluentResource> {
 }
 
 impl I18n {
+    pub fn new(ui_language: UiLanguage) -> Self {
+        let translation = match ui_language {
+            UiLanguage::English => None,
+            UiLanguage::German => Some(bundle(ui_language.code(), GERMAN)),
+            UiLanguage::Russian => Some(bundle(ui_language.code(), RUSSIAN)),
+        };
+        Self {
+            ui_language,
+            english: bundle(UiLanguage::English.code(), ENGLISH),
+            translation,
+        }
+    }
+
+    pub fn ui_language(&self) -> UiLanguage {
+        self.ui_language
+    }
+
+    pub fn decimal_separator(&self) -> char {
+        match self.ui_language {
+            UiLanguage::English => '.',
+            UiLanguage::German | UiLanguage::Russian => ',',
+        }
+    }
+
     pub fn t(&self, key: &str) -> String {
         self.format(key, None)
     }
@@ -111,5 +171,45 @@ mod tests {
                 .format("copy-count", Some(&args))
                 .ends_with("copies")
         );
+    }
+
+    #[test]
+    fn bundled_translations_cover_every_english_message() {
+        let keys = ENGLISH.lines().filter_map(|line| {
+            line.split_once(" =")
+                .map(|(key, _)| key)
+                .filter(|key| !key.contains(char::is_whitespace))
+        });
+        for language in [UiLanguage::German, UiLanguage::Russian] {
+            let l = I18n::new(language);
+            let translation = l.translation.as_ref().unwrap();
+            for key in keys.clone() {
+                assert!(
+                    translation
+                        .get_message(key)
+                        .and_then(|m| m.value())
+                        .is_some(),
+                    "missing translation for {key} in {language:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn translation_uses_its_own_plural_rules() {
+        let german = I18n::new(UiLanguage::German);
+        let russian = I18n::new(UiLanguage::Russian);
+        let copies = |language: &I18n, count: u32| {
+            let mut args = FluentArgs::new();
+            args.set("count", count);
+            language
+                .format("copy-count", Some(&args))
+                .replace(['\u{2068}', '\u{2069}'], "")
+        };
+        assert_eq!(copies(&german, 1), "1 Exemplar");
+        assert_eq!(copies(&german, 2), "2 Exemplare");
+        assert_eq!(copies(&russian, 21), "21 экземпляр");
+        assert_eq!(copies(&russian, 22), "22 экземпляра");
+        assert_eq!(copies(&russian, 25), "25 экземпляров");
     }
 }

@@ -48,6 +48,19 @@ class DeviceTest {
         }
     }
 
+    @Test fun selectedLanguageUsesLocalizedStringsAndPluralRules() {
+        val german = UiLocalization.localizedContext(context, UiLanguage.German).resources
+        assertEquals("Karte scannen", german.getString(R.string.scan))
+        assertEquals("1 Karte bereit", german.getQuantityString(R.plurals.draft_count, 1, 1))
+        assertEquals("3 Karten bereit", german.getQuantityString(R.plurals.draft_count, 3, 3))
+
+        val russian = UiLocalization.localizedContext(context, UiLanguage.Russian).resources
+        assertEquals("Сканировать карту", russian.getString(R.string.scan))
+        for ((count, label) in listOf(21 to "карта готова", 22 to "карты готовы", 25 to "карт готово")) {
+            assertEquals("$count $label", russian.getQuantityString(R.plurals.draft_count, count, count))
+        }
+    }
+
     @Test fun bundledOcrReadsTheCollectorNumberOnDevice() {
         val bitmap = Bitmap.createBitmap(700, 980, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)

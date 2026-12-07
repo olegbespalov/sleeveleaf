@@ -1,5 +1,5 @@
 use crate::{
-    brand,
+    brand::{self, FontSize},
     summary_icons::{GameMark, Icons, SymbolIcon},
 };
 use iced::{
@@ -10,11 +10,10 @@ use iced::{
         widget::{Tree, tree},
     },
     alignment::Vertical,
-    widget::{self, span},
+    widget::span,
 };
 use sleeveleaf::catalog::CardColor;
 
-const TEXT_SIZE: f32 = 16.;
 const ICON_SIZE: f32 = 14.;
 type RulesParagraph = <Renderer as text::Renderer>::Paragraph;
 
@@ -105,18 +104,20 @@ fn parts(source: &str) -> Vec<Part<'_>> {
     result
 }
 
-pub fn view<'a, Message: 'a>(source: &'a str, icons: &'a Icons) -> Element<'a, Message> {
+pub fn view<'a, Message: 'a>(
+    source: &'a str,
+    icons: &'a Icons,
+    font: FontSize,
+) -> Element<'a, Message> {
     let parts = parts(source);
     if parts.iter().all(|p| matches!(p, Part::Plain(_))) {
-        return widget::text(source)
-            .size(TEXT_SIZE)
-            .width(Length::Fill)
-            .into();
+        return font.text(source).width(Length::Fill).into();
     }
     Element::new(RulesText {
         source,
         parts,
         icons,
+        font,
     })
 }
 
@@ -124,15 +125,17 @@ struct RulesText<'a> {
     source: &'a str,
     parts: Vec<Part<'a>>,
     icons: &'a Icons,
+    font: FontSize,
 }
 
 #[derive(Default)]
 struct LayoutState {
     source: String,
     paragraph: RulesParagraph,
+    font: FontSize,
 }
 
-fn shape(parts: &[Part<'_>], bounds: Size) -> RulesParagraph {
+fn shape(parts: &[Part<'_>], bounds: Size, font: FontSize) -> RulesParagraph {
     let spans: Vec<Span<'_>> = parts
         .iter()
         .map(|part| match part {
@@ -148,7 +151,7 @@ fn shape(parts: &[Part<'_>], bounds: Size) -> RulesParagraph {
     RulesParagraph::with_spans(Text {
         content: &spans,
         bounds,
-        size: Pixels(TEXT_SIZE),
+        size: Pixels::from(font.base()),
         line_height: text::LineHeight::default(),
         font: brand::BODY_FONT,
         align_x: Alignment::Default,
@@ -175,9 +178,10 @@ impl<Message> Widget<Message, Theme, Renderer> for RulesText<'_> {
         let state = tree.state.downcast_mut::<LayoutState>();
         layout::sized(limits, Length::Fill, Length::Shrink, |limits| {
             let bounds = limits.max();
-            if state.source != self.source {
+            if state.source != self.source || state.font != self.font {
                 self.source.clone_into(&mut state.source);
-                state.paragraph = shape(&self.parts, bounds);
+                state.font = self.font;
+                state.paragraph = shape(&self.parts, bounds, self.font);
             } else if state.paragraph.bounds() != bounds {
                 state.paragraph.resize(bounds);
             }
@@ -201,6 +205,7 @@ impl<Message> Widget<Message, Theme, Renderer> for RulesText<'_> {
         }
         let paragraph = &tree.state.downcast_ref::<LayoutState>().paragraph;
         renderer.fill_paragraph(paragraph, layout.position(), style.text_color, *viewport);
+        let icon_size = self.font.scale(ICON_SIZE);
         for (index, part) in self.parts.iter().enumerate() {
             if matches!(part, Part::Plain(_)) {
                 continue;
@@ -211,9 +216,9 @@ impl<Message> Widget<Message, Theme, Renderer> for RulesText<'_> {
             let center = slot.center() + Vector::new(layout.position().x, layout.position().y - 1.);
             let width = match part {
                 Part::Cost(label) if label.len() > 3 && label.is_ascii() => slot.width - 1.,
-                _ => ICON_SIZE.min(slot.width - 1.),
+                _ => icon_size.min(slot.width - 1.),
             };
-            let height = width.min(ICON_SIZE);
+            let height = width.min(icon_size);
             let bounds = Rectangle::new(
                 center - Vector::new(width / 2., height / 2.),
                 Size::new(width, height),
@@ -229,7 +234,14 @@ impl<Message> Widget<Message, Theme, Renderer> for RulesText<'_> {
                         *viewport,
                     );
                     if matches!(icon, SymbolIcon::TwoOrColor(_)) {
-                        draw_label(renderer, "2", center - Vector::new(2.7, 2.7), 7., *viewport);
+                        let offset = self.font.scale(2.7);
+                        draw_label(
+                            renderer,
+                            "2",
+                            center - Vector::new(offset, offset),
+                            self.font.scale(7.),
+                            *viewport,
+                        );
                     }
                 }
                 Part::Cost(label) => {
@@ -238,7 +250,7 @@ impl<Message> Widget<Message, Theme, Renderer> for RulesText<'_> {
                     renderer.fill_quad(
                         renderer::Quad {
                             bounds,
-                            border: iced::border::rounded(ICON_SIZE / 2.),
+                            border: iced::border::rounded(icon_size / 2.),
                             ..renderer::Quad::default()
                         },
                         Color::from_rgb8(disc[0], disc[1], disc[2]),
@@ -248,7 +260,7 @@ impl<Message> Widget<Message, Theme, Renderer> for RulesText<'_> {
                         4.. => 8.,
                         _ => 11.,
                     };
-                    draw_label(renderer, label, center, size, *viewport);
+                    draw_label(renderer, label, center, self.font.scale(size), *viewport);
                 }
             }
         }
@@ -332,8 +344,8 @@ mod tests {
             fonts.load_font(brand::TITLE_FONT_BYTES.into());
         }
         let parts = parts("{T} Sample words, then ({G}{2}).\n{Q} Another line.");
-        let narrow = shape(&parts, Size::new(115., 300.));
-        let wide = shape(&parts, Size::new(500., 300.));
+        let narrow = shape(&parts, Size::new(115., 300.), FontSize::default());
+        let wide = shape(&parts, Size::new(500., 300.), FontSize::default());
         let slot = |index| {
             narrow
                 .span_bounds(index)
