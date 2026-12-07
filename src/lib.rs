@@ -6,6 +6,7 @@ pub mod deep_link;
 pub mod i18n;
 pub mod mcp;
 pub mod pricing;
+pub mod quick_search;
 pub mod receive;
 pub mod sources;
 pub mod store;

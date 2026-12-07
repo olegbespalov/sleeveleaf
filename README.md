@@ -42,6 +42,12 @@ how much of each set you own or [enter a stack from one set](docs/collection.md#
 by collector number. Use **Decks** to group cards you already own. Removing
 a card from a deck doesn't remove it from your collection.
 
+Press **⌘K** on macOS or **Ctrl+K** on Windows and Linux anywhere in the
+desktop app to find an owned card finish, set, deck, or section. Search works
+offline and tolerates minor typos. For a specific card, try its set code
+followed by its collector number. Use the arrow keys to select a result,
+**Enter** to open it, or **Esc** to close.
+
 Go to **Settings → Appearance** to change the language, text size, or theme.
 See the [collection guide](docs/collection.md) for filters, notes,
 [CSV import and export](docs/collection.md#transfer-your-inventory-as-csv),

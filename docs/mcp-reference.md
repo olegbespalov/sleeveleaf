@@ -115,6 +115,12 @@ The `initialize` response includes workflow guidance for agent runners.
   Price sorting uses the selected source's saved per-copy quote for that row's finish,
   without a refresh. Unquoted rows come last in either direction and ties
   keep their default order. Sorting runs before pagination.
+  Add `fuzzy: true` to a collection or deck search to use the offline desktop
+  quick-search ranking. It tolerates a minor typo per word in English or cached printed
+  names, and prioritizes exact names, collector numbers, and set-code/number
+  pairs over partial and approximate names. Relevance comes first, with
+  `sort` breaking ties. Filters, finish rows and pagination still apply.
+  For example, `{"collection":true,"fuzzy":true,"query":"paepr lantern"}`.
 - **`add_cards`** writes a batch from one cached set to the collection.
   Every printing in the batch must already be saved locally. Pass the
   `set` and `printing_id` values from `search_cards`, a new UUID as

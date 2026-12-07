@@ -7,6 +7,7 @@ use crate::{
     decks::{self, DeckEdit, DeckTarget},
     deep_link::DeepLink,
     pricing::{PriceSource, SetValueSort},
+    quick_search::{CardKey, Query},
     sources::{self, CardMatch, PrintingPage},
     store::{MAX_BATCH, Receipt, SavedPrices, Store},
 };
@@ -51,6 +52,9 @@ struct SearchCards {
     set: Option<String>,
     /// Collector number, English name, or any available printed name.
     query: String,
+    /// Use the offline desktop quick-search ranking with typo tolerance for a collection or deck query.
+    /// Relevance ranks first; the requested sort breaks ties.
+    fuzzy: bool,
     scope: Scope,
     rarity: Option<Rarity>,
     /// Only catalog-confirmed physical tokens. Use instead of a rarity.
@@ -83,6 +87,7 @@ impl Default for SearchCards {
             deck: None,
             set: None,
             query: String::new(),
+            fuzzy: false,
             scope: Scope::All,
             rarity: None,
             tokens_only: false,
@@ -366,7 +371,7 @@ impl Mcp {
 
     #[tool(
         title = "Search the collection or a saved set",
-        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Owned gallery results are split by finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, exact artist name and actual owned-copy language. Returns printing IDs, owned copies, and local Sleeveleaf links to saved set albums and owned card finishes.",
+        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Use fuzzy: true with a collection or deck for typo-tolerant offline ranking. Owned gallery results are split by finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, exact artist name and actual owned-copy language. Returns printing IDs, owned copies, and local Sleeveleaf links to saved set albums and owned card finishes.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
@@ -796,6 +801,10 @@ fn set_catalog(db: &Store, code: Option<&str>) -> Result<Catalog> {
 fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
     ensure!((1..=MAX_PAGE).contains(&input.limit), "invalid page limit");
     ensure!(
+        !input.fuzzy || input.collection || input.deck.is_some(),
+        "Fuzzy search requires collection: true or a deck."
+    );
+    ensure!(
         !input.tokens_only || input.rarity.is_none(),
         "Select tokens_only or a rarity, not both."
     );
@@ -807,7 +816,11 @@ fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
     };
     let filters = Filters {
         scope: input.scope,
-        query: std::mem::take(&mut input.query),
+        query: if input.fuzzy {
+            String::new()
+        } else {
+            std::mem::take(&mut input.query)
+        },
         rarity: input.rarity,
         tokens_only: input.tokens_only,
         card_type: input.card_type,
@@ -884,6 +897,8 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
         deck,
         set,
         sort,
+        fuzzy,
+        query,
         offset,
         limit,
         ..
@@ -918,6 +933,17 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
     sort.apply(&mut matches, |row| {
         prices.as_ref()?.finish_cents(row.printing, row.finish)
     });
+    if fuzzy && !query.trim().is_empty() {
+        let query = Query::new(&query);
+        let keys = CardKey::for_rows(&matches);
+        let mut ranked: Vec<_> = matches
+            .into_iter()
+            .zip(keys)
+            .filter_map(|(row, key)| key?.rank(&query).map(|rank| (rank, row)))
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        matches = ranked.into_iter().map(|(_, row)| row).collect();
+    }
     let empty = HashMap::new();
     let mut factions_by_set = HashMap::new();
     let cards: Vec<_> = matches
@@ -1767,6 +1793,63 @@ mod tests {
                 )
                 .await?;
             assert_eq!(missing["isError"], true);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn protocol_fuzzy_collection_search_ranks_owned_finishes_offline() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut db = Store::open(&path)?;
+            let catalog = fixture::catalog();
+            db.cache_full_set(catalog.clone())?;
+            db.apply(
+                &catalog,
+                &Batch {
+                    id: Uuid::new_v4(),
+                    set: "demo".into(),
+                    entries: ["nonfoil", "foil"]
+                        .into_iter()
+                        .map(|finish| Entry {
+                            printing_id: "en-47a".into(),
+                            language: "en".into(),
+                            finish: finish.into(),
+                            quantity: 1,
+                        })
+                        .collect(),
+                },
+            )?;
+            for query in ["paepr lantern", "papierlatrne", "demo #047a"] {
+                let result = client
+                    .call(
+                        "search_cards",
+                        json!({
+                            "collection": true, "fuzzy": true, "query": query, "limit": 1,
+                            "language": "en"
+                        }),
+                    )
+                    .await?;
+                let page = &result["structuredContent"];
+                assert_eq!(page["total"], 2, "{query}");
+                assert_eq!(page["next_offset"], 1);
+                assert_eq!(page["cards"][0]["collector_number"], "47a");
+                let finish = page["cards"][0]["finish"]
+                    .as_str()
+                    .context("owned finish")?;
+                assert_eq!(
+                    page["cards"][0]["card_urls"][finish],
+                    format!("sleeveleaf://card/demo/47a/{finish}")
+                );
+            }
+            let search = |query, fuzzy| json!({"collection": true, "fuzzy": fuzzy, "query": query});
+            let ordinary = client
+                .call("search_cards", search("paepr lantern", false))
+                .await?;
+            assert_eq!(ordinary["structuredContent"]["total"], 0);
+            let missing = client
+                .call("search_cards", search("Winter Lantern", true))
+                .await?;
+            assert_eq!(missing["structuredContent"]["total"], 0);
             Ok(())
         })
     }

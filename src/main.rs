@@ -5,10 +5,11 @@ mod card_rim;
 mod card_search;
 mod decks_view;
 mod desktop_settings;
-mod font_shortcuts;
+mod desktop_shortcuts;
 #[cfg(target_os = "linux")]
 mod link_activation;
 mod oracle_text;
+mod quick_search_view;
 mod sets_view;
 mod summary_icons;
 
@@ -452,6 +453,7 @@ enum Message {
     ActivateLink(String),
     Card(card_search::Action),
     Manual(card_search::ManualAction),
+    QuickSearch(quick_search_view::Action),
     Deck(decks_view::Action),
     SetQuery(String),
     LoadAlbumCatalog,
@@ -592,6 +594,7 @@ struct App {
     set_numbers_pending: bool,
     set_numbers_retry_at: Option<Instant>,
     card_search: card_search::CardSearch,
+    quick_search: quick_search_view::Palette,
     manual_card: card_search::ManualDraft,
     manual_back: View,
     copies: Vec<Entry>,
@@ -716,6 +719,7 @@ impl App {
             set_numbers_pending: false,
             set_numbers_retry_at: None,
             card_search: card_search::CardSearch::default(),
+            quick_search: quick_search_view::Palette::default(),
             manual_card: card_search::ManualDraft::default(),
             manual_back: View::Collection,
             copies: vec![],
@@ -877,6 +881,7 @@ impl App {
         self.gallery_projection.take();
         self.update_album_summary();
         self.deck_after_reload();
+        self.rebuild_quick_search();
         true
     }
 
@@ -1386,7 +1391,11 @@ impl App {
         // invalidates them if it actually reloads the inventory snapshot.
         if !matches!(
             &message,
-            Message::Art(..) | Message::More | Message::Tick | Message::CheckInventory
+            Message::Art(..)
+                | Message::More
+                | Message::Tick
+                | Message::CheckInventory
+                | Message::QuickSearch(_)
         ) {
             self.gallery_projection.take();
         }
@@ -1411,6 +1420,7 @@ impl App {
                 return Task::batch([focus, link]);
             }
             Message::Card(action) => return self.update_card_search(action),
+            Message::QuickSearch(action) => return self.update_quick_search(action),
             Message::Manual(action) => return self.update_manual_card(action),
             Message::Deck(action) => return self.update_deck(action),
             Message::SetQuery(value) => {
@@ -1997,6 +2007,7 @@ impl App {
                         db.set_setting(UI_LANGUAGE_SETTING, language.code()).is_ok()
                     }) {
                         self.l = I18n::new(language);
+                        self.rebuild_quick_search();
                         if self.notice == Some("ui-language-save-error") {
                             self.notice = None;
                         }
@@ -2193,12 +2204,8 @@ impl App {
         Task::none()
     }
 
-    fn open_link(&mut self, uri: &str) -> Task<Message> {
-        let Some(link) = DeepLink::parse(uri) else {
-            self.notice = Some("link-invalid");
-            return Task::none();
-        };
-        if self.loading
+    fn navigation_busy(&self) -> bool {
+        self.loading
             || matches!(
                 self.view,
                 View::Draft | View::Manual | View::FindCard | View::Pair
@@ -2209,7 +2216,14 @@ impl App {
             )
             || self.refresh_review.is_some()
             || self.deck_edit_open()
-        {
+    }
+
+    fn open_link(&mut self, uri: &str) -> Task<Message> {
+        let Some(link) = DeepLink::parse(uri) else {
+            self.notice = Some("link-invalid");
+            return Task::none();
+        };
+        if self.navigation_busy() {
             self.notice = Some("link-busy");
             return Task::none();
         }
@@ -2374,7 +2388,7 @@ impl App {
     }
 
     fn desktop_view(&self) -> Element<'_, Message> {
-        font_shortcuts::wrap(self.view())
+        desktop_shortcuts::wrap(self.view(), self.quick_search_overlay())
     }
 
     fn view(&self) -> Element<'_, Message> {

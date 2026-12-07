@@ -30,6 +30,7 @@
 - Organize desktop Settings into labeled sections. CSV transfer covers the full owned inventory, not decks, notes, dates or cached catalog data. Import offline only after review, add rather than replace quantities, and save the entire file atomically. Keep the CSV contract documented.
 - Ship new or changed card-adding, search, and filtering capabilities in the local MCP tools in the same change as the desktop feature. Reuse the same collection rules, document the MCP contract, and cover the behavior through MCP tests. Keep explicit stdio startup. The optional Settings HTTP listener starts off, uses a configurable loopback port and bearer authentication, and runs only while the desktop is open. Both transports use the desktop collection.
 - Keep desktop deep links local and navigational. Set links open saved albums and card links use the set, collector number, and owned finish. Return matching links from MCP search without modifying inventory.
+- Cmd+K on macOS and Ctrl+K on Windows and Linux open offline fuzzy navigation over owned card finishes, owned sets, decks, and main sections. Rank exact names and set/collector-number pairs above approximate names. Keep remote catalog lookup out of the palette and share card ranking with the opt-in MCP collection/deck search.
 
 ## Data and synchronization
 
