@@ -3321,7 +3321,6 @@ impl App {
         quantity: Option<u32>,
     ) -> Element<'_, Message> {
         let art = self.art.get(&p.id);
-        let motion = motion.in_theme(self.appearance.dark(self.system_dark));
         let rarity = p.non_token_rarity();
         card_rim::frame(rarity, finish, motion, height, art, |height| {
             let artwork: Element<'_, Message> = if let Some(image) = art {

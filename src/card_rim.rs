@@ -13,18 +13,13 @@ const GUTTER: f32 = 6.0;
 const ART_GAP: f32 = 1.2;
 const FRAME_TIME: Duration = Duration::from_millis(32);
 const SWEEP_PERIOD: Duration = Duration::from_millis(2400);
+const PULSE_PERIOD: Duration = Duration::from_millis(3200);
+const BASE_ANGLE: f32 = 0.92;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
-    Still,
     Hover,
     Continuous,
-}
-
-impl Motion {
-    pub fn in_theme(self, dark: bool) -> Self {
-        if dark { self } else { Self::Still }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +27,7 @@ enum Tone {
     Iridescent,
     Gold,
     Silver,
+    Copper,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +41,7 @@ impl RimColors {
         let metal = match rarity {
             Some(Rarity::Rare) => Some(Tone::Gold),
             Some(Rarity::Uncommon) => Some(Tone::Silver),
+            Some(Rarity::Mythic) => Some(Tone::Copper),
             _ => None,
         };
         let foil = (finish == "foil").then_some(Tone::Iridescent);
@@ -59,8 +56,7 @@ impl RimColors {
         if dark || self.sweep == self.base {
             return base;
         }
-        // On light backgrounds, tint the fixed metallic edge instead of
-        // animating a darker layer over it.
+        // Keep a hint of foil on light metallic edges even when idle.
         let mix = |metal, tint| {
             let value = (3 * u16::from(metal) + u16::from(tint)) / 4;
             u8::try_from(value).unwrap_or(metal)
@@ -116,29 +112,45 @@ struct State {
 #[derive(Default)]
 struct Animation {
     started: Option<Instant>,
-    sweep: Option<Sweep>,
+    elapsed: Duration,
 }
 
-#[derive(Clone, Copy)]
-struct Sweep {
+struct RimPattern {
     angle: f32,
     opacity: f32,
+    stops: [f32; 5],
 }
 
 impl Animation {
     /// Returns true only while a new frame is needed.
     fn advance(&mut self, motion: Motion, now: Instant, hovered: bool) -> bool {
-        if motion == Motion::Still || (motion == Motion::Hover && !hovered) {
+        if motion == Motion::Hover && !hovered {
             *self = Self::default();
             return false;
         }
         let started = *self.started.get_or_insert(now);
-        let elapsed = now.saturating_duration_since(started);
-        self.sweep = Some(Sweep {
-            angle: 0.65 + TAU * (elapsed.as_secs_f32() / SWEEP_PERIOD.as_secs_f32()).fract(),
-            opacity: (elapsed.as_secs_f32() / 0.22).min(1.0),
-        });
+        self.elapsed = now.saturating_duration_since(started);
         true
+    }
+
+    fn accent(&self, dark: bool) -> Option<RimPattern> {
+        self.started?;
+        let elapsed = self.elapsed.as_secs_f32();
+        Some(if dark {
+            RimPattern {
+                angle: 0.65 + TAU * (elapsed / SWEEP_PERIOD.as_secs_f32()).fract(),
+                opacity: (elapsed / 0.22).min(1.0),
+                stops: [0.0, 0.12, 1.0, 0.75, 0.0],
+            }
+        } else {
+            let phase = TAU * (elapsed / PULSE_PERIOD.as_secs_f32()).fract();
+            RimPattern {
+                // Keep the colors fixed in place and vary the entire halo together.
+                angle: BASE_ANGLE,
+                opacity: 0.34 * (1.0 - phase.cos()),
+                stops: [0.65; 5],
+            }
+        })
     }
 }
 
@@ -159,7 +171,7 @@ impl<Message> canvas::Program<Message> for Rim {
                 .advance(self.motion, *now, hovered)
                 .then(|| canvas::Action::request_redraw_at(*now + FRAME_TIME))
         } else if self.motion == Motion::Hover && hovered != state.animation.started.is_some() {
-            // Mouse movement can begin a sweep even if the app is otherwise idle.
+            // Mouse movement can start the animation even if the app is otherwise idle.
             Some(canvas::Action::request_redraw())
         } else {
             None
@@ -187,25 +199,23 @@ impl<Message> canvas::Program<Message> for Rim {
             draw_rim(
                 frame,
                 outline,
-                self.colors.base_palette(dark),
+                RimPaint::Base(self.colors.base_palette(dark)),
                 dark,
-                0.92,
-                0.64,
-                false,
+                RimPattern {
+                    angle: BASE_ANGLE,
+                    opacity: if dark { 0.64 } else { 0.85 },
+                    stops: [0.48, 0.53, 0.62, 0.40, 0.58],
+                },
             );
         });
-        if self.motion != Motion::Still
-            && let Some(sweep) = state.animation.sweep
-        {
+        if let Some(accent) = state.animation.accent(dark) {
             let mut frame = canvas::Frame::new(renderer, bounds.size());
             draw_rim(
                 &mut frame,
                 outline,
-                palette(self.colors.sweep, dark),
+                RimPaint::Accent(self.colors.sweep),
                 dark,
-                sweep.angle,
-                sweep.opacity,
-                true,
+                accent,
             );
             vec![base, frame.into_geometry()]
         } else {
@@ -278,6 +288,20 @@ fn palette(tone: Tone, dark: bool) -> Palette {
             (122, 138, 152),
             (92, 109, 124),
         ],
+        (Tone::Copper, true) => [
+            (243, 108, 72),
+            (255, 142, 94),
+            (255, 204, 167),
+            (255, 173, 120),
+            (235, 93, 66),
+        ],
+        (Tone::Copper, false) => [
+            (175, 55, 33),
+            (202, 72, 39),
+            (226, 104, 55),
+            (211, 85, 44),
+            (158, 48, 30),
+        ],
     }
 }
 
@@ -286,41 +310,54 @@ fn rim_strokes(dark: bool) -> &'static [(f32, f32)] {
         // The translucent outer strokes read as a glow against a dark surface.
         &[(9.0, 0.09), (5.0, 0.20), (2.8, 0.30), (1.3, 0.78)]
     } else {
-        // On a pale surface they read as nested tinted borders. Keep only
-        // the narrow color edge.
-        &[(1.6, 0.92)]
+        // A pale surface needs a stronger, wider colored edge. Keep the
+        // outer strokes progressively softer so it still reads as a halo.
+        &[
+            (9.4, 0.13),
+            (7.8, 0.22),
+            (6.0, 0.32),
+            (4.2, 0.50),
+            (2.2, 1.0),
+        ]
     }
+}
+
+enum RimPaint {
+    Base(Palette),
+    Accent(Tone),
 }
 
 fn draw_rim(
     frame: &mut canvas::Frame,
     outline: Rectangle,
-    colors: Palette,
+    paint: RimPaint,
     dark: bool,
-    angle: f32,
-    opacity: f32,
-    sweeping: bool,
+    pattern: RimPattern,
 ) {
     let path = canvas::Path::rounded_rectangle(outline.position(), outline.size(), 4.0.into());
-    let (sin, cos) = angle.sin_cos();
+    let (sin, cos) = pattern.angle.sin_cos();
     let extent = (cos.abs() * outline.width + sin.abs() * outline.height) / 2.0;
     let center = outline.center();
     let start = Point::new(center.x - extent * cos, center.y - extent * sin);
     let end = Point::new(center.x + extent * cos, center.y + extent * sin);
-    let stops = if sweeping {
-        [0.0, 0.12, 1.0, 0.75, 0.0]
-    } else {
-        [0.48, 0.53, 0.62, 0.40, 0.58]
+    let (edge, halo) = match paint {
+        RimPaint::Base(colors) => (colors, colors),
+        // Keep the highlight bright, with enough color in the light halo.
+        RimPaint::Accent(tone) => (palette(tone, true), palette(tone, dark)),
     };
     for &(width, gain) in rim_strokes(dark) {
+        let colors = if width / 2.0 <= ART_GAP { edge } else { halo };
         let gradient = [0.0, 0.25, 0.52, 0.75, 1.0]
             .into_iter()
             .zip(colors)
-            .zip(stops)
+            .zip(pattern.stops)
             .fold(
                 canvas::gradient::Linear::new(start, end),
                 |gradient, ((at, (r, g, b)), stop)| {
-                    gradient.add_stop(at, Color::from_rgba8(r, g, b, opacity * gain * stop))
+                    gradient.add_stop(
+                        at,
+                        Color::from_rgba8(r, g, b, pattern.opacity * gain * stop),
+                    )
                 },
             );
         frame.stroke(
@@ -349,8 +386,12 @@ mod tests {
     }
 
     #[test]
-    fn rare_and_uncommon_get_metallic_rims_and_keep_the_foil_sweep() {
-        for (rarity, metal) in [(Rarity::Rare, Tone::Gold), (Rarity::Uncommon, Tone::Silver)] {
+    fn metallic_rarities_get_distinct_rims_and_keep_the_foil_sweep() {
+        for (rarity, metal) in [
+            (Rarity::Rare, Tone::Gold),
+            (Rarity::Uncommon, Tone::Silver),
+            (Rarity::Mythic, Tone::Copper),
+        ] {
             for (finish, sweep) in [
                 ("nonfoil", metal),
                 ("etched", metal),
@@ -362,12 +403,7 @@ mod tests {
                 );
             }
         }
-        for rarity in [
-            Rarity::Common,
-            Rarity::Mythic,
-            Rarity::Special,
-            Rarity::Bonus,
-        ] {
+        for rarity in [Rarity::Common, Rarity::Special, Rarity::Bonus] {
             assert_eq!(RimColors::for_card(Some(rarity), "nonfoil"), None);
             assert_eq!(
                 RimColors::for_card(Some(rarity), "foil"),
@@ -385,14 +421,18 @@ mod tests {
         let now = Instant::now();
         assert!(animation.advance(Motion::Continuous, now, false));
         assert!(animation.advance(Motion::Continuous, now + SWEEP_PERIOD * 2, false));
-        let cycle_start = animation.sweep.map(|sweep| sweep.angle);
+        let cycle_start = animation.accent(true).map(|sweep| sweep.angle);
         assert!(animation.advance(
             Motion::Continuous,
             now + SWEEP_PERIOD * 2 + SWEEP_PERIOD / 2,
             false
         ));
-        assert_ne!(animation.sweep.map(|sweep| sweep.angle), cycle_start);
-        assert!(animation.sweep.is_some_and(|sweep| sweep.opacity == 1.0));
+        assert_ne!(animation.accent(true).map(|sweep| sweep.angle), cycle_start);
+        assert!(
+            animation
+                .accent(true)
+                .is_some_and(|sweep| sweep.opacity == 1.0)
+        );
     }
 
     #[test]
@@ -401,31 +441,39 @@ mod tests {
         let now = Instant::now();
         assert!(!animation.advance(Motion::Hover, now, false));
         assert!(animation.advance(Motion::Hover, now, true));
-        let first = animation.sweep.map(|sweep| sweep.angle);
+        let first = animation.accent(true).map(|sweep| sweep.angle);
         assert!(animation.advance(Motion::Hover, now + SWEEP_PERIOD / 2, true));
-        assert_ne!(animation.sweep.map(|sweep| sweep.angle), first);
+        assert_ne!(animation.accent(true).map(|sweep| sweep.angle), first);
         assert!(!animation.advance(Motion::Hover, now + SWEEP_PERIOD, false));
-        assert!(animation.sweep.is_none());
+        assert!(animation.accent(true).is_none());
         assert!(animation.advance(Motion::Hover, now + SWEEP_PERIOD, true));
-        assert_eq!(animation.sweep.map(|sweep| sweep.angle), first);
+        assert_eq!(animation.accent(true).map(|sweep| sweep.angle), first);
     }
 
     #[test]
-    fn light_theme_stops_a_dark_theme_sweep_even_during_hover_or_details() {
+    fn light_accent_pulses_together_without_moving_around_the_outline() {
+        let mut animation = Animation::default();
         let now = Instant::now();
-        for motion in [Motion::Hover, Motion::Continuous] {
-            let mut animation = Animation::default();
-            assert!(animation.advance(motion.in_theme(true), now, true));
-            assert!(animation.sweep.is_some());
+        animation.advance(Motion::Hover, now, true);
+        let start = animation.accent(false).expect("start of pulse");
+        animation.advance(Motion::Hover, now + PULSE_PERIOD / 2, true);
+        let peak = animation.accent(false).expect("peak of pulse");
+        animation.advance(Motion::Hover, now + PULSE_PERIOD, true);
+        let end = animation.accent(false).expect("end of pulse");
 
-            for time in [now + FRAME_TIME, now + SWEEP_PERIOD] {
-                assert!(!animation.advance(motion.in_theme(false), time, true));
-                assert!(animation.sweep.is_none());
-            }
+        assert!(start.opacity < peak.opacity && end.opacity < peak.opacity);
+        assert_eq!(start.angle, peak.angle);
+        assert_eq!(end.angle, peak.angle);
+        assert!(
+            peak.stops
+                .iter()
+                .all(|&stop| stop > 0.0 && stop == peak.stops[0])
+        );
+        assert_eq!(start.stops, peak.stops);
+        assert_eq!(end.stops, peak.stops);
 
-            assert!(animation.advance(motion.in_theme(true), now + SWEEP_PERIOD, true));
-            assert!(animation.sweep.is_some_and(|sweep| sweep.opacity == 0.0));
-        }
+        animation.advance(Motion::Hover, now + PULSE_PERIOD, false);
+        assert!(animation.accent(false).is_none());
     }
 
     #[test]
@@ -439,16 +487,21 @@ mod tests {
     }
 
     #[test]
-    fn light_rim_has_no_outer_halo_but_dark_rim_still_does() -> anyhow::Result<()> {
-        let [(width, gain)] = rim_strokes(false) else {
-            anyhow::bail!("the light rim should render a single visible contour");
-        };
-        assert!(width / 2.0 < ART_GAP && *gain > 0.0);
-        assert!(
-            rim_strokes(true)
+    fn both_themes_render_a_visible_halo_that_fades_away_from_the_art() {
+        for dark in [false, true] {
+            let strokes = rim_strokes(dark);
+            assert!(
+                strokes
+                    .iter()
+                    .any(|&(width, gain)| width / 2.0 < ART_GAP && gain > 0.0)
+            );
+            let mut halo = strokes
                 .iter()
-                .any(|&(width, gain)| width / 2.0 > ART_GAP && gain > 0.0)
-        );
-        Ok(())
+                .copied()
+                .filter(|&(width, gain)| width / 2.0 > ART_GAP && gain > 0.0);
+            let (outer_width, outer_gain) = halo.next().expect("visible outer halo");
+            let (inner_width, inner_gain) = halo.next().expect("stronger inner halo");
+            assert!(outer_width > inner_width && outer_gain < inner_gain);
+        }
     }
 }
