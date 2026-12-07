@@ -2,8 +2,9 @@
 Type=Application
 Name=Sleeveleaf
 Comment=Local collection for paper Magic cards
-Exec=sleeveleaf
+Exec=sleeveleaf %u
 Icon=io.sleeveleaf.Sleeveleaf
 Terminal=false
 Categories=Game;CardGame;
+MimeType=x-scheme-handler/sleeveleaf;
 StartupWMClass=io.sleeveleaf.Sleeveleaf

@@ -3,6 +3,8 @@ mod brand;
 mod card_rim;
 mod card_search;
 mod decks_view;
+#[cfg(target_os = "linux")]
+mod link_activation;
 mod oracle_text;
 mod sets_view;
 mod summary_icons;
@@ -25,6 +27,7 @@ use sleeveleaf::{
         Entry, GalleryMetadata, PrintTreatment, Printing, Rarity, language_key, normalize,
     },
     decks::{self, DeckContents},
+    deep_link::DeepLink,
     i18n::I18n,
     receive, sources,
     store::{
@@ -70,11 +73,33 @@ fn project_dirs() -> Option<directories::ProjectDirs> {
 }
 
 fn main() -> anyhow::Result<()> {
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp") {
+    let arg = std::env::args_os().nth(1);
+    if arg.as_deref().is_some_and(|arg| arg == "--mcp") {
         let paths = project_dirs().ok_or_else(|| anyhow::anyhow!("No system data directory"))?;
         return sleeveleaf::mcp::run(paths.data_local_dir().join("collection.sqlite3"));
     }
-    iced::application(App::open, App::update, App::view)
+    let uri = arg.map(|value| value.to_string_lossy().into_owned());
+    #[cfg(target_os = "linux")]
+    let (_session, incoming) = match link_activation::start(uri.as_deref()) {
+        Ok(Some(activation)) => Some(activation).unzip(),
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            eprintln!("Desktop activation: {error}");
+            (None, None)
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let incoming = std::sync::Mutex::new(incoming);
+    let boot = move || {
+        let (app, initial) = App::open(uri.as_deref());
+        #[cfg(target_os = "linux")]
+        let initial = match incoming.lock().ok().and_then(|mut slot| slot.take()) {
+            Some(stream) => Task::batch([initial, Task::run(stream, Message::ActivateLink)]),
+            None => initial,
+        };
+        (app, initial)
+    };
+    iced::application(boot, App::update, App::view)
         .title("Sleeveleaf")
         .theme(App::theme)
         .default_font(brand::BODY_FONT)
@@ -319,6 +344,8 @@ impl Appearance {
 
 #[derive(Clone, Debug)]
 enum Message {
+    #[cfg(target_os = "linux")]
+    ActivateLink(String),
     Card(card_search::Action),
     Manual(card_search::ManualAction),
     Deck(decks_view::Action),
@@ -491,7 +518,7 @@ struct App {
 }
 
 impl App {
-    fn open() -> (Self, Task<Message>) {
+    fn open(uri: Option<&str>) -> (Self, Task<Message>) {
         let paths = project_dirs();
         let (db_path, cache) = paths
             .map(|p| {
@@ -502,7 +529,9 @@ impl App {
             })
             .unwrap_or_default();
         let system_dark = !matches!(dark_light::detect(), Ok(dark_light::Mode::Light));
-        Self::open_at(db_path, cache, system_dark)
+        let (mut app, initial) = Self::open_at(db_path, cache, system_dark);
+        let link = uri.map_or_else(Task::none, |uri| app.open_link(uri));
+        (app, Task::batch([initial, link]))
     }
 
     fn open_at(db_path: PathBuf, cache: PathBuf, system_dark: bool) -> (Self, Task<Message>) {
@@ -1213,6 +1242,24 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            #[cfg(target_os = "linux")]
+            Message::ActivateLink(uri) => {
+                let focus = iced::window::latest().and_then(|id| {
+                    Task::batch([
+                        iced::window::gain_focus(id),
+                        iced::window::request_user_attention(
+                            id,
+                            Some(iced::window::UserAttention::Informational),
+                        ),
+                    ])
+                });
+                let link = if uri.is_empty() {
+                    Task::none()
+                } else {
+                    self.open_link(&uri)
+                };
+                return Task::batch([focus, link]);
+            }
             Message::Card(action) => return self.update_card_search(action),
             Message::Manual(action) => return self.update_manual_card(action),
             Message::Deck(action) => return self.update_deck(action),
@@ -1938,6 +1985,77 @@ impl App {
                 self.reload_inventory();
             }
         }
+        Task::none()
+    }
+
+    fn open_link(&mut self, uri: &str) -> Task<Message> {
+        let Some(link) = DeepLink::parse(uri) else {
+            self.notice = Some("link-invalid");
+            return Task::none();
+        };
+        if self.loading
+            || matches!(
+                self.view,
+                View::Draft | View::Manual | View::FindCard | View::Pair
+            )
+            || matches!(
+                self.detail_panel,
+                DetailPanel::Note(_) | DetailPanel::Faction(_)
+            )
+            || self.refresh_review.is_some()
+            || self.deck_edit_open()
+        {
+            self.notice = Some("link-busy");
+            return Task::none();
+        }
+        if self.db.is_none() {
+            self.notice = Some("storage-error");
+            return Task::none();
+        }
+        if !self.reload_inventory() {
+            return Task::none();
+        }
+        match link {
+            DeepLink::Set(code) => {
+                if self.sets.iter().any(|set| set.catalog.code == code) {
+                    return self.update(Message::OpenSavedSet(code));
+                }
+            }
+            DeepLink::Card {
+                set,
+                number,
+                finish,
+            } => {
+                let id = self
+                    .sets
+                    .iter()
+                    .find(|saved| saved.catalog.code == set)
+                    .and_then(|saved| {
+                        album::finish_cards(
+                            &saved.catalog,
+                            &Filters {
+                                scope: Filter::Owned,
+                                ..Filters::default()
+                            },
+                            &self.copies,
+                            &self.latest_additions,
+                            &HashMap::new(),
+                        )
+                        .into_iter()
+                        .find(|row| {
+                            row.finish == finish && row.printing.collector_number() == Some(&number)
+                        })
+                        .map(|row| row.printing.id.clone())
+                    });
+                if let Some(id) = id
+                    && self.select_set(&set)
+                {
+                    self.view = View::Album;
+                    return self.update(Message::Inspect(id, finish));
+                }
+            }
+        }
+        self.notice = Some("link-not-found");
         Task::none()
     }
 
@@ -5931,6 +6049,60 @@ mod tests {
                  "lang": "en", "finishes": ["nonfoil", "foil"], "card_types": ["artifact"]}
             ]
         }))?)
+    }
+
+    #[test]
+    fn local_links_open_the_saved_set_and_exact_owned_finish() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        let catalog = deck_fixture()?;
+        store.cache_full_set(catalog.clone())?;
+        store.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: "demo".into(),
+                entries: [("nonfoil", 3), ("foil", 1)]
+                    .into_iter()
+                    .map(|(finish, quantity)| Entry {
+                        printing_id: "en-47a".into(),
+                        language: "en".into(),
+                        finish: finish.into(),
+                        quantity,
+                    })
+                    .collect(),
+            },
+        )?;
+        let (mut app, _) = App::open_at(path, temp.path().join("images"), true);
+        let _ = app.open_link("sleeveleaf://card/demo/47a/foil");
+        assert_eq!(app.view, View::Details);
+        let (set, printing) = app
+            .detail_printing()
+            .ok_or_else(|| anyhow::anyhow!("resolved card"))?;
+        assert_eq!(
+            (set.code.as_str(), printing.number.as_str()),
+            ("demo", "47a")
+        );
+        assert_eq!(app.detail_finish, "foil");
+        assert_eq!(app.detail_back, View::Album);
+        let _ = app.open_link("sleeveleaf://card/demo/47a/etched");
+        assert_eq!(app.view, View::Details);
+        assert_eq!(app.detail_finish, "foil");
+        assert_eq!(app.notice, Some("link-not-found"));
+        let _ = app.open_link("sleeveleaf://set/demo");
+        assert_eq!(app.view, View::Album);
+        assert_eq!(app.album_cards().len(), 2);
+        assert_eq!(app.summary.copies, 4);
+        assert_eq!(
+            store
+                .copies()?
+                .iter()
+                .map(|copy| copy.quantity)
+                .sum::<u32>(),
+            4
+        );
+        Ok(())
     }
 
     #[test]

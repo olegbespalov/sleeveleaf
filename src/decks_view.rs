@@ -65,6 +65,10 @@ impl Default for State {
 }
 
 impl App {
+    pub(super) fn deck_edit_open(&self) -> bool {
+        !matches!(self.deck_view.form, Form::None)
+    }
+
     pub(super) fn active_deck(&self) -> Option<&DeckContents> {
         self.decks
             .iter()

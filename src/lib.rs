@@ -1,6 +1,7 @@
 pub mod album;
 pub mod catalog;
 pub mod decks;
+pub mod deep_link;
 pub mod i18n;
 pub mod mcp;
 pub mod receive;

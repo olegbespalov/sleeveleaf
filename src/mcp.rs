@@ -2,6 +2,7 @@ use crate::{
     album::{self, ColorFilter, FactionFilter, Filters, GallerySort, Scope, TypeFilter},
     catalog::{Batch, Catalog, Entry, ManualCard, Printing, Rarity, language_key, normalize},
     decks::{self, DeckEdit, DeckTarget},
+    deep_link::DeepLink,
     sources::{self, CardMatch, PrintingPage},
     store::{MAX_BATCH, Receipt, SavedPrices, Store},
 };
@@ -253,7 +254,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Search a cached set, search owned cards across sets with collection: true, or scope owned results to a deck by name with deck. Owned gallery results are split by finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, exact artist name and actual owned-copy language. Returns printing IDs and owned copies.",
+        description = "Search a cached set, search owned cards across sets with collection: true, or scope owned results to a deck by name with deck. Owned gallery results are split by finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, exact artist name and actual owned-copy language. Returns printing IDs, owned copies, and local Sleeveleaf links to saved set albums and owned card finishes.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
@@ -697,6 +698,7 @@ fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
     let end = input.offset.saturating_add(cards.len());
     Ok(json!({
         "set": catalog.code,
+        "set_url": DeepLink::set_url(&catalog.code),
         "set_name": catalog.name,
         "set_release_year": catalog.release_year,
         "total": matches.len(),
@@ -766,6 +768,7 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
             );
             if let Some(fields) = result.as_object_mut() {
                 fields.insert("set".into(), json!(catalog.code));
+                fields.insert("set_url".into(), json!(DeepLink::set_url(&catalog.code)));
                 fields.insert("set_name".into(), json!(catalog.name));
                 fields.insert("set_release_year".into(), json!(catalog.release_year));
                 fields.insert("last_added_at".into(), json!(row.last_added_at));
@@ -800,6 +803,14 @@ fn search_row<'a>(
         .flat_map(|p| inventory.get(p.id.as_str()).into_iter().flatten())
         .filter(|e| finish.is_none_or(|f| e.finish == f))
         .collect();
+    let card_urls: serde_json::Map<String, Value> = owned_copies
+        .iter()
+        .filter_map(|copy| {
+            let url =
+                DeepLink::card_url(&printing.set, printing.collector_number()?, &copy.finish)?;
+            Some((copy.finish.clone(), Value::String(url)))
+        })
+        .collect();
     let printings: Vec<_> = variants
         .filter(|p| {
             finish.is_none_or(|f| {
@@ -833,6 +844,7 @@ fn search_row<'a>(
         "factions": factions,
         "owned_quantity": quantity,
         "owned_copies": owned_copies,
+        "card_urls": card_urls,
         "printings": printings,
     })
 }
@@ -1359,6 +1371,64 @@ mod tests {
                 )
                 .await?;
             assert_eq!(missing["isError"], true);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn protocol_search_links_only_to_matching_owned_finishes() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut db = Store::open(&path)?;
+            let catalog = fixture::catalog();
+            db.save_catalog(&catalog)?;
+            db.apply(
+                &catalog,
+                &Batch {
+                    id: Uuid::new_v4(),
+                    set: "demo".into(),
+                    entries: [("en-47a", "en", "nonfoil"), ("de-47a", "de", "foil")]
+                        .into_iter()
+                        .map(|(id, lang, finish)| Entry {
+                            printing_id: id.into(),
+                            language: lang.into(),
+                            finish: finish.into(),
+                            quantity: 1,
+                        })
+                        .collect(),
+                },
+            )?;
+            let set = client
+                .call("search_cards", json!({"set": "demo", "query": "47a"}))
+                .await?;
+            let result = &set["structuredContent"];
+            assert_eq!(result["set_url"], "sleeveleaf://set/demo");
+            assert_eq!(
+                result["cards"][0]["card_urls"],
+                json!({
+                    "nonfoil": "sleeveleaf://card/demo/47a/nonfoil",
+                    "foil": "sleeveleaf://card/demo/47a/foil"
+                })
+            );
+            let filtered = client
+                .call(
+                    "search_cards",
+                    json!({"collection": true, "language": "de"}),
+                )
+                .await?;
+            let row = &filtered["structuredContent"]["cards"][0];
+            assert_eq!(row["set_url"], "sleeveleaf://set/demo");
+            assert_eq!(
+                row["card_urls"],
+                json!({"foil": "sleeveleaf://card/demo/47a/foil"})
+            );
+            let missing = client
+                .call("search_cards", json!({"scope": "missing", "set": "demo"}))
+                .await?;
+            let cards = missing["structuredContent"]["cards"]
+                .as_array()
+                .context("missing cards")?;
+            assert!(!cards.is_empty());
+            assert!(cards.iter().all(|card| card["card_urls"] == json!({})));
             Ok(())
         })
     }

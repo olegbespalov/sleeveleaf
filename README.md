@@ -166,6 +166,24 @@ session's PATH, install
 data directory. The desktop entry supplies the launcher and dock icon on
 Wayland.
 
+### Open a card or set from a link
+
+On Linux, the desktop entry also handles `sleeveleaf://` links. After
+installing it, run `xdg-mime default io.sleeveleaf.Sleeveleaf.desktop x-scheme-handler/sleeveleaf`
+if your desktop has not already selected Sleeveleaf as the handler.
+
+- `sleeveleaf://set/dsk` opens the saved DSK album.
+- `sleeveleaf://card/dsk/123/foil` opens the owned Foil finish of collector
+  number 123 in DSK. Use `nonfoil`, `foil`, or `etched`. Percent-encode
+  special characters in the collector number.
+
+Links work with your local collection and do not add copies or import
+unloaded sets. They open in the running desktop window when a Linux session
+bus is available, or launch Sleeveleaf if it is closed. If a chat client
+does not pass the link to your desktop, use
+`xdg-open 'sleeveleaf://set/dsk'` or pass the quoted URL as the first argument
+to the Sleeveleaf executable.
+
 ### Work with agents over MCP
 
 Build with `cargo build --locked`.
@@ -226,6 +244,11 @@ already open desktop window picks up newly added copies automatically.
   and Oracle text.
   Use `set: ""` to search manual cards with no set code. Unknown collector
   numbers are returned as `null`.
+  `set_url` links to the saved set album (on the response for set search and
+  on each row for collection and deck search). It is `null` without a set
+  code. Each row's `card_urls` maps its matching owned finishes to exact
+  local details links. The map is empty for unowned cards or cards without
+  a set code or collector number. Share these URLs as returned.
   For example, `{"scope":"missing","color":"blue","card_type":"instant_or_sorcery"}`
   lists missing blue instants or sorceries.
   Use `collection: true` to search only owned cards across all sets, newest

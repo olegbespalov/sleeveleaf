@@ -4617,6 +4617,7 @@ dependencies = [
  "iced",
  "if-addrs",
  "image",
+ "percent-encoding",
  "qrcode",
  "rcgen",
  "reqwest",
@@ -4633,6 +4634,7 @@ dependencies = [
  "unic-langid",
  "unicode-normalization",
  "uuid",
+ "zbus",
 ]
 
 [[package]]
