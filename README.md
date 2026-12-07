@@ -4,7 +4,8 @@ Sleeveleaf is a free desktop app for keeping track of your paper Magic: The
 Gathering cards. Keep cards from every set in one collection and see which
 copies are foil and what language they're in.
 
-Your collection stays on your computer. There's no account or cloud sync.
+Add your cards, then slice & dice your collection right on your computer,
+with no account or cloud sync.
 
 ![Sleeveleaf demo showing the collection, a card, a set album, and a deck](docs/media/sleeveleaf-demo.gif)
 
