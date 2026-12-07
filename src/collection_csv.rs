@@ -231,7 +231,7 @@ mod tests {
             finish: "foil".into(),
             quantity: 3,
         };
-        source.save_catalog(&catalog)?;
+        source.cache_full_set(catalog.clone())?;
         source.apply(
             &catalog,
             &Batch {
@@ -262,7 +262,7 @@ mod tests {
 
         let csv = CollectionCsv::from_file(&path)?;
         let mut target = Store::open(&temp.path().join("to.sqlite3"))?;
-        target.save_catalog(&catalog)?;
+        target.cache_full_set(catalog.clone())?;
         target.import_collection_csv(Uuid::new_v4(), &csv)?;
         assert_eq!(target.copies()?, source.copies()?);
         assert!(target.copies()?.contains(&official));

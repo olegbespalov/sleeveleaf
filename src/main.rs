@@ -39,6 +39,7 @@ use sleeveleaf::{
     },
 };
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
@@ -366,7 +367,6 @@ enum Message {
     RefreshCardDetails(Option<uuid::Uuid>),
     CardDetailsRefreshed(Result<Catalog, String>),
     GalleryMetadataFetched(HashMap<String, GalleryMetadata>),
-    SetYearFetched(String, Option<u16>),
     KeepSavedDetails,
     ReplaceSavedDetails,
     Search(String),
@@ -466,17 +466,34 @@ enum DetailPanel {
     Faction(String),
 }
 
+// A projection holds positions in the current inventory snapshot rather than
+// cloning catalog or printing metadata into the UI cache.
+struct GalleryProjection {
+    view: View,
+    rows: Vec<GalleryPosition>,
+}
+
+struct GalleryPosition {
+    set: usize,
+    printing: usize,
+    finish: String,
+    quantity: u32,
+    last_added_at: Option<i64>,
+    reference_art: bool,
+}
+
 struct App {
     l: I18n,
     font: FontSize,
     db: Option<Store>,
     db_path: PathBuf,
     cache: PathBuf,
-    catalog: Option<Catalog>,
+    selected_set: Option<String>,
     sets: Vec<SavedSet>,
     decks: Vec<DeckContents>,
     deck_view: decks_view::State,
     set_coverage: HashMap<String, SetCoverage>,
+    gallery_projection: OnceCell<GalleryProjection>,
     set_sort: SetSort,
     set_numbers_attempted: HashSet<String>,
     set_numbers_pending: bool,
@@ -556,8 +573,8 @@ impl App {
         });
         let data_version = db.as_ref().and_then(|d| d.data_version().ok());
         let mut notice = db.is_none().then_some("storage-error");
-        let catalog = db.as_ref().and_then(|d| {
-            d.catalog()
+        let selected_set = db.as_ref().and_then(|d| {
+            d.default_set_code()
                 .map_err(|_| {
                     notice = Some("storage-error");
                 })
@@ -590,11 +607,12 @@ impl App {
             db,
             db_path,
             cache,
-            catalog,
+            selected_set,
             sets: vec![],
             decks: vec![],
             deck_view: decks_view::State::default(),
             set_coverage: HashMap::new(),
+            gallery_projection: OnceCell::new(),
             set_sort: SetSort::default(),
             set_numbers_attempted: HashSet::new(),
             set_numbers_pending: false,
@@ -712,24 +730,14 @@ impl App {
     fn reload_inventory(&mut self) -> bool {
         let mut set_numbers = HashMap::new();
         if let Some(db) = &self.db {
-            let snapshot = || -> anyhow::Result<_> {
-                Ok((
-                    db.copies()?,
-                    db.sets()?,
-                    db.decks()?,
-                    db.latest_finish_additions()?,
-                    db.all_faction_labels()?,
-                    db.set_numbers()?,
-                ))
-            };
-            match snapshot() {
-                Ok((copies, sets, decks, dates, labels, numbers)) => {
-                    self.copies = copies;
-                    self.sets = sets;
-                    self.decks = decks;
-                    self.latest_additions = dates;
-                    self.faction_labels = labels;
-                    set_numbers = numbers;
+            match db.desktop_snapshot() {
+                Ok(snapshot) => {
+                    self.copies = snapshot.copies;
+                    self.sets = snapshot.sets;
+                    self.decks = snapshot.decks;
+                    self.latest_additions = snapshot.dates;
+                    self.faction_labels = snapshot.factions;
+                    set_numbers = snapshot.set_numbers;
                 }
                 Err(_) => {
                     self.notice = Some("storage-error");
@@ -762,27 +770,25 @@ impl App {
                 )
             })
             .collect();
-        if let Some(catalog) = &mut self.catalog
-            && let Some(set) = self
-                .sets
-                .iter()
-                .find(|set| set.catalog.code == catalog.code)
-            && *catalog != set.catalog
-        {
-            catalog.clone_from(&set.catalog);
-        }
-        if let Some(c) = &self.catalog {
-            let ids: HashSet<_> = c.printings.iter().map(|p| p.id.as_str()).collect();
-            let copies: Vec<_> = self
-                .copies
-                .iter()
-                .filter(|entry| ids.contains(entry.printing_id.as_str()))
-                .cloned()
-                .collect();
-            self.summary = CollectionSummary::from_entries(c, &copies);
-        }
+        self.gallery_projection.take();
+        self.update_album_summary();
         self.deck_after_reload();
         true
+    }
+
+    fn update_album_summary(&mut self) {
+        self.summary = self
+            .selected_catalog()
+            .map_or_else(CollectionSummary::default, |c| {
+                let ids: HashSet<_> = c.printings.iter().map(|p| p.id.as_str()).collect();
+                let copies: Vec<_> = self
+                    .copies
+                    .iter()
+                    .filter(|entry| ids.contains(entry.printing_id.as_str()))
+                    .cloned()
+                    .collect();
+                CollectionSummary::from_entries(c, &copies)
+            });
     }
 
     fn fmt(&self, key: &str, values: &[(&str, String)]) -> String {
@@ -805,7 +811,7 @@ impl App {
 
     fn album_cards(&self) -> Vec<FinishCard<'_>> {
         let empty = HashMap::new();
-        let mut cards = self.catalog.as_ref().map_or_else(Vec::new, |c| {
+        let mut cards = self.selected_catalog().map_or_else(Vec::new, |c| {
             album::finish_cards(
                 c,
                 &self.filters,
@@ -888,44 +894,80 @@ impl App {
         self.restart_gallery()
     }
 
+    fn visible_gallery_rows(&self, view: View, page: usize) -> (usize, Vec<FinishCard<'_>>) {
+        let build = || match view {
+            View::Collection => self.collection_cards(),
+            View::Deck => self.deck_cards(),
+            View::Album => self.album_cards(),
+            _ => Vec::new(),
+        };
+        if self.view != view
+            || self
+                .gallery_projection
+                .get()
+                .is_some_and(|gallery| gallery.view != view)
+        {
+            let cards = build();
+            return (cards.len(), cards.into_iter().take(page).collect());
+        }
+        let gallery = self.gallery_projection.get_or_init(|| {
+            let set_positions: HashMap<_, _> = self
+                .sets
+                .iter()
+                .enumerate()
+                .map(|(i, set)| (set.catalog.code.as_str(), i))
+                .collect();
+            let rows = build()
+                .into_iter()
+                .filter_map(|row| {
+                    Some(GalleryPosition {
+                        set: *set_positions.get(row.catalog.code.as_str())?,
+                        printing: row.printing_index,
+                        finish: row.finish.to_owned(),
+                        quantity: row.quantity,
+                        last_added_at: row.last_added_at,
+                        reference_art: row.reference_art,
+                    })
+                })
+                .collect();
+            GalleryProjection { view, rows }
+        });
+        let visible = gallery.rows.iter().take(page).filter_map(|row| {
+            let catalog = &self.sets.get(row.set)?.catalog;
+            Some(FinishCard {
+                catalog,
+                printing: catalog.printings.get(row.printing)?,
+                printing_index: row.printing,
+                finish: &row.finish,
+                quantity: row.quantity,
+                last_added_at: row.last_added_at,
+                reference_art: row.reference_art,
+            })
+        });
+        (gallery.rows.len(), visible.collect())
+    }
+
     fn load_art(&mut self) -> Task<Message> {
         let targets = match self.view {
-            View::Collection => self
-                .collection_cards()
-                .into_iter()
-                .take(self.collection_page)
-                .filter_map(|row| {
-                    row.printing
-                        .image
-                        .as_ref()
-                        .map(|u| (row.printing.id.clone(), u.clone()))
-                })
-                .collect(),
-            View::Deck => self
-                .deck_cards()
-                .into_iter()
-                .take(self.deck_view.page)
-                .filter_map(|row| {
-                    row.printing
-                        .image
-                        .as_ref()
-                        .map(|url| (row.printing.id.clone(), url.clone()))
-                })
-                .collect(),
-            View::Album => self
-                .album_cards()
-                .into_iter()
-                .take(self.page)
-                .filter_map(|row| {
-                    row.printing
-                        .image
-                        .as_ref()
-                        .map(|u| (row.printing.id.clone(), u.clone()))
-                })
-                .collect::<Vec<_>>(),
+            View::Collection | View::Deck | View::Album => {
+                let page = match self.view {
+                    View::Collection => self.collection_page,
+                    View::Deck => self.deck_view.page,
+                    _ => self.page,
+                };
+                self.visible_gallery_rows(self.view, page)
+                    .1
+                    .into_iter()
+                    .filter_map(|row| {
+                        row.printing
+                            .image
+                            .as_ref()
+                            .map(|url| (row.printing.id.clone(), url.clone()))
+                    })
+                    .collect::<Vec<_>>()
+            }
             View::Details => self
-                .catalog
-                .as_ref()
+                .selected_catalog()
                 .and_then(|c| c.printing(&self.detail))
                 .and_then(|p| p.image.as_ref().map(|u| (p.id.clone(), u.clone())))
                 .into_iter()
@@ -1084,8 +1126,7 @@ impl App {
     fn find_candidates(&mut self) {
         let lang = self.active_language().unwrap_or_else(|| "en".into());
         self.candidates = self
-            .catalog
-            .as_ref()
+            .selected_catalog()
             .map(|c| {
                 c.candidates(&self.draft_query, &lang)
                     .into_iter()
@@ -1096,25 +1137,34 @@ impl App {
             .unwrap_or_default();
     }
 
+    fn find_set<'a>(sets: &'a [SavedSet], code: &str) -> Option<&'a SavedSet> {
+        sets.iter().find(|set| set.catalog.code == code)
+    }
+
+    fn selected_catalog(&self) -> Option<&Catalog> {
+        Self::find_set(&self.sets, self.selected_set.as_deref()?).map(|set| &set.catalog)
+    }
+
     fn select_set(&mut self, code: &str) -> bool {
-        let Some(set) = self.sets.iter().find(|set| set.catalog.code == code) else {
+        if Self::find_set(&self.sets, code).is_none() {
             return false;
-        };
-        self.catalog = Some(set.catalog.clone());
+        }
+        self.selected_set = Some(code.into());
+        self.gallery_projection.take();
         self.filters = Filters {
             scope: Filter::Owned,
             ..Filters::default()
         };
         self.page = PAGE;
-        self.reload_inventory()
+        self.update_album_summary();
+        true
     }
 
     fn album_complete(&self) -> bool {
-        self.catalog.as_ref().is_some_and(|c| {
-            self.sets
-                .iter()
-                .any(|set| set.catalog.code == c.code && set.complete)
-        })
+        self.selected_set
+            .as_deref()
+            .and_then(|code| Self::find_set(&self.sets, code))
+            .is_some_and(|set| set.complete)
     }
 
     fn fetch_set(code: String, completed: fn(Result<Catalog, String>) -> Message) -> Task<Message> {
@@ -1167,11 +1217,8 @@ impl App {
         {
             let code = code.to_owned();
             Task::perform(
-                async move {
-                    let year = sources::fetch_set_year(&code).await;
-                    (code, year)
-                },
-                |(code, year)| Message::SetYearFetched(code, year),
+                sources::fetch_gallery_metadata(vec![], vec![code]),
+                Message::GalleryMetadataFetched,
             )
         } else {
             Task::none()
@@ -1230,17 +1277,8 @@ impl App {
         });
         match result {
             Some(Ok(DetailRefresh {
-                catalog,
-                changed,
-                conflicts,
+                changed, conflicts, ..
             })) => {
-                if self
-                    .catalog
-                    .as_ref()
-                    .is_some_and(|c| c.code == catalog.code)
-                {
-                    self.catalog = Some(catalog);
-                }
                 self.notice = None;
                 if changed && !self.reload_inventory() {
                     self.notice = Some("filter-refresh-error");
@@ -1268,6 +1306,15 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        // Art delivery and paging consume the same sorted rows. Polling only
+        // invalidates them if it actually reloads the inventory snapshot.
+        if !matches!(
+            &message,
+            Message::Art(..) | Message::More | Message::Tick | Message::CheckInventory
+        ) {
+            self.gallery_projection.take();
+        }
+
         match message {
             #[cfg(target_os = "linux")]
             Message::ActivateLink(uri) => {
@@ -1340,16 +1387,6 @@ impl App {
                     return Task::batch([self.fetch_missing_set_year(&code), self.load_art()]);
                 }
             }
-            Message::SetYearFetched(code, year) => {
-                if let Some(year) = year
-                    && self
-                        .db
-                        .as_mut()
-                        .is_some_and(|db| db.fill_set_year(&code, year).unwrap_or_default())
-                {
-                    self.reload_inventory();
-                }
-            }
             Message::GalleryMetadataFetched(fields) => {
                 if self
                     .db
@@ -1386,48 +1423,41 @@ impl App {
                 }
             }
             Message::RefreshCardDetails(printing_id) => {
-                let Some(catalog) = &self.catalog else {
+                let Some(catalog) = self.selected_catalog() else {
                     return Task::none();
                 };
                 if self.loading || self.db.is_none() || self.refresh_review.is_some() {
                     return Task::none();
                 }
-                self.loading = true;
-                self.notice = Some("filter-refreshing");
-                let year_missing = catalog.release_year.is_none();
-                return match printing_id {
-                    None if !self.album_complete() => {
-                        let cached = catalog.clone();
-                        Task::perform(
-                            async move {
-                                sources::fetch_cached_details(cached)
-                                    .await
-                                    .map_err(|e| e.to_string())
-                            },
-                            Message::CardDetailsRefreshed,
-                        )
-                    }
-                    None => Self::fetch_set(catalog.code.clone(), Message::CardDetailsRefreshed),
-                    Some(id) => Task::perform(
+                let refresh = if printing_id.is_none() && self.album_complete() {
+                    Self::fetch_set(catalog.code.clone(), Message::CardDetailsRefreshed)
+                } else {
+                    let cached = if let Some(id) = printing_id {
+                        Catalog {
+                            code: catalog.code.clone(),
+                            name: catalog.name.clone(),
+                            release_year: catalog.release_year,
+                            printings: catalog
+                                .printing(&id.to_string())
+                                .cloned()
+                                .into_iter()
+                                .collect(),
+                        }
+                    } else {
+                        catalog.clone()
+                    };
+                    Task::perform(
                         async move {
-                            let card = sources::find_printing(id)
+                            sources::fetch_cached_details(cached, printing_id)
                                 .await
-                                .map_err(|e| e.to_string())?;
-                            let release_year = if year_missing {
-                                sources::fetch_set_year(&card.printing.set).await
-                            } else {
-                                None
-                            };
-                            Ok(Catalog {
-                                code: card.printing.set.clone(),
-                                name: card.set_name,
-                                release_year,
-                                printings: vec![card.printing],
-                            })
+                                .map_err(|e| e.to_string())
                         },
                         Message::CardDetailsRefreshed,
-                    ),
+                    )
                 };
+                self.loading = true;
+                self.notice = Some("filter-refreshing");
+                return refresh;
             }
             Message::CardDetailsRefreshed(result) => {
                 self.loading = false;
@@ -1766,7 +1796,7 @@ impl App {
                     self.notice = Some("batch-error");
                     return Task::none();
                 };
-                let Some(p) = self.catalog.as_ref().and_then(|c| c.printing(&id)) else {
+                let Some(p) = self.selected_catalog().and_then(|c| c.printing(&id)) else {
                     return Task::none();
                 };
                 if !p.finishes.contains(&self.draft_finish) {
@@ -1829,7 +1859,12 @@ impl App {
                 self.reset_draft();
             }
             Message::Save => {
-                if let Some(c) = &self.catalog {
+                if let Some(c) = self
+                    .selected_set
+                    .as_deref()
+                    .and_then(|code| Self::find_set(&self.sets, code))
+                    .map(|set| &set.catalog)
+                {
                     let b = Batch {
                         id: uuid::Uuid::new_v4(),
                         set: c.code.clone(),
@@ -2020,7 +2055,7 @@ impl App {
                     self.notice = Some("pair-unavailable");
                     return Task::none();
                 };
-                if let Some(catalog) = self.catalog.clone()
+                if let Some(catalog) = self.selected_catalog().cloned()
                     && self.album_complete()
                 {
                     self.pairing_busy = true;
@@ -2263,7 +2298,7 @@ impl App {
             View::Deck => self
                 .active_deck()
                 .map_or_else(|| self.decks_view(), |deck| self.owned_gallery(Some(deck))),
-            View::Album => match &self.catalog {
+            View::Album => match self.selected_catalog() {
                 Some(catalog) => self.album(catalog),
                 None => self.welcome(),
             },
@@ -2352,11 +2387,12 @@ impl App {
         let set_picker = filter_picker(self.font, choices, selected, Message::CollectionSet)
             .placeholder(self.l.t("filter-any-set"))
             .width(self.font.scale(151.0));
-        let cards = if deck.is_some() {
-            self.deck_cards()
+        let view = if deck.is_some() {
+            View::Deck
         } else {
-            self.collection_cards()
+            View::Collection
         };
+        let (count, cards) = self.visible_gallery_rows(view, page);
         let active = filters.active() || set.is_some();
         let scoped = catalogs
             .iter()
@@ -2368,9 +2404,8 @@ impl App {
             Some(set_picker.into()),
             false,
             active,
-            cards.len(),
+            count,
         );
-        let count = cards.len();
         let cells = cards.into_iter().map(|row| self.tile(row, true));
         let content = if let Some(deck) = deck {
             let (counts, estimate) = decks::summaries(
@@ -2984,8 +3019,7 @@ impl App {
         .spacing(12)
         .align_y(Alignment::Center);
         let filters = &self.filters;
-        let cards = self.album_cards();
-        let count = cards.len();
+        let (count, cards) = self.visible_gallery_rows(View::Album, self.page);
         let cells = cards.into_iter().map(|row| self.tile(row, false));
         column![hero]
             .push_maybe((!c.code.is_empty()).then(|| self.album_coverage(c)))
@@ -3040,7 +3074,7 @@ impl App {
             .center(Length::Fill)
             .into()
         } else {
-            let gallery = grid(cells.take(page))
+            let gallery = grid(cells)
                 .fluid(218)
                 .spacing(15)
                 .height(iced::widget::grid::Sizing::AspectRatio(0.58));
@@ -3368,8 +3402,7 @@ impl App {
 
     fn languages(&self) -> Vec<Choice> {
         let mut keys: Vec<String> = self
-            .catalog
-            .as_ref()
+            .selected_catalog()
             .into_iter()
             .flat_map(|c| &c.printings)
             .map(|p| p.lang.clone())
@@ -3466,8 +3499,7 @@ impl App {
             .enumerate()
             .fold(Column::new().spacing(6), |c, (i, e)| {
                 let Some(card) = self
-                    .catalog
-                    .as_ref()
+                    .selected_catalog()
                     .and_then(|c| c.printing(&e.printing_id))
                 else {
                     return c;
@@ -3548,7 +3580,7 @@ impl App {
             .style(button::secondary)
             .padding(8)
             .on_press_maybe(
-                (!self.loading && self.db.is_some() && self.catalog.is_some())
+                (!self.loading && self.db.is_some() && self.selected_catalog().is_some())
                     .then_some(Message::RefreshCardDetails(printing)),
             ),
             container(self.font.at(13.0, self.l.t(label)))
@@ -3960,8 +3992,7 @@ impl App {
         .spacing(8);
         let mut card_data = row![].spacing(8).align_y(Alignment::Center);
         if self
-            .catalog
-            .as_ref()
+            .selected_catalog()
             .is_some_and(|c| c.printings.iter().any(|p| !p.is_manual()))
         {
             card_data = card_data
@@ -4165,7 +4196,7 @@ impl App {
     }
 
     fn detail_printing(&self) -> Option<(&Catalog, &Printing)> {
-        let c = self.catalog.as_ref()?;
+        let c = self.selected_catalog()?;
         Some((c, c.printing(&self.detail)?))
     }
 
@@ -5046,6 +5077,7 @@ mod tests {
                 FinishCard {
                     catalog: &catalog,
                     printing,
+                    printing_index: 0,
                     finish,
                     quantity,
                     last_added_at: None,
@@ -5140,7 +5172,7 @@ mod tests {
                  "lang": "en", "finishes": ["nonfoil"]}
             ]
         }))?;
-        store.save_catalog(&catalog)?;
+        store.cache_full_set(catalog.clone())?;
         let entries = [
             (old.to_string(), "foil", 2),
             (cached.to_string(), "nonfoil", 1),
@@ -5171,25 +5203,39 @@ mod tests {
             "demo".into(),
             GalleryMetadata {
                 release_year: Some(2001),
-                mana_costs: HashMap::from([
-                    (old.to_string(), vec!["{2}{U}".into()]),
-                    (cached.to_string(), vec!["{1}".into()]),
-                    (manual.into(), vec!["{1}".into()]),
+                printings: HashMap::from([
+                    (
+                        old.to_string(),
+                        sleeveleaf::catalog::GalleryFields {
+                            mana_costs: Some(vec!["{2}{U}".into()]),
+                            classification: serde_json::from_value(serde_json::json!({
+                                "mana_value": 3.0,
+                                "color_identity": ["blue"],
+                                "keywords": ["Flying"],
+                                "faces": [{"types": {
+                                    "type_line": "Creature — Wizard",
+                                    "supertypes": [],
+                                    "subtypes": ["Wizard"]
+                                }}],
+                                "treatment": {"full_art": true, "layout": "normal"}
+                            }))?,
+                        },
+                    ),
+                    (
+                        cached.to_string(),
+                        sleeveleaf::catalog::GalleryFields {
+                            mana_costs: Some(vec!["{1}".into()]),
+                            ..sleeveleaf::catalog::GalleryFields::default()
+                        },
+                    ),
+                    (
+                        manual.into(),
+                        sleeveleaf::catalog::GalleryFields {
+                            mana_costs: Some(vec!["{1}".into()]),
+                            ..sleeveleaf::catalog::GalleryFields::default()
+                        },
+                    ),
                 ]),
-                classifications: HashMap::from([(
-                    old.to_string(),
-                    serde_json::from_value(serde_json::json!({
-                        "mana_value": 3.0,
-                        "color_identity": ["blue"],
-                        "keywords": ["Flying"],
-                        "faces": [{"types": {
-                            "type_line": "Creature — Wizard",
-                            "supertypes": [],
-                            "subtypes": ["Wizard"]
-                        }}],
-                        "treatment": {"full_art": true, "layout": "normal"}
-                    }))?,
-                )]),
             },
         )])));
         let rows = app.collection_cards();
@@ -5300,6 +5346,7 @@ mod tests {
                 FinishCard {
                     catalog: &catalog,
                     printing,
+                    printing_index: 0,
                     finish,
                     quantity: 3,
                     last_added_at: None,
@@ -5416,6 +5463,7 @@ mod tests {
                 FinishCard {
                     catalog: &catalog,
                     printing,
+                    printing_index: 0,
                     finish,
                     quantity: 3,
                     last_added_at: None,
@@ -5453,6 +5501,65 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn visible_gallery_keeps_page_order_and_refreshes_after_a_write() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "en-47a", "set": "demo", "number": "47a", "name": "Lamp",
+                 "lang": "en", "finishes": ["nonfoil"]},
+                {"id": "en-122", "set": "demo", "number": "122", "name": "Bell",
+                 "lang": "en", "finishes": ["nonfoil"]}
+            ]
+        }))?;
+        let mut writer = Store::open(&path)?;
+        writer.cache_full_set(catalog.clone())?;
+        let entry = |id: &str, quantity| Entry {
+            printing_id: id.into(),
+            language: "en".into(),
+            finish: "nonfoil".into(),
+            quantity,
+        };
+        let apply = |writer: &mut Store, entries| {
+            writer.apply(
+                &catalog,
+                &Batch {
+                    id: uuid::Uuid::new_v4(),
+                    set: catalog.code.clone(),
+                    entries,
+                },
+            )
+        };
+        apply(&mut writer, vec![entry("en-47a", 2), entry("en-122", 1)])?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let _ = app.update(Message::GallerySort(Choice {
+            key: GallerySort::QuantityDesc,
+            label: "Copies".into(),
+        }));
+        let visible = |app: &App, page| {
+            let (total, rows) = app.visible_gallery_rows(View::Collection, page);
+            (
+                total,
+                rows.into_iter()
+                    .map(|row| (row.printing.id.clone(), row.quantity))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(visible(&app, 1), (2, vec![("en-47a".into(), 2)]));
+        assert_eq!(
+            visible(&app, 2),
+            (2, vec![("en-47a".into(), 2), ("en-122".into(), 1)])
+        );
+
+        apply(&mut writer, vec![entry("en-122", 2)])?;
+        let _ = app.update(Message::CheckInventory);
+        assert_eq!(visible(&app, 1), (2, vec![("en-122".into(), 3)]));
+        let _ = app.update(Message::Search("47a".into()));
+        assert_eq!(visible(&app, 1), (1, vec![("en-47a".into(), 2)]));
         Ok(())
     }
 
@@ -6031,11 +6138,14 @@ mod tests {
         let _ = app.update(Message::GalleryMetadataFetched(HashMap::from([(
             catalog.code.clone(),
             GalleryMetadata {
-                classifications: HashMap::from([(
+                printings: HashMap::from([(
                     token.clone(),
-                    serde_json::from_value(serde_json::json!({
-                        "treatment": {"layout": "double_faced_token"}
-                    }))?,
+                    sleeveleaf::catalog::GalleryFields {
+                        classification: serde_json::from_value(serde_json::json!({
+                            "treatment": {"layout": "double_faced_token"}
+                        }))?,
+                        ..sleeveleaf::catalog::GalleryFields::default()
+                    },
                 )]),
                 ..GalleryMetadata::default()
             },
@@ -6365,8 +6475,7 @@ mod tests {
         let _ = app.view();
         let _ = app.update(Message::OpenSavedSet("moon".into()));
         let price = app
-            .catalog
-            .as_ref()
+            .selected_catalog()
             .and_then(|c| app.set_value_label(c))
             .map(|label| label.replace(['\u{2068}', '\u{2069}'], ""));
         assert_eq!(price.as_deref(), Some("Saved estimate €0.89"));
@@ -6752,7 +6861,7 @@ mod tests {
         let (mut app, _) = App::open_at(path.clone(), temp.path().join("art"), true);
         let mut external = Store::open(&path)?;
         let catalog = deck_fixture()?;
-        external.save_catalog(&catalog)?;
+        external.cache_full_set(catalog.clone())?;
         let position = |language: &str, finish: &str, quantity| Entry {
             printing_id: "en-47a".into(),
             language: language.into(),
@@ -6943,7 +7052,7 @@ mod tests {
                 release_year: None,
             }],
         };
-        external.save_catalog(&catalog)?;
+        external.cache_full_set(catalog.clone())?;
         let (mut app, _) = App::open_at(path, tmp.path().join("images"), true);
         assert!(app.album_cards().is_empty());
         let batch = || Batch {
@@ -7091,7 +7200,7 @@ mod tests {
             ],
         };
         let mut db = Store::open(&path)?;
-        db.save_catalog(&catalog)?;
+        db.cache_full_set(catalog.clone())?;
         db.apply(
             &catalog,
             &Batch {
@@ -7140,7 +7249,7 @@ mod tests {
         assert_eq!(dispatch(land), ["1"]);
         assert!(dispatch(spells).is_empty());
         assert_eq!(
-            store::progress(app.catalog.as_ref().unwrap(), &app.copies),
+            store::progress(app.selected_catalog().unwrap(), &app.copies),
             (2, 3)
         );
         Ok(())
@@ -7165,7 +7274,7 @@ mod tests {
         }))?;
         catalog.printings[1].card_types = vec![CardType::Creature];
         let mut db = Store::open(&path)?;
-        db.save_catalog(&catalog)?;
+        db.cache_full_set(catalog.clone())?;
         db.apply(
             &catalog,
             &Batch {
@@ -7259,7 +7368,7 @@ mod tests {
                  "printed_name": "Papierlaterne", "lang": "de", "finishes": ["nonfoil", "foil"]}
             ]
         }))?;
-        Store::open(&path)?.save_catalog(&catalog)?;
+        Store::open(&path)?.cache_full_set(catalog.clone())?;
         let inspect = |id: &str, finish: &str| {
             Message::InspectCollection("demo".into(), id.into(), finish.into())
         };
@@ -7328,7 +7437,7 @@ mod tests {
             ]
         }))?;
         let mut db = Store::open(&path)?;
-        db.save_catalog(&catalog)?;
+        db.cache_full_set(catalog.clone())?;
         db.apply(
             &catalog,
             &Batch {
@@ -7455,7 +7564,7 @@ mod tests {
                 "lantern".into(),
                 finish.into(),
             ));
-            let c = app.catalog.as_ref().context("set catalog")?;
+            let c = app.selected_catalog().context("set catalog")?;
             let p = c.printing("lantern").context("selected printing")?;
             assert_eq!(app.detail_price(p), Some((cents, "2001-01-19")));
             let copies = app.detail_copies(c, p);
@@ -7498,7 +7607,7 @@ mod tests {
         let _ = app.update(Message::ClearArtist);
         let _ = app.update(Message::Search("kite".into()));
         assert!(app.album_cards().is_empty());
-        let c = app.catalog.as_ref().context("set catalog")?;
+        let c = app.selected_catalog().context("set catalog")?;
         assert_eq!(app.coverage(c).fraction(), Some((2, 3)));
         Ok(())
     }
@@ -7516,7 +7625,7 @@ mod tests {
                 "lang": "en", "finishes": ["nonfoil"], "release_year": 2001
             }]
         }))?;
-        Store::open(&path)?.save_catalog(&old)?;
+        Store::open(&path)?.cache_full_set(old.clone())?;
         let (mut app, _) = App::open_at(path.clone(), tmp.path().join("art"), false);
         let _ = app.update(Message::InspectCollection(
             "demo".into(),
@@ -7580,7 +7689,7 @@ mod tests {
             artists: vec![],
             release_year: None,
         };
-        Store::open(&path)?.save_catalog(&Catalog {
+        Store::open(&path)?.cache_full_set(Catalog {
             code: "demo".into(),
             name: "Paper Garden".into(),
             release_year: None,
@@ -7611,7 +7720,7 @@ mod tests {
         let stored = Store::open(&path)?.copies()?;
         assert_eq!(stored.len(), 2);
         assert_eq!(
-            store::progress(app.catalog.as_ref().unwrap(), &stored),
+            store::progress(app.selected_catalog().unwrap(), &stored),
             (1, 2)
         );
         assert!(stored.iter().any(|e| e.language == "ja"));
@@ -7619,7 +7728,7 @@ mod tests {
         assert_eq!(app.summary.copies, 2);
         assert_eq!(app.summary.unknown_type, 2);
         assert_eq!(app.summary.unknown_rarity, 2);
-        let mut enriched = app.catalog.clone().unwrap();
+        let mut enriched = app.selected_catalog().cloned().unwrap();
         for p in &mut enriched.printings {
             p.card_types = vec![CardType::Creature, CardType::Artifact];
             p.rarity = Some(Rarity::Rare);

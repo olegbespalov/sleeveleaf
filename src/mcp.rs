@@ -19,7 +19,10 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 use uuid::Uuid;
 
 const MAX_PAGE: usize = 100;
@@ -221,7 +224,18 @@ impl Mcp {
                 self.with_store(false, |db| {
                     let decks = db.decks()?;
                     let sets = db.sets()?;
-                    let prices = db.prices()?;
+                    let owned: HashSet<_> = decks
+                        .iter()
+                        .flat_map(|deck| {
+                            deck.entries.iter().map(|entry| entry.printing_id.as_str())
+                        })
+                        .collect();
+                    let products = sets
+                        .iter()
+                        .flat_map(|set| &set.catalog.printings)
+                        .filter(|printing| owned.contains(printing.id.as_str()))
+                        .filter_map(|printing| printing.marketplace_id);
+                    let prices = db.prices_for(products)?;
                     let summaries =
                         decks::summaries(&decks, sets.iter().map(|s| &s.catalog), &prices)
                             .collect::<Vec<_>>();
@@ -281,10 +295,15 @@ impl Mcp {
         match sources::find_printings(&input.name, input.page).await {
             Ok(result) => {
                 let path = self.db.clone();
+                let products: Vec<_> = result
+                    .cards
+                    .iter()
+                    .filter_map(|card| card.printing.marketplace_id)
+                    .collect();
                 let prices = tokio::task::spawn_blocking(move || {
                     let db = Store::open_existing(&path, false).ok()?;
                     (db.setting("price-sync").ok()?.as_deref() == Some("on"))
-                        .then(|| db.prices().ok())
+                        .then(|| db.prices_for(products).ok())
                         .flatten()
                 })
                 .await
@@ -474,10 +493,8 @@ impl Mcp {
                 input.batch_id,
                 input.entry,
                 input.deck.as_deref().map(DeckTarget::Name),
+                year,
             )?;
-            if let Some(year) = year {
-                let _ = db.fill_set_year(&card.printing.set, year);
-            }
             Ok(receipt_json(input.batch_id, receipt))
         })
         .await
@@ -528,8 +545,9 @@ impl Mcp {
                 if printing.marketplace_id.is_none() {
                     db.fill_marketplace_id(&printing.set, &printing.id, product)?;
                 }
-                let prices = db.prices()?;
-                let quote = price_quote(&prices, product, &input.finish);
+                let quote = db
+                    .saved_quote(product, &input.finish)?
+                    .map(|(cents, date)| price_quote(&input.finish, cents, &date));
                 return Ok(
                     json!({"status": if quote.is_some() { "quoted" } else { "no_quote" },
                     "cardmarket_trend": quote}),
@@ -583,9 +601,8 @@ impl Mcp {
     }
 }
 
-fn price_quote(prices: &SavedPrices, product: u64, finish: &str) -> Option<Value> {
-    let (cents, date) = prices.quote(product, finish)?;
-    Some(json!({"finish": finish, "cents": cents, "currency": "EUR", "date": date}))
+fn price_quote(finish: &str, cents: i64, date: &str) -> Value {
+    json!({"finish": finish, "cents": cents, "currency": "EUR", "date": date})
 }
 
 fn printing_results(page: u32, result: PrintingPage, prices: Option<&SavedPrices>) -> Value {
@@ -608,7 +625,11 @@ fn printing_results(page: u32, result: PrintingPage, prices: Option<&SavedPrices
                 let quotes: Vec<_> = p
                     .finishes
                     .iter()
-                    .filter_map(|finish| price_quote(prices, product, finish))
+                    .filter_map(|finish| {
+                        prices
+                            .quote(product, finish)
+                            .map(|(cents, date)| price_quote(finish, cents, date))
+                    })
                     .collect();
                 if !quotes.is_empty()
                     && let Some(row) = fields.as_object_mut()
@@ -777,7 +798,10 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
         &db.latest_finish_additions()?,
         &overrides,
     );
-    let prices = sort.by_price().then(|| db.prices()).transpose()?;
+    let prices = sort
+        .by_price()
+        .then(|| db.prices_for(matches.iter().filter_map(|row| row.printing.marketplace_id)))
+        .transpose()?;
     sort.apply(&mut matches, |row| {
         prices.as_ref()?.finish_cents(row.printing, row.finish)
     });
@@ -1005,7 +1029,7 @@ mod tests {
         protocol(async |mut client, path| {
             let mut db = Store::open(&path)?;
             let catalog = fixture::catalog();
-            db.save_catalog(&catalog)?;
+            db.cache_full_set(catalog.clone())?;
             let entries = [("en", "nonfoil", 2), ("de", "foil", 3)]
                 .into_iter()
                 .map(|(language, finish, quantity)| Entry {
@@ -1085,7 +1109,7 @@ mod tests {
 
             let mut store = Store::open(&path)?;
             let catalog = fixture::catalog();
-            store.save_catalog(&catalog)?;
+            store.cache_full_set(catalog.clone())?;
             let entry = Entry {
                 printing_id: "en-47a".into(),
                 language: "en".into(),
@@ -1205,7 +1229,7 @@ mod tests {
                 p.colors = Some(vec![CardColor::Blue, CardColor::Red]);
                 p.card_types.push(CardType::Creature);
             }
-            store.save_catalog(&catalog)?;
+            store.cache_full_set(catalog.clone())?;
             let entries = [
                 ("en-47a", "en", "nonfoil", 3),
                 ("en-47a", "x-test", "nonfoil", 7),
@@ -1451,7 +1475,7 @@ mod tests {
         protocol(async |mut client, path| {
             let mut db = Store::open(&path)?;
             let catalog = fixture::catalog();
-            db.save_catalog(&catalog)?;
+            db.cache_full_set(catalog.clone())?;
             db.apply(
                 &catalog,
                 &Batch {
@@ -1520,7 +1544,7 @@ mod tests {
             assert_eq!(unloaded["isError"], true);
             assert!(!path.exists());
 
-            let db = Store::open(&path)?;
+            let mut db = Store::open(&path)?;
             let mut catalog = fixture::catalog();
             for p in &mut catalog.printings {
                 if p.number == "47a" {
@@ -1530,7 +1554,7 @@ mod tests {
                     p.factions.clear();
                 }
             }
-            db.save_catalog(&catalog)?;
+            db.cache_full_set(catalog.clone())?;
             db.set_faction_label("demo", "47a", "Cloudspire")?;
 
             let result = client
@@ -1679,7 +1703,7 @@ mod tests {
         protocol(async |mut client, path| {
             let catalog = fixture::catalog();
             let mut db = Store::open(&path)?;
-            db.save_catalog(&catalog)?;
+            db.cache_full_set(catalog.clone())?;
             db.apply(
                 &catalog,
                 &Batch {
@@ -1910,7 +1934,7 @@ mod tests {
     #[test]
     fn search_and_lookup_share_the_printing_classification_contract() -> Result<()> {
         protocol(async |mut client, path| {
-            let db = Store::open(&path)?;
+            let mut db = Store::open(&path)?;
             let mut catalog = fixture::catalog();
             let fields = json!({
                 "mana_value": 2.5,
@@ -1932,7 +1956,7 @@ mod tests {
                 None,
             );
             assert_eq!(live["printings"][0]["classification"], fields);
-            db.save_catalog(&catalog)?;
+            db.cache_full_set(catalog.clone())?;
             let saved = client.call("search_cards", json!({"query": "47a"})).await?;
             let variants = saved["structuredContent"]["cards"][0]["printings"]
                 .as_array()
@@ -1951,12 +1975,12 @@ mod tests {
     #[test]
     fn search_and_lookup_expose_mana_costs_per_printing() -> Result<()> {
         protocol(async |mut client, path| {
-            let db = Store::open(&path)?;
+            let mut db = Store::open(&path)?;
             let mut catalog = fixture::catalog();
             let cost = json!(["{X}{W/U}", "{0}"]);
             catalog.printings[0].mana_costs = Some(serde_json::from_value(cost.clone())?);
             catalog.release_year = Some(1996);
-            db.save_catalog(&catalog)?;
+            db.cache_full_set(catalog.clone())?;
 
             let live = printing_results(
                 1,
@@ -1989,7 +2013,7 @@ mod tests {
     #[test]
     fn cached_printings_expose_artist_credits_and_their_own_release_year() -> Result<()> {
         protocol(async |mut client, path| {
-            let db = Store::open(&path)?;
+            let mut db = Store::open(&path)?;
             let mut catalog = fixture::catalog();
             catalog.printings[0].artists = vec![crate::catalog::ArtistCredit {
                 name: "Front Artist".into(),
@@ -1997,7 +2021,7 @@ mod tests {
             }];
             catalog.printings[1].artists.clear();
             catalog.printings[1].release_year = None;
-            db.save_catalog(&catalog)?;
+            db.cache_full_set(catalog.clone())?;
 
             let result = client.call("search_cards", json!({"query": "47a"})).await?;
             let variants = result["structuredContent"]["cards"][0]["printings"]
@@ -2180,11 +2204,56 @@ mod tests {
     }
 
     #[test]
+    fn album_batch_can_be_retried_after_a_localization_enters_the_cache() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let catalog = fixture::catalog();
+            let printing = catalog.printing("en-47a").context("fixture")?.clone();
+            store.add_printing(
+                &CardMatch {
+                    printing,
+                    set_name: catalog.name.clone(),
+                },
+                Uuid::new_v4(),
+                Entry {
+                    printing_id: "en-47a".into(),
+                    language: "en".into(),
+                    finish: "nonfoil".into(),
+                    quantity: 1,
+                },
+            )?;
+            let reviewed = json!({
+                "batch_id": Uuid::new_v4(),
+                "set": "demo",
+                "entries": [{"printing_id": "en-47a", "language": "de", "finish": "foil", "quantity": 2}],
+            });
+            let first = client.call("add_cards", reviewed.clone()).await?;
+            assert_eq!(first["structuredContent"]["status"], "added", "{first}");
+            store.cache_full_set(catalog)?;
+            let retry = client.call("add_cards", reviewed.clone()).await?;
+            assert_eq!(retry["structuredContent"]["status"], "duplicate", "{retry}");
+            let mut changed = reviewed;
+            changed["entries"][0]["printing_id"] = json!("de-47a");
+            let conflict = client.call("add_cards", changed).await?;
+            assert_eq!(conflict["isError"], true, "{conflict}");
+            let copies = store.copies()?;
+            assert_eq!(copies.len(), 2);
+            assert!(copies.contains(&Entry {
+                printing_id: "en-47a".into(),
+                language: "de".into(),
+                finish: "foil".into(),
+                quantity: 2,
+            }));
+            Ok(())
+        })
+    }
+
+    #[test]
     fn protocol_adds_a_reviewed_printing_without_loading_its_full_set() -> Result<()> {
         protocol(async |mut client, path| {
             let mut db = Store::open(&path)?;
             let legacy = fixture::catalog();
-            db.save_catalog(&legacy)?;
+            db.cache_full_set(legacy.clone())?;
             let mut printing = legacy.printing("de-47a").context("fixture")?.clone();
             printing.set = "new".into();
             printing.id = "de-new".into();
@@ -2241,11 +2310,11 @@ mod tests {
                 Ok(Some(19))
             }),
             async |mut client, path| {
-                let db = Store::open(&path)?;
+                let mut db = Store::open(&path)?;
                 let mut catalog = fixture::catalog();
                 catalog.printings.retain(|p| p.id == "de-47a");
                 catalog.printings[0].marketplace_id = None;
-                db.save_catalog(&catalog)?;
+                db.cache_full_set(catalog.clone())?;
                 let reviewed = json!({
                     "batch_id": Uuid::new_v4(), "set": "demo",
                     "entry": {"printing_id": "de-47a", "language": "de", "finish": "foil", "quantity": 1},
@@ -2276,7 +2345,7 @@ mod tests {
             let mut catalog = fixture::catalog();
             catalog.printings.retain(|p| p.id == "de-47a");
             catalog.printings[0].marketplace_id = None;
-            db.save_catalog(&catalog)?;
+            db.cache_full_set(catalog.clone())?;
             let args = json!({"set": "demo", "printing_id": "de-47a", "finish": "foil"});
             let batch = json!({
                 "batch_id": Uuid::new_v4(), "set": "demo",
@@ -2326,10 +2395,10 @@ mod tests {
         protocol_with_price_lookup(
             Some(|_| anyhow::bail!("fixture lookup unavailable")),
             async |mut client, path| {
-                let db = Store::open(&path)?;
+                let mut db = Store::open(&path)?;
                 let mut catalog = fixture::catalog();
                 catalog.printings[2].marketplace_id = None;
-                db.save_catalog(&catalog)?;
+                db.cache_full_set(catalog.clone())?;
                 db.set_setting("price-sync", "on")?;
                 let added = client.call("add_printing", json!({
                     "batch_id": Uuid::new_v4(), "set": "demo",
@@ -2345,8 +2414,8 @@ mod tests {
     #[test]
     fn protocol_add_is_atomic_retry_safe_and_searchable() -> Result<()> {
         protocol(async |mut client, path| {
-            let db = Store::open(&path)?;
-            db.save_catalog(&fixture::catalog())?;
+            let mut db = Store::open(&path)?;
+            db.cache_full_set(fixture::catalog())?;
             let mut batch = json!({
                 "batch_id": Uuid::new_v4(),
                 "set": "demo",

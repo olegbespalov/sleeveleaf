@@ -33,6 +33,9 @@
 
 ## Data and synchronization
 
+- Use one canonical set cache for desktop, Android receiving, and MCP. A partially cached set is valid after exact-printing or offline entry. Track set completeness separately from optional source fields. Keep format upgrades at database open, not in catalog reads. Do not clear saved details when a full-set response omits those fields.
+- Identify new cached-set batch retries by their submitted request, not by whatever localization the cache can resolve at retry time. Keep desktop inventory, set metadata, and deck membership reads in one snapshot.
+
 - Identify physical tokens from the catalog layout, independently of source rarity and card types. Use the same `T` badge in lookup, galleries, details, the summary, and the Tokens choice in the rarity menu. Count tokens separately from ordinary rarities without removing their card types. Keep the alternative Tokens filter available through MCP.
 
 - Fetch catalog data and unmodified images through Scryfall. Cache data locally and respect the provider's API rules and the Wizards Fan Content Policy. The English Oracle wording is cached with the loaded set for offline reading. **Refresh card details** updates metadata without replacing inventory. Do not substitute localized printed text for Oracle text.

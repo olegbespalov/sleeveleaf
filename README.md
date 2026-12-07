@@ -140,8 +140,9 @@ or the icon in **Settings → Card data** to refresh the saved printings of the
 current set. Refresh fills missing details immediately and asks before
 replacing a saved value that differs. It does not change owned copies or
 custom faction labels. Unknown artist credits and release years stay unset.
-For a partially loaded set, refresh requests only cached printings and any
-matching English references in batches. Adding a batch from a loaded set,
+Refreshing one printing or a partially loaded set requests only the selected
+cached IDs and matching English references. Loading a full set retains known
+details when the source omits those fields. Adding a batch from a loaded set,
 including an Android import, does not request card metadata from Scryfall.
 On startup, the desktop can fill missing mana costs, classification, and set
 years for owned paper printings in the background. It uses exact printing IDs
@@ -155,6 +156,10 @@ The database and image cache follow per-user system directories. Saved copies
 remain editable offline. Use a fully loaded set to add batches offline.
 Individual cards can also be added offline with **Add manually**. Card images
 already cached can be viewed without a connection.
+
+Earlier development databases with a single-set catalog are upgraded on first
+open by the desktop or stdio MCP. The upgrade keeps the original default set,
+prefers newer cached details, and leaves inventory and receipts unchanged.
 
 ### Application icon
 
@@ -318,6 +323,8 @@ independently, and both transports offer the same tools.
   for each row. Use the actual language of the owned copy, even if it is not
   in the catalog. Only finishes offered by the printing are accepted. If
   retrying, send the same batch ID and entries to avoid adding copies twice.
+  New batches acknowledge identical retries even if an exact localization has
+  been cached since the first submission.
 
 #### Decks over MCP
 

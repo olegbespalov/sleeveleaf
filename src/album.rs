@@ -239,6 +239,8 @@ pub fn owned_by_number<'a>(
 pub struct FinishCard<'a> {
     pub catalog: &'a Catalog,
     pub printing: &'a Printing,
+    /// Position of the representative printing in this catalog.
+    pub printing_index: usize,
     pub finish: &'a str,
     pub quantity: u32,
     pub last_added_at: Option<i64>,
@@ -334,7 +336,7 @@ fn finish_cards_indexed<'a>(
     let mut quantities = HashMap::<String, u32>::new();
     let mut groups = HashMap::<&str, BTreeMap<&str, FinishCard<'_>>>::new();
     let rank = |p: &Printing, reference| (reference, p.image.is_none(), p.lang != "en");
-    for printing in &catalog.printings {
+    for (printing_index, printing) in catalog.printings.iter().enumerate() {
         let copies = inventory
             .get(printing.id.as_str())
             .map_or(&[][..], Vec::as_slice);
@@ -372,6 +374,7 @@ fn finish_cards_indexed<'a>(
                 .or_insert(FinishCard {
                     catalog,
                     printing,
+                    printing_index,
                     finish,
                     quantity: 0,
                     last_added_at,
@@ -382,6 +385,7 @@ fn finish_cards_indexed<'a>(
                 < (row.quantity == 0, rank(row.printing, row.reference_art))
             {
                 row.printing = printing;
+                row.printing_index = printing_index;
                 row.reference_art = reference_art;
             }
             row.quantity = row.quantity.saturating_add(quantity);

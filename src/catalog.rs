@@ -290,8 +290,13 @@ pub struct Catalog {
 #[derive(Clone, Debug, Default)]
 pub struct GalleryMetadata {
     pub release_year: Option<u16>,
-    pub mana_costs: HashMap<String, Vec<String>>,
-    pub classifications: HashMap<String, CardClassification>,
+    pub printings: HashMap<String, GalleryFields>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GalleryFields {
+    pub mana_costs: Option<Vec<String>>,
+    pub classification: CardClassification,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]

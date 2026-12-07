@@ -403,7 +403,7 @@ impl App {
                 };
                 let set = selection.card.printing.set.clone();
                 if self.db.as_mut().is_some_and(|db| {
-                    db.add_printing_to(&selection.card, uuid::Uuid::new_v4(), entry, deck)
+                    db.add_printing_to(&selection.card, uuid::Uuid::new_v4(), entry, deck, None)
                         .is_ok()
                 }) {
                     self.card_search = CardSearch::default();

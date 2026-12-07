@@ -11,10 +11,13 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 use uuid::Uuid;
+
+mod schema;
 
 pub const MAX_QUANTITY: u32 = 1_000_000;
 pub const MAX_BATCH: usize = 1000;
@@ -161,6 +164,15 @@ pub struct SavedSet {
     pub complete: bool,
 }
 
+pub struct DesktopSnapshot {
+    pub sets: Vec<SavedSet>,
+    pub copies: Vec<Entry>,
+    pub decks: Vec<DeckContents>,
+    pub dates: FinishDates,
+    pub factions: crate::album::FactionOverrides,
+    pub set_numbers: HashMap<String, HashSet<String>>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DetailField {
     Artists,
@@ -193,47 +205,94 @@ pub struct DetailRefresh {
     pub conflicts: Vec<DetailConflict>,
 }
 
+#[derive(Clone, Copy, Default)]
+enum MergeMode {
+    #[default]
+    Fill,
+    Review,
+    Replace,
+}
+
 #[derive(Default)]
 struct DetailMerge {
+    mode: MergeMode,
     available: bool,
     changed: bool,
     conflicts: Vec<DetailField>,
 }
 
 impl DetailMerge {
+    fn new(mode: MergeMode) -> Self {
+        Self {
+            mode,
+            ..Self::default()
+        }
+    }
+
     fn field<T: Clone + Eq>(
         &mut self,
         old: &mut T,
         new: &T,
         missing: impl Fn(&T) -> bool,
         kind: DetailField,
-        overwrite: bool,
     ) {
         if missing(new) {
             return;
         }
         self.available = true;
         if old != new {
-            if overwrite || missing(old) {
+            if matches!(self.mode, MergeMode::Replace) || missing(old) {
                 old.clone_from(new);
                 self.changed = true;
-            } else if !self.conflicts.contains(&kind) {
+            } else if matches!(self.mode, MergeMode::Review) && !self.conflicts.contains(&kind) {
                 self.conflicts.push(kind);
             }
         }
     }
 
-    fn classification(
+    fn gallery(
         &mut self,
-        old: &mut CardClassification,
-        new: &CardClassification,
-        overwrite: bool,
+        old: &mut Printing,
+        costs: &Option<Vec<String>>,
+        classification: &CardClassification,
     ) {
+        self.field(
+            &mut old.mana_costs,
+            costs,
+            Option::is_none,
+            DetailField::ManaCosts,
+        );
+        self.classification(&mut old.classification, classification);
+    }
+
+    fn printing(&mut self, old: &mut Printing, new: &Printing) {
+        macro_rules! field {
+            ($name:ident, $kind:ident, $missing:ident) => {
+                self.field(
+                    &mut old.$name,
+                    &new.$name,
+                    |value| value.$missing(),
+                    DetailField::$kind,
+                );
+            };
+        }
+        field!(artists, Artists, is_empty);
+        field!(release_year, ReleaseYear, is_none);
+        field!(oracle_text, OracleText, is_none);
+        field!(mana_costs, ManaCosts, is_none);
+        field!(rarity, Rarity, is_none);
+        field!(colors, Colors, is_none);
+        field!(factions, Factions, is_empty);
+        field!(card_types, CardTypes, is_empty);
+        self.classification(&mut old.classification, &new.classification);
+    }
+
+    fn classification(&mut self, old: &mut CardClassification, new: &CardClassification) {
         macro_rules! field {
             ($old:ident, $new:ident, $($name:ident).+, $kind:ident) => {
                 self.field(
                     &mut $old.$($name).+, &$new.$($name).+, Option::is_none,
-                    DetailField::$kind, overwrite,
+                    DetailField::$kind,
                 );
             };
             ($($name:ident).+, $kind:ident) => {
@@ -269,87 +328,10 @@ impl DetailMerge {
     }
 }
 
-fn merge_details(
-    old: &mut Printing,
-    new: &Printing,
-    overwrite: bool,
-) -> (bool, bool, Vec<DetailField>) {
-    let mut merge = DetailMerge::default();
-    macro_rules! field {
-        ($name:ident, $kind:ident, $missing:ident) => {
-            merge.field(
-                &mut old.$name,
-                &new.$name,
-                |value| value.$missing(),
-                DetailField::$kind,
-                overwrite,
-            );
-        };
-    }
-    field!(artists, Artists, is_empty);
-    field!(release_year, ReleaseYear, is_none);
-    field!(oracle_text, OracleText, is_none);
-    field!(mana_costs, ManaCosts, is_none);
-    field!(rarity, Rarity, is_none);
-    field!(colors, Colors, is_none);
-    field!(factions, Factions, is_empty);
-    field!(card_types, CardTypes, is_empty);
-    merge.classification(&mut old.classification, &new.classification, overwrite);
-    (merge.available, merge.changed, merge.conflicts)
-}
-
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
-        let c = Self::connect(path, OpenFlags::default())?;
-        // Keep the original inventory column layout writable by older builds.
-        // Triggers date real additions from every writer in the same transaction.
-        c.execute_batch(&format!(
-            "BEGIN IMMEDIATE;
-             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS catalog(slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS set_catalogs(
-                 code TEXT PRIMARY KEY, body TEXT NOT NULL, complete INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS set_numbers(code TEXT PRIMARY KEY, body TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS inventory(
-                 printing_id TEXT NOT NULL, language TEXT NOT NULL, finish TEXT NOT NULL,
-                 quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 1000000),
-                 PRIMARY KEY(printing_id,language,finish));
-             CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, hash BLOB NOT NULL);
-             CREATE TABLE IF NOT EXISTS faction_labels(
-                 set_code TEXT NOT NULL, collector_number TEXT NOT NULL, label TEXT NOT NULL,
-                 PRIMARY KEY(set_code,collector_number));
-             CREATE TABLE IF NOT EXISTS card_notes(
-                 set_code TEXT NOT NULL, collector_number TEXT NOT NULL, finish TEXT NOT NULL,
-                 body TEXT NOT NULL, PRIMARY KEY(set_code,collector_number,finish));
-             CREATE TABLE IF NOT EXISTS quotes(
-                 product_id INTEGER NOT NULL, finish TEXT NOT NULL, recorded_at TEXT NOT NULL,
-                 cents INTEGER NOT NULL CHECK(cents > 0),
-                 PRIMARY KEY(product_id,finish,recorded_at));
-             CREATE TABLE IF NOT EXISTS inventory_dates(
-                 printing_id TEXT NOT NULL, language TEXT NOT NULL, finish TEXT NOT NULL,
-                 last_added_at INTEGER NOT NULL,
-                 PRIMARY KEY(printing_id,language,finish),
-                 FOREIGN KEY(printing_id,language,finish)
-                     REFERENCES inventory(printing_id,language,finish) ON DELETE CASCADE);
-             CREATE TRIGGER IF NOT EXISTS inventory_dates_insert AFTER INSERT ON inventory
-             BEGIN
-                 INSERT INTO inventory_dates VALUES(
-                     NEW.printing_id, NEW.language, NEW.finish,
-                     CAST(round(unixepoch('subsec') * 1000) AS INTEGER));
-             END;
-             CREATE TRIGGER IF NOT EXISTS inventory_dates_increase
-             AFTER UPDATE OF quantity ON inventory WHEN NEW.quantity > OLD.quantity
-             BEGIN
-                 INSERT INTO inventory_dates VALUES(
-                     NEW.printing_id, NEW.language, NEW.finish,
-                     CAST(round(unixepoch('subsec') * 1000) AS INTEGER))
-                 ON CONFLICT(printing_id,language,finish)
-                 DO UPDATE SET last_added_at=excluded.last_added_at;
-             END;
-             {}
-             COMMIT;",
-            decks::SCHEMA
-        ))?;
+        let mut c = Self::connect(path, OpenFlags::default())?;
+        schema::initialize(&mut c)?;
         Ok(Self(c))
     }
 
@@ -419,33 +401,28 @@ impl Store {
         Ok(())
     }
 
-    fn legacy_catalog(conn: &Connection) -> Result<Option<Catalog>> {
-        let raw: Option<String> = conn
-            .query_row("SELECT body FROM catalog WHERE slot=1", [], |r| r.get(0))
-            .optional()?;
-        raw.map(|s| serde_json::from_str(&s).context("invalid stored catalog"))
-            .transpose()
-    }
-
-    pub fn catalog(&self) -> Result<Option<Catalog>> {
-        if let Some(legacy) = Self::legacy_catalog(&self.0)? {
-            return Ok(Self::cached_set(&self.0, &legacy.code)?
-                .map(|set| set.catalog)
-                .or(Some(legacy)));
-        }
-        let body: Option<String> = self
+    pub fn default_set_code(&self) -> Result<Option<String>> {
+        Ok(self
             .0
             .query_row(
-                "SELECT body FROM set_catalogs ORDER BY code = '', code LIMIT 1",
+                "SELECT code FROM set_catalogs
+                 ORDER BY code IS NOT (SELECT value FROM settings WHERE key='default-catalog'),
+                          code = '', code
+                 LIMIT 1",
                 [],
                 |row| row.get(0),
             )
-            .optional()?;
-        body.map(|raw| serde_json::from_str(&raw).context("invalid stored catalog"))
-            .transpose()
+            .optional()?)
     }
 
-    fn cached_set(conn: &Connection, code: &str) -> Result<Option<SavedSet>> {
+    pub fn catalog(&self) -> Result<Option<Catalog>> {
+        let Some(code) = self.default_set_code()? else {
+            return Ok(None);
+        };
+        Ok(self.set_catalog(&code)?.map(|set| set.catalog))
+    }
+
+    fn read_set(conn: &Connection, code: &str) -> Result<Option<SavedSet>> {
         let row: Option<(String, bool)> = conn
             .query_row(
                 "SELECT body, complete FROM set_catalogs WHERE code=?",
@@ -462,18 +439,6 @@ impl Store {
         .transpose()
     }
 
-    fn read_set(conn: &Connection, code: &str) -> Result<Option<SavedSet>> {
-        if let Some(set) = Self::cached_set(conn, code)? {
-            return Ok(Some(set));
-        }
-        Ok(Self::legacy_catalog(conn)?
-            .filter(|legacy| legacy.code == code)
-            .map(|catalog| SavedSet {
-                catalog,
-                complete: true,
-            }))
-    }
-
     pub fn set_catalog(&self, code: &str) -> Result<Option<SavedSet>> {
         Self::read_set(&self.0, code)
     }
@@ -483,23 +448,13 @@ impl Store {
     }
 
     fn read_sets(conn: &Connection) -> Result<Vec<SavedSet>> {
-        let mut query = conn.prepare("SELECT body, complete FROM set_catalogs ORDER BY code")?;
+        let mut query = conn.prepare("SELECT body, complete FROM set_catalogs")?;
         let mut sets = Vec::new();
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             sets.push(SavedSet {
                 catalog: serde_json::from_str(&row.get::<_, String>(0)?)?,
                 complete: row.get(1)?,
-            });
-        }
-        // Keep the original table as a read fallback. Upgrading an existing
-        // collection does not rewrite it or change its inventory or receipts.
-        if let Some(catalog) = Self::legacy_catalog(conn)?
-            && !sets.iter().any(|set| set.catalog.code == catalog.code)
-        {
-            sets.push(SavedSet {
-                catalog,
-                complete: true,
             });
         }
         sets.sort_by(|a, b| {
@@ -555,14 +510,23 @@ impl Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(previous) = Self::read_set(&tx, &fetched.code)? {
             fetched.release_year = previous.catalog.release_year.or(fetched.release_year);
-            let existing: HashSet<_> = fetched.printings.iter().map(|p| p.id.clone()).collect();
-            fetched.printings.extend(
-                previous
-                    .catalog
-                    .printings
-                    .into_iter()
-                    .filter(|old| !existing.contains(&old.id)),
-            );
+            let mut by_id: HashMap<_, _> = fetched
+                .printings
+                .iter_mut()
+                .map(|p| (p.id.clone(), p))
+                .collect();
+            let mut cached_only = Vec::new();
+            for old in previous.catalog.printings {
+                if let Some(new) = by_id.get_mut(&old.id) {
+                    // A complete set provides the current rows, but omitted
+                    // fields shouldn't erase facts from exact earlier lookups.
+                    DetailMerge::default().printing(new, &old);
+                    new.marketplace_id = new.marketplace_id.or(old.marketplace_id);
+                } else {
+                    cached_only.push(old);
+                }
+            }
+            fetched.printings.extend(cached_only);
         }
         Self::write_set(&tx, &fetched, true)?;
         tx.commit()?;
@@ -575,7 +539,7 @@ impl Store {
         id: uuid::Uuid,
         entry: Entry,
     ) -> Result<Receipt> {
-        self.add_printing_to(card, id, entry, None)
+        self.add_printing_to(card, id, entry, None, None)
     }
 
     pub fn add_printing_to(
@@ -584,6 +548,7 @@ impl Store {
         id: Uuid,
         entry: Entry,
         deck: Option<DeckTarget<'_>>,
+        set_year: Option<u16>,
     ) -> Result<Receipt> {
         let p = &card.printing;
         ensure!(
@@ -602,34 +567,34 @@ impl Store {
             },
             complete: false,
         });
-        let mut changed_printing = false;
-        let add_set_name = set.catalog.name.is_empty() && !card.set_name.is_empty();
-        if add_set_name {
+        let mut changed = false;
+        if set.catalog.name.is_empty() && !card.set_name.is_empty() {
             set.catalog.name.clone_from(&card.set_name);
+            changed = true;
+        }
+        if set.catalog.release_year.is_none() && set_year.is_some() {
+            set.catalog.release_year = set_year;
+            changed = true;
         }
         if let Some(cached) = set.catalog.printings.iter_mut().find(|row| row.id == p.id) {
             let mut merge = DetailMerge::default();
-            merge.classification(&mut cached.classification, &p.classification, false);
-            changed_printing |= merge.changed;
-            if cached.mana_costs.is_none() && p.mana_costs.is_some() {
-                cached.mana_costs.clone_from(&p.mana_costs);
-                changed_printing = true;
-            }
+            merge.gallery(cached, &p.mana_costs, &p.classification);
+            changed |= merge.changed;
             if cached.marketplace_id.is_none() && p.marketplace_id.is_some() {
                 cached.marketplace_id = p.marketplace_id;
-                changed_printing = true;
+                changed = true;
             }
         } else {
             set.catalog.printings.push(p.clone());
-            changed_printing = true;
+            changed = true;
         }
         let batch = Batch {
             id,
             set: p.set.clone(),
             entries: vec![entry],
         };
-        let receipt = Self::write_batch(&tx, &set.catalog, &batch, deck)?;
-        if changed_printing || add_set_name {
+        let receipt = Self::write_batch(&tx, &set.catalog, Cow::Borrowed(&batch), deck, false)?;
+        if changed {
             Self::write_set(&tx, &set.catalog, set.complete)?;
         }
         tx.commit()?;
@@ -892,15 +857,6 @@ impl Store {
         })
     }
 
-    pub fn save_catalog(&self, catalog: &Catalog) -> Result<()> {
-        ensure!(!catalog.printings.is_empty(), "empty catalog");
-        self.0.execute(
-            "INSERT INTO catalog VALUES(1,?)",
-            [serde_json::to_string(catalog)?],
-        )?;
-        Ok(())
-    }
-
     pub fn refresh_card_details(&mut self, fetched: &Catalog) -> Result<DetailRefresh> {
         self.update_card_details(fetched, None)
     }
@@ -926,18 +882,11 @@ impl Store {
                 catalog.release_year = fields.release_year;
             }
             for printing in &mut catalog.printings {
-                if printing.is_manual() {
-                    continue;
-                }
-                if printing.mana_costs.is_none()
-                    && let Some(costs) = fields.mana_costs.remove(&printing.id)
+                if !printing.is_manual()
+                    && let Some(details) = fields.printings.remove(&printing.id)
                 {
-                    printing.mana_costs = Some(costs);
-                    filled = true;
-                }
-                if let Some(new) = fields.classifications.remove(&printing.id) {
                     let mut merge = DetailMerge::default();
-                    merge.classification(&mut printing.classification, &new, false);
+                    merge.gallery(printing, &details.mana_costs, &details.classification);
                     filled |= merge.changed;
                 }
             }
@@ -948,16 +897,6 @@ impl Store {
         }
         tx.commit()?;
         Ok(changed)
-    }
-
-    pub fn fill_set_year(&mut self, code: &str, year: u16) -> Result<bool> {
-        self.fill_gallery_metadata(HashMap::from([(
-            code.to_owned(),
-            GalleryMetadata {
-                release_year: Some(year),
-                ..GalleryMetadata::default()
-            },
-        )]))
     }
 
     pub fn replace_card_details(
@@ -991,14 +930,15 @@ impl Store {
         // printing referenced by the user's collection or Android outbox.
         for old in &mut cached.printings {
             if let Some(new) = by_id.get(&old.id).filter(|_| !old.is_manual()) {
-                let (available, filled, fields) = merge_details(old, new, false);
-                found |= available;
-                changed |= filled;
-                if !fields.is_empty() {
+                let mut merge = DetailMerge::new(MergeMode::Review);
+                merge.printing(old, new);
+                found |= merge.available;
+                changed |= merge.changed;
+                if !merge.conflicts.is_empty() {
                     conflicts.push(DetailConflict {
                         previous: old.clone(),
                         proposed: (*new).clone(),
-                        fields,
+                        fields: merge.conflicts,
                     });
                 }
             }
@@ -1012,7 +952,7 @@ impl Store {
         if !conflicts.is_empty() && reviewed == Some(conflicts.as_slice()) {
             for old in &mut cached.printings {
                 if let Some(new) = by_id.get(&old.id).filter(|_| !old.is_manual()) {
-                    merge_details(old, new, true);
+                    DetailMerge::new(MergeMode::Replace).printing(old, new);
                 }
             }
             changed = true;
@@ -1110,6 +1050,22 @@ impl Store {
             )?;
             Ok(Some(body.to_owned()))
         }
+    }
+
+    pub fn desktop_snapshot(&self) -> Result<DesktopSnapshot> {
+        // These reads share a connection and therefore the same snapshot,
+        // even while another process commits an MCP or Android batch.
+        let tx = self.0.unchecked_transaction()?;
+        let snapshot = DesktopSnapshot {
+            sets: self.sets()?,
+            copies: self.copies()?,
+            decks: self.decks()?,
+            dates: self.latest_finish_additions()?,
+            factions: self.all_faction_labels()?,
+            set_numbers: self.set_numbers()?,
+        };
+        tx.commit()?;
+        Ok(snapshot)
     }
 
     pub(crate) fn collection_snapshot(&mut self) -> Result<(Vec<SavedSet>, Vec<Entry>)> {
@@ -1221,10 +1177,13 @@ impl Store {
     pub fn apply_album_batch_to(
         &mut self,
         catalog: &Catalog,
-        mut batch: Batch,
+        batch: Batch,
         deck: Option<DeckTarget<'_>>,
     ) -> Result<Receipt> {
-        ensure!(batch.entries.len() <= MAX_BATCH, "invalid batch");
+        self.apply_to(catalog, Cow::Owned(batch), deck, true)
+    }
+
+    fn localize_batch(catalog: &Catalog, batch: &mut Batch) {
         for entry in &mut batch.entries {
             // Use an exact localization when it supports the chosen finish.
             // Otherwise retain the reference printing and the actual copy language.
@@ -1240,23 +1199,23 @@ impl Store {
                 entry.printing_id = local.id.clone();
             }
         }
-        self.apply_to(catalog, &batch, deck)
     }
 
     pub fn apply(&mut self, catalog: &Catalog, batch: &Batch) -> Result<Receipt> {
-        self.apply_to(catalog, batch, None)
+        self.apply_to(catalog, Cow::Borrowed(batch), None, false)
     }
 
     fn apply_to(
         &mut self,
         catalog: &Catalog,
-        batch: &Batch,
+        batch: Cow<'_, Batch>,
         deck: Option<DeckTarget<'_>>,
+        localize: bool,
     ) -> Result<Receipt> {
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let receipt = Self::write_batch(&tx, catalog, batch, deck)?;
+        let receipt = Self::write_batch(&tx, catalog, batch, deck, localize)?;
         tx.commit()?;
         Ok(receipt)
     }
@@ -1264,8 +1223,9 @@ impl Store {
     fn write_batch(
         tx: &rusqlite::Transaction<'_>,
         catalog: &Catalog,
-        batch: &Batch,
+        mut batch: Cow<'_, Batch>,
         deck: Option<DeckTarget<'_>>,
+        localize: bool,
     ) -> Result<Receipt> {
         ensure!(
             batch.set == catalog.code
@@ -1273,9 +1233,36 @@ impl Store {
                 && batch.entries.len() <= MAX_BATCH,
             "invalid batch"
         );
-        let hash = Self::addition_hash(batch, deck)?;
+        let digest = Self::addition_hash(batch.as_ref(), deck)?;
+        // Distinguish request-based receipts from the 32-byte hashes used by
+        // earlier builds. Exact batches (including Android) keep their format.
+        let mut submitted = Vec::with_capacity(digest.len() + 1);
+        if localize {
+            submitted.push(1);
+        }
+        submitted.extend_from_slice(&digest);
+
         let id = batch.id.to_string();
-        if Self::has_receipt(tx, &id, &hash)? {
+        let prior = Self::receipt_hash(tx, &id)?;
+        if let Some(prior) = prior.as_deref() {
+            if prior == submitted || (localize && prior == digest) {
+                return Ok(Receipt::Duplicate);
+            }
+            ensure!(
+                localize && prior.len() == digest.len(),
+                "batch identifier already used"
+            );
+        }
+        if localize {
+            Self::localize_batch(catalog, batch.to_mut());
+        }
+        if let Some(prior) = prior {
+            // Older album receipts hashed the resolved positions; keep
+            // accepting those retries while their resolution still matches.
+            ensure!(
+                prior == Self::addition_hash(batch.as_ref(), deck)?,
+                "batch identifier already used"
+            );
             return Ok(Receipt::Duplicate);
         }
         let deck = deck.map(|target| target.resolve(tx)).transpose()?;
@@ -1286,7 +1273,7 @@ impl Store {
             ensure!(p.finishes.contains(&item.finish), "finish not available");
             Self::write_entry(tx, item, deck)?;
         }
-        Self::record_receipt(tx, &id, &hash)?;
+        Self::record_receipt(tx, &id, &submitted)?;
         Ok(Receipt::Added)
     }
 
@@ -1302,11 +1289,14 @@ impl Store {
         Ok(Sha256::digest(raw).into())
     }
 
-    fn has_receipt(conn: &Connection, id: &str, hash: &[u8]) -> Result<bool> {
-        let prior: Option<Vec<u8>> = conn
+    fn receipt_hash(conn: &Connection, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(conn
             .query_row("SELECT hash FROM receipts WHERE id=?", [id], |r| r.get(0))
-            .optional()?;
-        if let Some(prior) = prior {
+            .optional()?)
+    }
+
+    fn has_receipt(conn: &Connection, id: &str, hash: &[u8]) -> Result<bool> {
+        if let Some(prior) = Self::receipt_hash(conn, id)? {
             ensure!(prior == hash, "batch identifier already used");
             return Ok(true);
         }
@@ -1420,14 +1410,69 @@ impl Store {
     }
 
     pub fn prices(&self) -> Result<SavedPrices> {
-        let Some(date) = self.setting("last-price-guide")? else {
-            return Ok(Default::default());
+        self.read_prices(None)
+    }
+
+    pub fn prices_for(&self, products: impl IntoIterator<Item = u64>) -> Result<SavedPrices> {
+        let products: HashSet<_> = products
+            .into_iter()
+            .filter_map(|product| i64::try_from(product).ok())
+            .collect();
+        if products.is_empty() {
+            return Ok(SavedPrices::default());
+        }
+        self.read_prices(Some(&products))
+    }
+
+    pub fn saved_quote(&self, product: u64, finish: &str) -> Result<Option<(i64, String)>> {
+        let Ok(product) = i64::try_from(product) else {
+            return Ok(None);
         };
-        let mut query = self
+        Ok(self
             .0
-            .prepare("SELECT product_id,finish,cents FROM quotes WHERE recorded_at=?")?;
-        let mut rows = query.query([&date])?;
-        let mut products = HashMap::<u64, ProductPrices>::new();
+            .query_row(
+                "SELECT cents, recorded_at FROM quotes
+             WHERE product_id=? AND finish=?
+               AND recorded_at=(SELECT value FROM settings WHERE key='last-price-guide')",
+                params![product, finish],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    fn read_prices(&self, products: Option<&HashSet<i64>>) -> Result<SavedPrices> {
+        // Read the guide date and its quotes from the same SQLite snapshot.
+        let tx = self.0.unchecked_transaction()?;
+        let Some(date) = self.setting("last-price-guide")? else {
+            return Ok(SavedPrices::default());
+        };
+        let mut saved = SavedPrices {
+            date,
+            products: HashMap::new(),
+        };
+        if let Some(products) = products {
+            let mut query = tx.prepare(
+                "SELECT product_id,finish,cents FROM quotes WHERE product_id=? AND recorded_at=?",
+            )?;
+            for product in products {
+                Self::read_quotes(
+                    query.query(params![product, saved.date])?,
+                    &mut saved.products,
+                )?;
+            }
+        } else {
+            let mut query =
+                tx.prepare("SELECT product_id,finish,cents FROM quotes WHERE recorded_at=?")?;
+            Self::read_quotes(query.query([&saved.date])?, &mut saved.products)?;
+        }
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    fn read_quotes(
+        mut rows: rusqlite::Rows<'_>,
+        products: &mut HashMap<u64, ProductPrices>,
+    ) -> Result<()> {
         while let Some(row) = rows.next()? {
             let finish = row.get_ref(1)?.as_str()?;
             let prices = products.entry(row.get(0)?).or_default();
@@ -1437,7 +1482,7 @@ impl Store {
                 _ => {}
             }
         }
-        Ok(SavedPrices { date, products })
+        Ok(())
     }
 }
 
@@ -1449,6 +1494,132 @@ pub fn progress(catalog: &Catalog, entries: &[Entry]) -> (usize, usize) {
 mod tests {
     use super::*;
     use crate::catalog::fixture::catalog;
+
+    fn single_set_fixture(path: &Path, body: &str) -> Result<()> {
+        let conn = Store::connect(path, OpenFlags::default())?;
+        conn.execute_batch(
+            "PRAGMA user_version=0;
+             CREATE TABLE catalog(slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL);",
+        )?;
+        conn.execute("INSERT INTO catalog VALUES(1, ?)", [body])?;
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_migration_keeps_the_original_default_without_replacing_newer_data() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("collection.sqlite3");
+        let original = catalog();
+        let body = serde_json::to_string(&original)?;
+        let mut current = original.clone();
+        current.name = "Updated Catalog".into();
+        let mut earlier = catalog();
+        earlier.code = "aaa".into();
+        for p in &mut earlier.printings {
+            p.set.clone_from(&earlier.code);
+            p.id = format!("another-{}", p.id);
+        }
+        let mut store = Store::open(&path)?;
+        store.cache_full_set(current.clone())?;
+        store.cache_full_set(earlier)?;
+        drop(store);
+        single_set_fixture(&path, &body)?;
+
+        for _ in 0..2 {
+            drop(Store::open(&path)?);
+            let store = Store::open_existing(&path, false)?;
+            assert_eq!(store.catalog()?, Some(current.clone()));
+            assert_eq!(store.sets()?.len(), 2);
+            let archived: String = store
+                .0
+                .query_row("SELECT body FROM catalog", [], |row| row.get(0))?;
+            assert_eq!(archived, body);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_catalog_migration_does_not_commit_a_partial_schema() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("collection.sqlite3");
+        single_set_fixture(&path, "!broken!")?;
+        assert!(Store::open(&path).is_err());
+        let conn = Store::connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        assert_eq!(version, 0);
+        let new_table_count: u32 = conn.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='set_catalogs'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(new_table_count, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn an_existing_resolved_receipt_is_still_accepted() -> Result<()> {
+        let catalog = catalog();
+        let mut store = Store::open(Path::new(":memory:"))?;
+        let mut batch = Batch {
+            id: Uuid::new_v4(),
+            set: catalog.code.clone(),
+            entries: vec![Entry {
+                printing_id: "de-47a".into(),
+                language: "de".into(),
+                finish: "foil".into(),
+                quantity: 1,
+            }],
+        };
+        // Earlier album batches were indistinguishable from exact batches
+        // after their submitted printing IDs were localized.
+        assert_eq!(store.apply(&catalog, &batch)?, Receipt::Added);
+        let original = batch.entries.clone();
+        batch.entries[0].printing_id = "en-47a".into();
+        assert_eq!(
+            store.apply_album_batch(&catalog, batch)?,
+            Receipt::Duplicate
+        );
+        assert_eq!(store.copies()?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn selected_prices_only_return_requested_products_in_the_active_guide() -> Result<()> {
+        use crate::sources::{PriceSnapshot, Quote};
+
+        let mut store = Store::open(Path::new(":memory:"))?;
+        store.save_prices(&PriceSnapshot {
+            date: "2001-01-02".into(),
+            quotes: vec![
+                Quote {
+                    id: 19,
+                    finish: "nonfoil",
+                    cents: 100,
+                },
+                Quote {
+                    id: 19,
+                    finish: "foil",
+                    cents: 200,
+                },
+                Quote {
+                    id: 20,
+                    finish: "nonfoil",
+                    cents: 300,
+                },
+            ],
+        })?;
+        let prices = store.prices_for([19, 19, 999])?;
+        assert_eq!(prices.quote(19, "nonfoil"), Some((100, "2001-01-02")));
+        assert_eq!(prices.quote(19, "foil"), Some((200, "2001-01-02")));
+        assert_eq!(prices.quote(20, "nonfoil"), None);
+        assert_eq!(prices.quote(999, "nonfoil"), None);
+        assert_eq!(
+            store.saved_quote(19, "foil")?,
+            Some((200, "2001-01-02".into()))
+        );
+        assert_eq!(store.saved_quote(20, "foil")?, None);
+        Ok(())
+    }
 
     #[test]
     fn deck_migration_preserves_pre_deck_inventory_and_receipts() -> Result<()> {
@@ -1465,10 +1636,11 @@ mod tests {
                 quantity: 3,
             }],
         };
-        let pre_deck = Store::open(&path)?;
-        pre_deck.save_catalog(&catalog)?;
+        let mut pre_deck = Store::open(&path)?;
+        pre_deck.cache_full_set(catalog.clone())?;
         pre_deck.0.execute_batch(
-            "DROP TABLE deck_members; DROP TABLE decks;
+            "PRAGMA user_version=0;
+             DROP TABLE deck_members; DROP TABLE decks;
              INSERT INTO inventory VALUES('en-47a','en','nonfoil',3);",
         )?;
         let legacy_hash = Sha256::digest(serde_json::to_vec(&batch)?);
@@ -1581,7 +1753,7 @@ mod tests {
         let mut store = Store::open(&dir.path().join("collection.sqlite3"))?;
         let official = catalog();
         let cached = official.printing("de-47a").context("fixture")?;
-        store.save_catalog(&official)?;
+        store.cache_full_set(official.clone())?;
         let reviewed = ManualCard {
             name: cached.display_name().into(),
             set: Some(official.code.clone()),
@@ -1621,9 +1793,9 @@ mod tests {
     -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("collection.sqlite3");
-        let mut store = Store::open(&path)?;
         let legacy = catalog();
-        store.save_catalog(&legacy)?;
+        single_set_fixture(&path, &serde_json::to_string(&legacy)?)?;
+        let mut store = Store::open(&path)?;
         let owned = Entry {
             printing_id: "en-47a".into(),
             language: "en".into(),
@@ -1687,6 +1859,59 @@ mod tests {
     }
 
     #[test]
+    fn loading_a_full_set_keeps_enrichment_for_existing_copies_if_omitted() -> Result<()> {
+        let mut store = Store::open(Path::new(":memory:"))?;
+        let mut full_set = catalog();
+        let mut exact = full_set.printings[0].clone();
+        exact.marketplace_id = Some(42);
+        exact.mana_costs = Some(vec!["{U}".into()]);
+        let card = CardMatch {
+            printing: exact.clone(),
+            set_name: full_set.name.clone(),
+        };
+        let entry = Entry {
+            printing_id: exact.id.clone(),
+            language: exact.lang.clone(),
+            finish: "nonfoil".into(),
+            quantity: 2,
+        };
+        let id = Uuid::new_v4();
+        let mut invalid = entry.clone();
+        invalid.quantity = 0;
+        assert!(
+            store
+                .add_printing_to(&card, id, invalid, None, Some(2001))
+                .is_err()
+        );
+        assert!(store.set_catalog(&full_set.code)?.is_none());
+        assert_eq!(
+            store.add_printing_to(&card, id, entry.clone(), None, Some(2001))?,
+            Receipt::Added
+        );
+        assert_eq!(
+            store.add_printing_to(&card, id, entry.clone(), None, Some(2002))?,
+            Receipt::Duplicate
+        );
+        full_set.printings[0].marketplace_id = None;
+        full_set.printings[0].mana_costs = None;
+        // A known incoming value still wins over an older downloaded one.
+        full_set.printings[0].release_year = Some(2003);
+        store.cache_full_set(full_set.clone())?;
+        let saved = store.set_catalog(&full_set.code)?.context("loaded set")?;
+        assert!(saved.complete);
+        assert_eq!(saved.catalog.release_year, Some(2001));
+        let p = saved
+            .catalog
+            .printing(&exact.id)
+            .context("owned printing")?;
+        assert_eq!(p.marketplace_id, Some(42));
+        assert_eq!(p.mana_costs, exact.mana_costs);
+        assert_eq!(p.release_year, Some(2003));
+        assert_eq!(store.copies()?, [entry]);
+        Ok(())
+    }
+
+    #[test]
     fn legacy_catalog_refresh_keeps_inventory_receipts_and_unmatched_printings() -> Result<()> {
         use crate::catalog::{CardType, Rarity};
 
@@ -1702,7 +1927,6 @@ mod tests {
         }
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("collection.sqlite3");
-        let mut store = Store::open(&path)?;
         let legacy_json = serde_json::to_string(&old)?;
         assert!(
             !legacy_json.contains("rarity")
@@ -1711,7 +1935,8 @@ mod tests {
                 && !legacy_json.contains("artists")
                 && !legacy_json.contains("release_year")
         );
-        store.save_catalog(&serde_json::from_str(&legacy_json)?)?;
+        single_set_fixture(&path, &legacy_json)?;
+        let mut store = Store::open(&path)?;
         let batch = Batch {
             id: uuid::Uuid::new_v4(),
             set: old.code.clone(),
@@ -1757,9 +1982,18 @@ mod tests {
         let path = tmp.path().join("collection.sqlite3");
         let mut store = Store::open(&path)?;
         let old = catalog();
-        store.save_catalog(&old)?;
-        assert!(store.fill_set_year(&old.code, 1996)?);
-        assert!(!store.fill_set_year(&old.code, 2001)?);
+        store.cache_full_set(old.clone())?;
+        let fields = |release_year| {
+            HashMap::from([(
+                old.code.clone(),
+                GalleryMetadata {
+                    release_year: Some(release_year),
+                    ..GalleryMetadata::default()
+                },
+            )])
+        };
+        assert!(store.fill_gallery_metadata(fields(1996))?);
+        assert!(!store.fill_gallery_metadata(fields(2001))?);
         store.cache_full_set(old.clone())?;
         let reopened = Store::open(&path)?.catalog()?.context("saved set")?;
         assert_eq!(reopened.release_year, Some(1996));
@@ -1780,7 +2014,7 @@ mod tests {
             }}],
             "treatment": {"full_art": false, "frame_effects": ["showcase"]},
         }))?;
-        store.save_catalog(&saved)?;
+        store.cache_full_set(saved.clone())?;
         let mut newer = saved.clone();
         newer.printings[0].classification = serde_json::from_value(serde_json::json!({
             "mana_value": 2,
@@ -1835,7 +2069,7 @@ mod tests {
         let path = tmp.path().join("collection.sqlite3");
         let mut store = Store::open(&path)?;
         let mut imported = catalog();
-        store.save_catalog(&imported)?;
+        store.cache_full_set(imported.clone())?;
         imported.printings[0].mana_costs = Some(vec!["{0}".into()]);
         imported.printings[1].mana_costs = Some(vec![String::new()]);
         assert!(store.refresh_card_details(&imported)?.conflicts.is_empty());
@@ -1943,7 +2177,7 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let file = tmp.path().join("test.sqlite3");
         let mut store = Store::open(&file)?;
-        store.save_catalog(&example)?;
+        store.cache_full_set(example.clone())?;
         let make = |printing: &str, lang: &str, finish: &str| Entry {
             printing_id: printing.into(),
             language: lang.into(),

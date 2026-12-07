@@ -1,6 +1,7 @@
 use crate::catalog::{
     ArtistCredit, CardClassification, CardColor, CardType, Catalog, ClassifiedFace,
-    ClassifiedTypes, GalleryMetadata, OracleSection, PrintTreatment, Printing, Rarity,
+    ClassifiedTypes, GalleryFields, GalleryMetadata, OracleSection, PrintTreatment, Printing,
+    Rarity,
 };
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Url};
@@ -89,28 +90,32 @@ enum DetailIdentifier<'a> {
     },
 }
 
-fn cached_detail_identifiers(catalog: &Catalog) -> Vec<DetailIdentifier<'_>> {
+fn cached_detail_identifiers(
+    catalog: &Catalog,
+    selected: Option<uuid::Uuid>,
+) -> Vec<DetailIdentifier<'_>> {
     let ids: Vec<_> = catalog
         .printings
         .iter()
         .filter(|p| !p.is_manual())
         .filter_map(|p| Some((uuid::Uuid::parse_str(&p.id).ok()?, p)))
+        .filter(|(id, _)| selected.is_none_or(|selected| *id == selected))
         .collect();
     let english_numbers: HashSet<_> = ids
         .iter()
         .filter(|(_, p)| p.lang == "en")
-        .map(|(_, p)| p.number.as_str())
+        .map(|(_, p)| (p.number.as_str(), p.name.as_str()))
         .collect();
     let mut seen = HashSet::new();
     ids.iter()
         .map(|(id, _)| DetailIdentifier::Id { id: *id })
         .chain(ids.iter().filter_map(|(_, p)| {
-            (!p.number.is_empty() && !english_numbers.contains(p.number.as_str())).then_some(
-                DetailIdentifier::ByNumber {
-                    set: &catalog.code,
-                    collector_number: &p.number,
-                },
-            )
+            (!p.number.is_empty()
+                && !english_numbers.contains(&(p.number.as_str(), p.name.as_str())))
+            .then_some(DetailIdentifier::ByNumber {
+                set: &catalog.code,
+                collector_number: &p.number,
+            })
         }))
         .filter(|identifier| seen.insert(*identifier))
         .collect()
@@ -148,14 +153,16 @@ pub async fn fetch_gallery_metadata(
             if card.games.iter().any(|g| g == "paper")
                 && uuid::Uuid::parse_str(&card.id).is_ok_and(|id| ids.contains(&id))
             {
-                let costs = card.mana_costs();
-                let class = card.classification();
-                let fields = updates.entry(card.set).or_default();
-                if let Some(costs) = costs {
-                    fields.mana_costs.insert(card.id.clone(), costs);
-                }
-                if !class.is_empty() {
-                    fields.classifications.insert(card.id, class);
+                let details = GalleryFields {
+                    mana_costs: card.mana_costs(),
+                    classification: card.classification(),
+                };
+                if details.mana_costs.is_some() || !details.classification.is_empty() {
+                    updates
+                        .entry(card.set)
+                        .or_default()
+                        .printings
+                        .insert(card.id, details);
                 }
             }
         }
@@ -170,9 +177,12 @@ pub async fn fetch_gallery_metadata(
     updates
 }
 
-/// Refresh a partially cached set without loading its entire paper catalog.
-pub async fn fetch_cached_details(catalog: Catalog) -> Result<Catalog> {
-    let identifiers = cached_detail_identifiers(&catalog);
+/// Refresh one printing or the cached portion of a set using exact IDs.
+pub async fn fetch_cached_details(
+    catalog: Catalog,
+    selected: Option<uuid::Uuid>,
+) -> Result<Catalog> {
+    let identifiers = cached_detail_identifiers(&catalog, selected);
     ensure!(
         !identifiers.is_empty(),
         "no cached paper printings to refresh"
@@ -190,14 +200,26 @@ pub async fn fetch_cached_details(catalog: Catalog) -> Result<Catalog> {
                 .filter(|p| p.set == catalog.code && seen.insert(p.id.clone())),
         );
     }
-    // The store only updates matching cached IDs. The extra English rows
-    // supply missing Oracle and price metadata for exact localized matches.
-    resolve_market_ids(&mut printings);
+    // English fallback rows can fill Oracle text but must never become
+    // refresh targets themselves.
     fill_missing_oracle_text(&mut printings);
-    let release_year = if catalog.release_year.is_some() {
-        catalog.release_year
-    } else {
-        fetch_set_year(&catalog.code).await
+    let requested: HashSet<_> = identifiers
+        .iter()
+        .filter_map(|identifier| match identifier {
+            DetailIdentifier::Id { id } => Some(id.to_string()),
+            DetailIdentifier::ByNumber { .. } => None,
+        })
+        .collect();
+    printings.retain(|p| requested.contains(&p.id));
+    if selected.is_some() {
+        ensure!(!printings.is_empty(), "selected printing was not found");
+    }
+    let release_year = match catalog.release_year {
+        Some(year) => Some(year),
+        None => fetch_set_year_with(&client, &catalog.code)
+            .await
+            .ok()
+            .flatten(),
     };
     Ok(Catalog {
         code: catalog.code,
@@ -794,7 +816,7 @@ pub async fn fetch_catalog(input: String) -> Result<Catalog> {
     resolve_market_ids(&mut printings);
     fill_missing_oracle_text(&mut printings);
     Ok(Catalog {
-        release_year: fetch_set_year(&code).await,
+        release_year: fetch_set_year_with(&req, &code).await.ok().flatten(),
         code,
         name,
         printings,
@@ -841,19 +863,27 @@ pub async fn fetch_set_numbers(code: &str) -> Result<HashSet<String>> {
     Ok(numbers)
 }
 
+fn printed_identity(p: &Printing) -> (String, String, String) {
+    (p.set.clone(), p.number.clone(), p.name.clone())
+}
+
 fn resolve_market_ids(printings: &mut [Printing]) {
-    // Some localized API objects omit an ID. Only borrow an ID when all known
-    // versions with the same set, collector number and canonical name agree.
+    // Localized API objects can omit an ID. Use only English candidates
+    // for the same set, collector number and canonical name.
     let mut candidates = HashMap::<(String, String, String), HashSet<u64>>::new();
-    let key = |p: &Printing| (p.set.clone(), p.number.clone(), p.name.clone());
-    for p in printings.iter() {
+    for p in printings.iter().filter(|p| p.lang == "en") {
         if let Some(id) = p.marketplace_id {
-            candidates.entry(key(p)).or_default().insert(id);
+            candidates
+                .entry(printed_identity(p))
+                .or_default()
+                .insert(id);
         }
     }
     for p in printings.iter_mut() {
         if p.marketplace_id.is_none()
-            && let Some(ids) = candidates.get(&key(p)).filter(|ids| ids.len() == 1)
+            && let Some(ids) = candidates
+                .get(&printed_identity(p))
+                .filter(|ids| ids.len() == 1)
         {
             p.marketplace_id = ids.iter().next().copied();
         }
@@ -863,14 +893,17 @@ fn resolve_market_ids(printings: &mut [Printing]) {
 fn fill_missing_oracle_text(printings: &mut [Printing]) {
     // When a localization is missing Oracle data, use the matching English
     // printing from this import; never fetch other sets or use printed text.
-    let key = |p: &Printing| (p.set.clone(), p.number.clone(), p.name.clone());
     let by_printing: HashMap<_, _> = printings
         .iter()
         .filter(|p| p.lang == "en")
-        .filter_map(|p| p.oracle_text.as_ref().map(|text| (key(p), text.clone())))
+        .filter_map(|p| {
+            p.oracle_text
+                .as_ref()
+                .map(|text| (printed_identity(p), text.clone()))
+        })
         .collect();
     for p in printings.iter_mut().filter(|p| p.oracle_text.is_none()) {
-        p.oracle_text = by_printing.get(&key(p)).cloned();
+        p.oracle_text = by_printing.get(&printed_identity(p)).cloned();
     }
 }
 
@@ -1075,7 +1108,7 @@ mod tests {
                  "name": "Kite", "lang": "de", "finishes": ["nonfoil"]}
             ]
         }))?;
-        let ids = cached_detail_identifiers(&catalog);
+        let ids = cached_detail_identifiers(&catalog, None);
         assert_eq!(ids.chunks(COLLECTION_REQUEST_SIZE).count(), 1);
         assert_eq!(
             serde_json::to_value(ids)?,
@@ -1087,6 +1120,47 @@ mod tests {
                 {"set":"demo", "collector_number":"1"}
             ])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn one_printing_refresh_requests_its_id_and_english_reference_only() -> Result<()> {
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "00000000-0000-4000-8000-000000000001", "set": "demo", "number": "1",
+                 "name": "Lantern", "lang": "de", "finishes": ["nonfoil"]},
+                {"id": "00000000-0000-4000-8000-000000000002", "set": "demo", "number": "1",
+                 "name": "Lantern", "lang": "en", "finishes": ["nonfoil"]}
+            ]
+        }))?;
+        let id = uuid::Uuid::parse_str("00000000-0000-4000-8000-000000000001")?;
+        assert_eq!(
+            serde_json::to_value(cached_detail_identifiers(&catalog, Some(id)))?,
+            serde_json::json!([{"id":id}, {"set":"demo", "collector_number":"1"}]),
+        );
+        assert!(cached_detail_identifiers(&catalog, Some(uuid::Uuid::nil())).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn full_set_pricing_does_not_infer_a_product_from_another_localization() -> Result<()> {
+        let mut rows: Vec<Printing> = serde_json::from_value(serde_json::json!([
+            {"id":"de", "set":"demo", "name":"Lantern", "number":"1", "lang":"de",
+             "finishes":["nonfoil"]},
+            {"id":"ja", "set":"demo", "name":"Lantern", "number":"1", "lang":"ja",
+             "finishes":["nonfoil"], "marketplace_id":17},
+            {"id":"different-name", "set":"demo", "name":"Other", "number":"1", "lang":"en",
+             "finishes":["nonfoil"], "marketplace_id":18},
+            {"id":"en", "set":"demo", "name":"Lantern", "number":"1", "lang":"en",
+             "finishes":["nonfoil"], "marketplace_id":19}
+        ]))?;
+        let english = rows.pop().context("English fixture")?;
+        resolve_market_ids(&mut rows);
+        assert_eq!(rows[0].marketplace_id, None);
+        rows.push(english);
+        resolve_market_ids(&mut rows);
+        assert_eq!(rows[0].marketplace_id, Some(19));
+        assert_eq!(rows[1].marketplace_id, Some(17));
         Ok(())
     }
 

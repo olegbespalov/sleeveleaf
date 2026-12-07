@@ -260,7 +260,7 @@ mod tests {
                 let db = tmp.path().join("receive.sqlite3");
                 let mut store = Store::open(&db)?;
                 let official = fixture::catalog();
-                store.save_catalog(&official)?;
+                store.cache_full_set(official.clone())?;
                 store.add_manual_cards(
                     uuid::Uuid::new_v4(),
                     &[ManualCard {
@@ -305,7 +305,7 @@ mod tests {
                 example.release_year = Some(1996);
                 example.printings[0].mana_costs = Some(vec!["{X}".into()]);
                 example.printings[0].classification.keywords = Some(vec!["Flying".into()]);
-                Store::open(&db)?.save_catalog(&example)?;
+                Store::open(&db)?.cache_full_set(example.clone())?;
                 let (session, cert) = start_inner(Ipv4Addr::LOCALHOST, example, db.clone()).await?;
                 let client = reqwest::Client::builder()
                     .add_root_certificate(reqwest::Certificate::from_der(&cert)?)
@@ -390,7 +390,7 @@ mod tests {
             .block_on(async {
                 let db = root.join("fixture.sqlite3");
                 let catalog = fixture::catalog();
-                Store::open(&db)?.save_catalog(&catalog)?;
+                Store::open(&db)?.cache_full_set(catalog.clone())?;
                 let ip = private_addresses()
                     .first()
                     .copied()
