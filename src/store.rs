@@ -46,7 +46,81 @@ struct ProductPrices {
     foil: Option<i64>,
 }
 
+#[derive(Default)]
+pub struct PriceTotals {
+    cents: u128,
+    priced: u64,
+    pub total: u64,
+}
+
+#[derive(serde::Serialize)]
+pub struct ValueEstimate<'a> {
+    pub amount: String,
+    pub currency: &'static str,
+    pub date: &'a str,
+    pub priced_copies: u64,
+    pub total_copies: u64,
+}
+
 impl SavedPrices {
+    fn tally(&self, totals: &mut PriceTotals, copy: &Entry, printing: Option<&Printing>) {
+        let quantity = u64::from(copy.quantity);
+        totals.total += quantity;
+        if let Some(unit) = printing
+            .and_then(|p| self.finish_cents(p, &copy.finish))
+            .and_then(|cents| u128::try_from(cents).ok())
+        {
+            totals.cents += unit * u128::from(quantity);
+            totals.priced += quantity;
+        }
+    }
+
+    pub fn total<'a>(
+        &self,
+        copies: &[Entry],
+        printing: impl Fn(&str) -> Option<&'a Printing>,
+    ) -> PriceTotals {
+        let mut totals = PriceTotals::default();
+        for copy in copies {
+            self.tally(&mut totals, copy, printing(&copy.printing_id));
+        }
+        totals
+    }
+
+    /// Build a single printing index and visit each owned position once.
+    pub fn totals_by_set<'a>(
+        &self,
+        catalogs: impl IntoIterator<Item = &'a Catalog>,
+        copies: &[Entry],
+    ) -> HashMap<&'a str, PriceTotals> {
+        let printings: HashMap<_, _> = catalogs
+            .into_iter()
+            .flat_map(|catalog| {
+                catalog
+                    .printings
+                    .iter()
+                    .map(move |p| (p.id.as_str(), (catalog.code.as_str(), p)))
+            })
+            .collect();
+        let mut totals = HashMap::new();
+        for copy in copies {
+            if let Some(&(set, printing)) = printings.get(copy.printing_id.as_str()) {
+                self.tally(totals.entry(set).or_default(), copy, Some(printing));
+            }
+        }
+        totals
+    }
+
+    pub fn estimate(&self, totals: PriceTotals) -> Option<ValueEstimate<'_>> {
+        (totals.priced > 0).then(|| ValueEstimate {
+            amount: format!("{}.{:02}", totals.cents / 100, totals.cents % 100),
+            currency: "EUR",
+            date: &self.date,
+            priced_copies: totals.priced,
+            total_copies: totals.total,
+        })
+    }
+
     pub fn finish_cents(&self, printing: &Printing, finish: &str) -> Option<i64> {
         self.quote(printing.marketplace_id?, finish)
             .map(|(cents, _)| cents)

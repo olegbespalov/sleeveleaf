@@ -229,49 +229,55 @@ impl App {
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        let rows = decks::summaries(&self.decks, self.sets.iter().map(|set| &set.catalog)).fold(
-            Column::new().spacing(10),
-            |rows, summary| {
-                let set_labels = summary
-                    .sets
-                    .iter()
-                    .map(|set| match (set.name, set.code) {
-                        (Some(name), _) => name.to_owned(),
-                        (_, Some(code)) => code.to_ascii_uppercase(),
-                        _ => self.l.t("filter-no-set"),
-                    })
-                    .collect::<Vec<_>>();
-                let sets = if set_labels.is_empty() {
-                    self.l.t("deck-no-sets")
-                } else {
-                    self.fmt("deck-sets", &[("sets", set_labels.join(" · "))])
-                };
-                let counts = &summary.counts;
-                let copy_label = self.summary_total(counts);
-                let content = column![
-                    row![
-                        text(summary.deck.name.as_str())
-                            .font(brand::TITLE_FONT)
-                            .size(22)
-                            .shaping(text::Shaping::Advanced)
-                            .width(Length::Fill),
-                        text(copy_label).size(15),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                    text(sets).size(14),
+        let rows = decks::summaries(
+            &self.decks,
+            self.sets.iter().map(|set| &set.catalog),
+            &self.prices,
+        )
+        .fold(Column::new().spacing(10), |rows, summary| {
+            let set_labels = summary
+                .sets
+                .iter()
+                .map(|set| match (set.name, set.code) {
+                    (Some(name), _) => name.to_owned(),
+                    (_, Some(code)) => code.to_ascii_uppercase(),
+                    _ => self.l.t("filter-no-set"),
+                })
+                .collect::<Vec<_>>();
+            let sets = if set_labels.is_empty() {
+                self.l.t("deck-no-sets")
+            } else {
+                self.fmt("deck-sets", &[("sets", set_labels.join(" · "))])
+            };
+            let counts = &summary.counts;
+            let copy_label = self.summary_total(counts);
+            let content = column![
+                row![
+                    text(summary.deck.name.as_str())
+                        .font(brand::TITLE_FONT)
+                        .size(22)
+                        .shaping(text::Shaping::Advanced)
+                        .width(Length::Fill),
+                    text(copy_label).size(15),
                 ]
-                .push_maybe((counts.copies > 0).then(|| self.deck_breakdown(counts)))
-                .spacing(8);
-                rows.push(
-                    button(content)
-                        .padding([12, 14])
-                        .width(Length::Fill)
-                        .style(super::card_surface)
-                        .on_press(Message::Deck(Action::Open(summary.deck.id))),
-                )
-            },
-        );
+                .spacing(8)
+                .align_y(Alignment::Center),
+                text(sets).size(14),
+            ]
+            .push_maybe(
+                self.saved_value_label(summary.estimate.as_ref(), counts.copies)
+                    .map(|label| text(label).size(14)),
+            )
+            .push_maybe((counts.copies > 0).then(|| self.deck_breakdown(counts)))
+            .spacing(8);
+            rows.push(
+                button(content)
+                    .padding([12, 14])
+                    .width(Length::Fill)
+                    .style(super::card_surface)
+                    .on_press(Message::Deck(Action::Open(summary.deck.id))),
+            )
+        });
         self.panel(
             "decks",
             column![create]

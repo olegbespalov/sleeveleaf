@@ -198,7 +198,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "List saved decks, including empty decks, with their IDs, sets and copy counts by type, rarity and color.",
+        description = "List saved decks, including empty decks, with IDs, sets, copy counts by type, rarity and color, and a saved EUR estimate when priced.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_decks(&self) -> CallToolResult {
@@ -208,8 +208,10 @@ impl Mcp {
                 self.with_store(false, |db| {
                     let decks = db.decks()?;
                     let sets = db.sets()?;
-                    let summaries = decks::summaries(&decks, sets.iter().map(|s| &s.catalog))
-                        .collect::<Vec<_>>();
+                    let prices = db.prices()?;
+                    let summaries =
+                        decks::summaries(&decks, sets.iter().map(|s| &s.catalog), &prices)
+                            .collect::<Vec<_>>();
                     Ok(serde_json::to_value(DeckList { decks: summaries })?)
                 })
                 .await
@@ -912,6 +914,68 @@ mod tests {
                 })
                 .await?
             })
+    }
+
+    #[test]
+    fn list_decks_reports_partial_saved_value_without_counting_other_owned_positions() -> Result<()>
+    {
+        protocol(async |mut client, path| {
+            let mut db = Store::open(&path)?;
+            let catalog = fixture::catalog();
+            db.save_catalog(&catalog)?;
+            let entries = [("en", "nonfoil", 2), ("de", "foil", 3)]
+                .into_iter()
+                .map(|(language, finish, quantity)| Entry {
+                    printing_id: "en-47a".into(),
+                    language: language.into(),
+                    finish: finish.into(),
+                    quantity,
+                })
+                .collect();
+            db.apply_album_batch_to(
+                &catalog,
+                Batch {
+                    id: Uuid::new_v4(),
+                    set: catalog.code.clone(),
+                    entries,
+                },
+                Some(DeckTarget::Name("Travel")),
+            )?;
+            db.apply(
+                &catalog,
+                &Batch {
+                    id: Uuid::new_v4(),
+                    set: catalog.code.clone(),
+                    entries: vec![Entry {
+                        printing_id: "en-47a".into(),
+                        language: "fr".into(),
+                        finish: "nonfoil".into(),
+                        quantity: 7,
+                    }],
+                },
+            )?;
+            let unpriced = client.call("list_decks", json!({})).await?;
+            assert_eq!(
+                unpriced["structuredContent"]["decks"][0]["estimate"],
+                Value::Null
+            );
+            db.save_prices(&sources::PriceSnapshot {
+                date: "2001-01-01".into(),
+                quotes: vec![sources::Quote {
+                    id: 19,
+                    finish: "nonfoil",
+                    cents: 125,
+                }],
+            })?;
+            let priced = client.call("list_decks", json!({})).await?;
+            assert_eq!(
+                priced["structuredContent"]["decks"][0]["estimate"],
+                json!({
+                    "amount":"2.50","currency":"EUR","date":"2001-01-01","priced_copies":2,"total_copies":5,
+                })
+            );
+            Ok(())
+        })
     }
 
     #[test]

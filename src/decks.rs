@@ -1,6 +1,6 @@
 use crate::{
     catalog::{Catalog, CollectionSummary, Entry, Printing, language_key, normalize},
-    store::MAX_BATCH,
+    store::{MAX_BATCH, SavedPrices, ValueEstimate},
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -72,11 +72,13 @@ pub struct DeckSummary<'a> {
     pub deck: &'a Deck,
     pub sets: Vec<DeckSet<'a>>,
     pub counts: CollectionSummary,
+    pub estimate: Option<ValueEstimate<'a>>,
 }
 
 pub fn summaries<'a>(
     decks: &'a [DeckContents],
     catalogs: impl IntoIterator<Item = &'a Catalog>,
+    prices: &'a SavedPrices,
 ) -> impl Iterator<Item = DeckSummary<'a>> + 'a {
     let printings: HashMap<_, _> = catalogs
         .into_iter()
@@ -98,8 +100,10 @@ pub fn summaries<'a>(
             .values()
             .map(|(_, catalog)| (catalog.code.as_str(), catalog.name.as_str()))
             .collect();
+        let total = prices.total(&deck.entries, |id| printings.get(id).map(|(p, _)| *p));
         DeckSummary {
             deck: &deck.deck,
+            estimate: prices.estimate(total),
             sets: sets
                 .into_iter()
                 .map(|(code, name)| DeckSet {

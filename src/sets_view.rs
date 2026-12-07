@@ -152,9 +152,15 @@ impl App {
         let list = if rows.is_empty() {
             column![text(self.l.t("sets-empty")).size(15)]
         } else {
+            let mut prices = self
+                .prices
+                .totals_by_set(rows.iter().map(|&(catalog, _)| catalog), &self.copies);
             rows.into_iter()
                 .fold(Column::new().spacing(7), |list, (c, coverage)| {
-                    list.push(self.set_row(c, coverage))
+                    let value = prices
+                        .remove(c.code.as_str())
+                        .and_then(|total| self.price_total_label(total));
+                    list.push(self.set_row(c, coverage, value))
                 })
         };
         self.panel(
@@ -168,7 +174,12 @@ impl App {
         )
     }
 
-    fn set_row(&self, catalog: &Catalog, coverage: SetCoverage) -> Element<'_, Message> {
+    fn set_row(
+        &self,
+        catalog: &Catalog,
+        coverage: SetCoverage,
+        value: Option<String>,
+    ) -> Element<'_, Message> {
         let code = container(text(catalog.code.to_ascii_uppercase()).size(13))
             .center_x(50)
             .padding([4, 3])
@@ -180,6 +191,7 @@ impl App {
                 .shaping(text::Shaping::Advanced),
         ]
         .push_maybe(catalog.release_year.map(|year| muted(year.to_string())))
+        .push_maybe(value.map(muted))
         .width(Length::Fill);
         let progress = match coverage {
             SetCoverage::Known { owned, total } => self.known_set_progress(owned, total, 166),

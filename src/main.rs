@@ -27,7 +27,10 @@ use sleeveleaf::{
     decks::{self, DeckContents},
     i18n::I18n,
     receive, sources,
-    store::{self, DetailConflict, DetailField, DetailRefresh, SavedPrices, SavedSet, Store},
+    store::{
+        self, DetailConflict, DetailField, DetailRefresh, PriceTotals, SavedPrices, SavedSet,
+        Store, ValueEstimate,
+    },
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -2117,16 +2120,21 @@ impl App {
         let count = cards.len();
         let cells = cards.into_iter().map(|row| self.tile(row, true));
         let content = if let Some(deck) = deck {
-            let counts = decks::summaries(std::slice::from_ref(deck), catalogs.iter().copied())
-                .next()
-                .map_or_else(CollectionSummary::default, |summary| summary.counts);
-            column![self.deck_header(deck), self.summary_facts(&counts, None),]
+            let (counts, estimate) = decks::summaries(
+                std::slice::from_ref(deck),
+                catalogs.iter().copied(),
+                &self.prices,
+            )
+            .next()
+            .map(|summary| (summary.counts, summary.estimate))
+            .unwrap_or_default();
+            let value = self.saved_value_label(estimate.as_ref(), counts.copies);
+            column![self.deck_header(deck), self.summary_facts(&counts, value)]
                 .push_maybe((counts.copies > 0).then(|| self.deck_breakdown(&counts)))
                 .spacing(11)
         } else {
             let summary = &self.collection_summary;
-            let value = self
-                .saved_value_label(summary, self.sets.iter().flat_map(|s| &s.catalog.printings));
+            let value = self.collection_value_label();
             column![
                 row![
                     self.summary_facts(summary, value),
@@ -2629,56 +2637,60 @@ impl App {
         .into()
     }
 
-    fn saved_value_label<'a>(
+    fn saved_value_label(
         &self,
-        summary: &CollectionSummary,
-        printings: impl Iterator<Item = &'a Printing>,
+        estimate: Option<&ValueEstimate<'_>>,
+        copies: u64,
     ) -> Option<String> {
-        if summary.copies == 0 {
+        if copies == 0 {
             return None;
         }
-        let unavailable = || Some(self.l.t("summary-value-unavailable"));
-        let products: HashMap<_, _> = printings
-            .filter_map(|p| Some((p.id.as_str(), p.marketplace_id?)))
-            .collect();
-        let mut cents = 0_u128;
-        let mut priced = 0_u64;
-        for copy in &self.copies {
-            let Some(unit) = products
-                .get(copy.printing_id.as_str())
-                .and_then(|&id| self.prices.quote(id, &copy.finish))
-                .and_then(|(cents, _)| u128::try_from(cents).ok())
-            else {
-                continue;
-            };
-            cents += unit * u128::from(copy.quantity);
-            priced += u64::from(copy.quantity);
-        }
-        if priced == 0 {
-            return unavailable();
-        }
-        let amount = self.fmt(
-            "price-eur",
-            &[("amount", format!("{}.{:02}", cents / 100, cents % 100))],
-        );
-        let label = if priced == summary.copies {
+        let Some(estimate) = estimate else {
+            return Some(self.l.t("summary-value-unavailable"));
+        };
+        let amount = self.fmt("price-eur", &[("amount", estimate.amount.clone())]);
+        Some(if estimate.priced_copies == estimate.total_copies {
             self.fmt("summary-value", &[("price", amount)])
         } else {
             self.fmt(
                 "summary-value-partial",
                 &[
                     ("price", amount),
-                    ("priced", priced.to_string()),
-                    ("total", summary.copies.to_string()),
+                    ("priced", estimate.priced_copies.to_string()),
+                    ("total", estimate.total_copies.to_string()),
                 ],
             )
-        };
-        Some(label)
+        })
+    }
+
+    fn price_total_label(&self, total: PriceTotals) -> Option<String> {
+        let copies = total.total;
+        self.saved_value_label(self.prices.estimate(total).as_ref(), copies)
+    }
+
+    fn collection_value_label(&self) -> Option<String> {
+        let printings: HashMap<_, _> = self
+            .sets
+            .iter()
+            .flat_map(|s| &s.catalog.printings)
+            .map(|p| (p.id.as_str(), p))
+            .collect();
+        self.price_total_label(
+            self.prices
+                .total(&self.copies, |id| printings.get(id).copied()),
+        )
+    }
+
+    fn set_value_label(&self, catalog: &Catalog) -> Option<String> {
+        self.prices
+            .totals_by_set([catalog], &self.copies)
+            .remove(catalog.code.as_str())
+            .and_then(|total| self.price_total_label(total))
     }
 
     fn album<'a>(&'a self, c: &'a Catalog) -> Element<'a, Message> {
         let complete = self.album_complete();
-        let value = self.saved_value_label(&self.summary, c.printings.iter());
+        let value = self.set_value_label(c);
         let hero = row![
             column![
                 text(self.l.t("local-album")).size(12),
@@ -5559,11 +5571,8 @@ mod tests {
         let images = tmp.path().join("images");
         let (unpriced, _) = App::open_at(path.clone(), images.clone(), true);
         let quote_label = |app: &App| {
-            app.saved_value_label(
-                &app.collection_summary,
-                app.sets.iter().flat_map(|s| &s.catalog.printings),
-            )
-            .map(|label| label.replace(['\u{2068}', '\u{2069}'], ""))
+            app.collection_value_label()
+                .map(|label| label.replace(['\u{2068}', '\u{2069}'], ""))
         };
         assert_eq!(quote_label(&unpriced).as_deref(), Some("No saved prices"));
 
@@ -5603,10 +5612,138 @@ mod tests {
         let price = app
             .catalog
             .as_ref()
-            .and_then(|c| app.saved_value_label(&app.summary, c.printings.iter()))
+            .and_then(|c| app.set_value_label(c))
             .map(|label| label.replace(['\u{2068}', '\u{2069}'], ""));
         assert_eq!(price.as_deref(), Some("Saved estimate €0.89"));
         let _ = app.view();
+        Ok(())
+    }
+
+    #[test]
+    fn deck_and_set_views_show_saved_value_for_all_their_own_copies() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::{
+            Size,
+            advanced::{
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+        };
+        use sleeveleaf::decks::DeckTarget;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        let deck = store.create_deck("Travel")?;
+        store.create_deck("Empty")?;
+        for (code, product, rows) in [
+            (
+                "garden",
+                101,
+                vec![
+                    ("en", "nonfoil", 2, true),
+                    ("de", "foil", 1, true),
+                    ("fr", "nonfoil", 4, false),
+                ],
+            ),
+            (
+                "moon",
+                202,
+                vec![("en", "etched", 1, true), ("en", "nonfoil", 1, false)],
+            ),
+        ] {
+            let catalog: Catalog = serde_json::from_value(serde_json::json!({
+                "code": code, "name": code, "printings": [{
+                    "id": code, "set": code, "number": "1", "name": "Paper Card",
+                    "lang": "en", "marketplace_id": product, "finishes": ["nonfoil", "foil", "etched"],
+                }],
+            }))?;
+            store.cache_full_set(catalog.clone())?;
+            for (language, finish, quantity, member) in rows {
+                store.apply_album_batch_to(
+                    &catalog,
+                    Batch {
+                        id: uuid::Uuid::new_v4(),
+                        set: code.into(),
+                        entries: vec![Entry {
+                            printing_id: code.into(),
+                            language: language.into(),
+                            finish: finish.into(),
+                            quantity,
+                        }],
+                    },
+                    member.then_some(DeckTarget::Existing(deck.id)),
+                )?;
+            }
+        }
+        store.save_prices(&PriceSnapshot {
+            date: "2001-01-01".into(),
+            quotes: vec![
+                sources::Quote {
+                    id: 101,
+                    finish: "nonfoil",
+                    cents: 125,
+                },
+                sources::Quote {
+                    id: 101,
+                    finish: "foil",
+                    cents: 399,
+                },
+                sources::Quote {
+                    id: 202,
+                    finish: "nonfoil",
+                    cents: 89,
+                },
+            ],
+        })?;
+        let (mut app, _) = App::open_at(path, dir.path().join("images"), true);
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let estimate_labels = |app: &App| {
+            let mut view = app.view();
+            let mut tree = Tree::new(view.as_widget());
+            let widget = view.as_widget_mut();
+            let node = widget.layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(1080.0, 770.0)),
+            );
+            let mut visible = VisibleText::default();
+            widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
+            let mut labels: Vec<_> = visible
+                .0
+                .into_keys()
+                .filter(|text| text.starts_with("Saved estimate") || text == "No saved prices")
+                .map(|text| text.replace(['\u{2068}', '\u{2069}'], ""))
+                .collect();
+            labels.sort();
+            labels
+        };
+        let _ = app.update(Message::View(View::Decks));
+        let deck_estimate = ["Saved estimate €6.49 · 3 of 4 copies priced"];
+        assert_eq!(estimate_labels(&app), deck_estimate);
+        let _ = app.update(Message::Deck(decks_view::Action::Open(deck.id)));
+        let _ = app.update(Message::Search("never matches".into()));
+        assert!(app.deck_cards().is_empty());
+        assert_eq!(estimate_labels(&app), deck_estimate);
+
+        let _ = app.update(Message::View(View::Sets));
+        assert_eq!(
+            estimate_labels(&app),
+            [
+                "Saved estimate €0.89 · 1 of 2 copies priced",
+                "Saved estimate €11.49"
+            ]
+        );
+        let _ = app.update(Message::OpenSavedSet("garden".into()));
+        let _ = app.update(Message::Search("never matches".into()));
+        assert!(app.album_cards().is_empty());
+        assert_eq!(estimate_labels(&app), ["Saved estimate €11.49"]);
         Ok(())
     }
 
@@ -5847,7 +5984,7 @@ mod tests {
         assert_eq!(visible.len(), 1);
         assert_eq!(visible.first().context("visible card")?.quantity, 5);
         let counts = |app: &App| {
-            decks::summaries(&app.decks, app.sets.iter().map(|s| &s.catalog))
+            decks::summaries(&app.decks, app.sets.iter().map(|s| &s.catalog), &app.prices)
                 .find(|summary| summary.deck.id == id)
                 .map(|summary| {
                     (

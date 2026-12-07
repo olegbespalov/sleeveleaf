@@ -262,6 +262,9 @@ already open desktop window picks up newly added copies automatically.
   The counts include `copies`, `by_type`, `by_rarity`, `by_color`, and separate
   totals for tokens, multicolor, colorless, and unknown metadata. Maps omit
   categories with zero copies. An unrecorded set has a null code and name.
+  The `estimate` is null without saved quotes. Otherwise it includes a decimal
+  `amount` string, `currency` (EUR), guide `date`, and `priced_copies` and
+  `total_copies` so clients can distinguish partial totals.
 - **`create_deck`** takes a `name` and returns the deck's `id` and `name`
   without adding copies. Deck name lookup is case-insensitive.
 - **`edit_deck`** takes `deck_id` and an `edit` object. Use
@@ -308,8 +311,9 @@ does not download the guide again. A missing quote is not zero. Trend is a refer
 the printing and finish, not a quotation for a particular language, condition
 or seller. Disabling sync keeps prior quotes and stops future requests.
 Next to the copy count, **Collection** shows the total estimated value using
-the latest saved price guide. A set album shows the estimate for its own
-copies. Card details show one saved Trend price and its date for the selected
+the latest saved price guide. The deck and set lists and their galleries
+show the same estimate for their own copies, independently of filters.
+Card details show one saved Trend price and its date for the selected
 finish when a quote is available. Use **⋯ → Refresh price** in card details
 when sync is on. This fills in a missing Cardmarket product and can check the
 public guide before the next automatic update. Sleeveleaf uses conditional
