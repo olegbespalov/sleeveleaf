@@ -15,7 +15,7 @@ use iced::{
     Alignment, Color, Element, Length, Subscription, Task, Theme,
     widget::{
         Column, Row, button, column, container, grid, image, mouse_area, pick_list, rich_text, row,
-        scrollable, space, span, stack, text, text_editor, text_input, toggler, tooltip,
+        rule, scrollable, space, span, stack, text, text_editor, text_input, toggler, tooltip,
     },
 };
 use sleeveleaf::{
@@ -2102,6 +2102,50 @@ impl App {
         self.action(key, msg).style(button::text)
     }
 
+    fn active_section(&self) -> View {
+        match if self.view == View::Details {
+            self.detail_back
+        } else {
+            self.view
+        } {
+            View::Sets | View::Album | View::Draft | View::Pair => View::Sets,
+            View::Decks | View::Deck => View::Decks,
+            View::FindCard | View::Manual if self.adding_from_deck() => View::Decks,
+            View::About => View::About,
+            View::Settings => View::Settings,
+            _ => View::Collection,
+        }
+    }
+
+    fn nav_tab(&self, key: &str, section: View, active: View) -> Element<'_, Message> {
+        // Reserve the same space in every tab so switching sections doesn't move the labels.
+        let label = container(text(self.l.t(key)).size(14)).padding(iced::padding::bottom(5));
+        let mut content = stack![label];
+        if section == active {
+            let underline = rule::horizontal(2).style(|theme: &Theme| rule::Style {
+                color: theme.palette().primary,
+                radius: 1.0.into(),
+                fill_mode: rule::FillMode::Full,
+                snap: true,
+            });
+            content = content.push(
+                container(underline)
+                    .width(Length::Fill)
+                    .align_bottom(Length::Fill),
+            );
+        }
+        button(content)
+            .padding(iced::Padding {
+                top: 9.0,
+                bottom: 4.0,
+                left: 14.0,
+                right: 14.0,
+            })
+            .style(button::text)
+            .on_press(Message::View(section))
+            .into()
+    }
+
     fn theme_button(&self) -> Element<'_, Message> {
         let (icon, label, next) = if self.appearance.dark(self.system_dark) {
             (Badge::Sun, "theme-switch-light", Appearance::Light)
@@ -2123,11 +2167,9 @@ impl App {
         .into()
     }
 
-    fn view(&self) -> Element<'_, Message> {
-        if let Some(review) = &self.refresh_review {
-            return self.refresh_review_view(review);
-        }
-        let header = row![
+    fn header(&self) -> Element<'_, Message> {
+        let active = self.active_section();
+        row![
             row![
                 brand::header_logo(),
                 text(self.l.t("app-name")).font(brand::TITLE_FONT).size(24)
@@ -2135,17 +2177,23 @@ impl App {
             .spacing(9)
             .align_y(Alignment::Center),
             space().width(Length::Fill),
-            self.quiet("collection", Message::View(View::Collection)),
-            self.quiet("sets", Message::View(View::Sets)),
-            self.quiet("decks", Message::View(View::Decks)),
-            self.quiet("about", Message::View(View::About)),
-            self.quiet("settings", Message::View(View::Settings)),
+            self.nav_tab("collection", View::Collection, active),
+            self.nav_tab("sets", View::Sets, active),
+            self.nav_tab("decks", View::Decks, active),
+            self.nav_tab("about", View::About, active),
+            self.nav_tab("settings", View::Settings, active),
             self.theme_button(),
         ]
         .align_y(Alignment::Center)
-        .spacing(8);
+        .spacing(8)
+        .into()
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        if let Some(review) = &self.refresh_review {
+            return self.refresh_review_view(review);
+        }
         let body = match self.view {
-            View::Collection if self.copies.is_empty() => self.welcome(),
             View::Collection => self.collection(),
             View::FindCard => self.card_search_view(false),
             View::Manual => self.manual_card_view(),
@@ -2175,7 +2223,7 @@ impl App {
                 .padding([9, 12])
                 .width(Length::Fill)
         });
-        let content = column![header, body]
+        let content = column![self.header(), body]
             .push_maybe(notice)
             .spacing(17)
             .padding(iced::Padding {
@@ -2196,7 +2244,14 @@ impl App {
     }
 
     fn collection(&self) -> Element<'_, Message> {
-        self.owned_gallery(None)
+        if self.copies.is_empty() {
+            column![self.section_title("collection"), self.welcome()]
+                .spacing(15)
+                .height(Length::Fill)
+                .into()
+        } else {
+            self.owned_gallery(None)
+        }
     }
 
     fn owned_gallery(&self, deck: Option<&DeckContents>) -> Element<'_, Message> {
@@ -2276,16 +2331,14 @@ impl App {
         } else {
             let summary = &self.collection_summary;
             let value = self.collection_value_label();
-            column![
-                row![
-                    self.summary_facts(summary, value),
-                    space().width(Length::Fill),
-                    self.action("add-cards", Message::View(View::FindCard)),
-                ]
-                .align_y(Alignment::Center),
-                self.collection_breakdown(summary),
+            let heading = row![
+                self.section_title("collection"),
+                space().width(Length::Fill),
+                self.action("add-cards", Message::View(View::FindCard)),
             ]
-            .spacing(15)
+            .align_y(Alignment::Center);
+            let overview = column![heading, self.summary_facts(summary, value)].spacing(5);
+            column![overview, self.collection_breakdown(summary)].spacing(15)
         };
         content
             .push(controls)
@@ -3207,6 +3260,10 @@ impl App {
         .into()
     }
 
+    fn section_title(&self, key: &str) -> iced::widget::Text<'_> {
+        text(self.l.t(key)).font(brand::TITLE_FONT).size(28)
+    }
+
     fn panel<'a>(&'a self, key: &str, body: Element<'a, Message>) -> Element<'a, Message> {
         let back = match self.view {
             View::Details => self.detail_back,
@@ -3217,7 +3274,7 @@ impl App {
         column![
             row![
                 self.quiet("back", Message::View(back)),
-                text(self.l.t(key)).font(brand::TITLE_FONT).size(28)
+                self.section_title(key)
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -4352,6 +4409,174 @@ mod tests {
         fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
             self.0.insert(text.to_owned(), bounds);
         }
+    }
+
+    #[test]
+    fn collection_shows_a_heading_above_onboarding_and_owned_cards() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::{
+            Size,
+            advanced::{
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let (mut app, _) = App::open_at(path.clone(), tmp.path().join("art"), true);
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let heading_precedes = |app: &App, next: &str| -> anyhow::Result<()> {
+            let mut view = app.view();
+            let mut tree = Tree::new(view.as_widget());
+            let widget = view.as_widget_mut();
+            let node = widget.layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(1080.0, 770.0)),
+            );
+            let mut visible = VisibleText::default();
+            widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
+            let heading = visible.0.get("Collection").context("collection heading")?;
+            let header_item = visible.0.get("Settings").context("navigation label")?;
+            let content = visible
+                .0
+                .iter()
+                .find(|(label, _)| label.replace(['\u{2068}', '\u{2069}'], "") == next)
+                .map(|(_, bounds)| bounds)
+                .context("collection content")?;
+            assert!(header_item.y < heading.y && heading.y + heading.height <= content.y);
+            Ok(())
+        };
+
+        heading_precedes(&app, "Add your first card")?;
+        Store::open(&path)?.add_manual_cards(
+            uuid::Uuid::new_v4(),
+            &[sleeveleaf::catalog::ManualCard {
+                name: "Paper Lantern".into(),
+                language: "en".into(),
+                quantity: 1,
+                ..Default::default()
+            }],
+        )?;
+        assert!(app.reload_inventory());
+        heading_precedes(&app, "1 unique card")
+    }
+
+    #[test]
+    fn navigation_underlines_the_current_section_in_both_themes() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::{
+            Size,
+            advanced::{
+                layout::{Layout, Limits},
+                renderer::{Headless, Renderer as _, Style},
+                widget::Tree,
+            },
+            mouse,
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let mut store = Store::open(&path)?;
+        let deck = store.create_deck("Travel")?;
+        store.add_manual_cards(
+            uuid::Uuid::new_v4(),
+            &[sleeveleaf::catalog::ManualCard {
+                name: "Paper Lantern".into(),
+                set: Some("garden".into()),
+                collector_number: Some("1".into()),
+                language: "en".into(),
+                quantity: 1,
+                ..Default::default()
+            }],
+        )?;
+
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let mut renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let mut verify = |app: &App, selected: &str| -> anyhow::Result<()> {
+            let mut header = app.header();
+            let mut tree = Tree::new(header.as_widget());
+            let widget = header.as_widget_mut();
+            let bounds = Rectangle::with_size(Size::new(880.0, 50.0));
+            let node = widget.layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, bounds.size()),
+            );
+            let layout = Layout::new(&node);
+            let mut visible = VisibleText::default();
+            widget.operate(&mut tree, layout, &renderer, &mut visible);
+            let theme = app.theme();
+            let palette = theme.palette();
+            renderer.reset(bounds);
+            widget.draw(
+                &tree,
+                &mut renderer,
+                &theme,
+                &Style {
+                    text_color: palette.text,
+                },
+                layout,
+                mouse::Cursor::Unavailable,
+                &bounds,
+            );
+            let rgba = renderer.screenshot(Size::new(880, 50), 1.0, palette.background);
+            let image = ::image::RgbaImage::from_raw(880, 50, rgba).context("rendered header")?;
+            let [r, g, b, a] = palette.primary.into_rgba8();
+            for label in ["Collection", "Sets", "Decks", "About", "Settings"] {
+                let tab = visible.0.get(label).context("navigation tab")?;
+                let underlined = image.enumerate_pixels().any(|(x, y, pixel)| {
+                    let (x, y) = (f64::from(x), f64::from(y));
+                    *pixel == ::image::Rgba([r, g, b, a])
+                        && x > f64::from(tab.x)
+                        && x < f64::from(tab.x + tab.width)
+                        && y >= f64::from(tab.y + tab.height).floor()
+                });
+                assert_eq!(
+                    underlined,
+                    label == selected,
+                    "{label} with {selected} active"
+                );
+            }
+            Ok(())
+        };
+
+        verify(&app, "Collection")?;
+        let _ = app.update(Message::View(View::Sets));
+        verify(&app, "Sets")?;
+        let _ = app.update(Message::OpenSavedSet("garden".into()));
+        verify(&app, "Sets")?;
+        let printing = app
+            .album_cards()
+            .first()
+            .context("owned set card")?
+            .printing
+            .id
+            .clone();
+        let _ = app.update(Message::Inspect(printing, "nonfoil".into()));
+        verify(&app, "Sets")?;
+        let _ = app.update(Message::View(View::Decks));
+        verify(&app, "Decks")?;
+        let _ = app.update(Message::Deck(decks_view::Action::Open(deck.id)));
+        let _ = app.update(Message::Deck(decks_view::Action::StartAdd));
+        verify(&app, "Decks")?;
+        let _ = app.update(Message::View(View::About));
+        verify(&app, "About")?;
+        let _ = app.update(Message::SetAppearance(Appearance::Light));
+        let _ = app.update(Message::View(View::Settings));
+        verify(&app, "Settings")
     }
 
     #[test]

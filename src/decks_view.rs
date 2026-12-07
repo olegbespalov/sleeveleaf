@@ -90,8 +90,12 @@ impl App {
         self.deck_view.return_to_deck = false;
     }
 
+    pub(super) fn adding_from_deck(&self) -> bool {
+        self.deck_view.return_to_deck && self.active_deck().is_some()
+    }
+
     pub(super) fn finish_deck_add(&mut self) -> View {
-        let back = if self.deck_view.return_to_deck && self.active_deck().is_some() {
+        let back = if self.adding_from_deck() {
             View::Deck
         } else {
             View::Collection
