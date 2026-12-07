@@ -50,8 +50,10 @@ Tokens have their own rarity bucket and still count toward their card types.
 Multi-type cards count toward each type. Multicolor cards count only under
 Multicolor, and unknown color is separate from colorless.
 
-The set list can sort by name, release year, or completion, with unknown
-values last. Completion counts distinct paper collector numbers you own.
+The set list can sort by name, release year, completion, or saved total value,
+with unknown values last. Value sorting uses the estimate shown for the copies
+you own, including partial estimates, without fetching new prices.
+Completion counts distinct paper collector numbers you own.
 Sleeveleaf shows only the owned count until it knows the full set size, then
 shows the same percentage in the list and album. It can fetch the missing set
 size in the background without adding printings or copies.

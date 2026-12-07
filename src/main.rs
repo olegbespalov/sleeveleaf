@@ -5331,7 +5331,7 @@ mod tests {
         let rows = |app: &App| {
             app.set_rows()
                 .into_iter()
-                .map(|(catalog, _)| catalog.code.clone())
+                .map(|row| row.catalog.code.clone())
                 .collect::<Vec<_>>()
         };
         assert_eq!(rows(&app), ["ee", "a", "b", "c", "d"]);
@@ -5347,6 +5347,89 @@ mod tests {
             }));
             assert_eq!(rows(&app), expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn sets_sort_by_total_saved_value_with_unpriced_sets_last() -> anyhow::Result<()> {
+        use sleeveleaf::pricing::SetValueSort::{PriceAsc, PriceDesc};
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut db = Store::open(&path)?;
+        for (code, name, product, finish, quantity) in [
+            ("aster", "Aster", 99, "nonfoil", 1),
+            ("birch", "Birch Grove", 9, "nonfoil", 1),
+            ("zinnia", "Zinnia Grove", 10, "foil", 4),
+        ] {
+            let id = format!("{code}-1");
+            let catalog: Catalog = serde_json::from_value(serde_json::json!({
+                "code": code, "name": name, "printings": [{
+                    "id": id, "set": code, "number": "1", "name": "Paper Card",
+                    "lang": "en", "finishes": ["nonfoil", "foil"], "marketplace_id": product,
+                }],
+            }))?;
+            db.cache_full_set(catalog.clone())?;
+            let mut entries = vec![Entry {
+                printing_id: id.clone(),
+                language: "en".into(),
+                finish: finish.into(),
+                quantity,
+            }];
+            if code == "zinnia" {
+                entries.push(Entry {
+                    printing_id: id,
+                    language: "en".into(),
+                    finish: "nonfoil".into(),
+                    quantity: 1,
+                });
+            }
+            db.apply(
+                &catalog,
+                &Batch {
+                    id: uuid::Uuid::new_v4(),
+                    set: code.into(),
+                    entries,
+                },
+            )?;
+        }
+        db.save_prices(&PriceSnapshot {
+            date: "2026-01-01".into(),
+            quotes: vec![
+                sources::Quote {
+                    id: 9,
+                    finish: "nonfoil",
+                    cents: 700,
+                },
+                sources::Quote {
+                    id: 10,
+                    finish: "foil",
+                    cents: 250,
+                },
+            ],
+        })?;
+
+        let (mut app, _) = App::open_at(path, tmp.path().join("images"), true);
+        let _ = app.update(Message::View(View::Sets));
+        let ordered = |app: &App| {
+            app.set_rows()
+                .into_iter()
+                .map(|row| row.catalog.code.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ordered(&app), ["aster", "birch", "zinnia"]);
+        for (sort, expected) in [
+            (PriceAsc, ["birch", "zinnia", "aster"]),
+            (PriceDesc, ["zinnia", "birch", "aster"]),
+        ] {
+            let _ = app.update(Message::SetSort(Choice {
+                key: SetSort::Value(sort),
+                label: String::new(),
+            }));
+            assert_eq!(ordered(&app), expected);
+        }
+        let _ = app.update(Message::SetQuery("grove".into()));
+        assert_eq!(ordered(&app), ["zinnia", "birch"]);
         Ok(())
     }
 

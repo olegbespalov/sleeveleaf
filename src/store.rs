@@ -98,6 +98,12 @@ pub struct PriceTotals {
     pub total: u64,
 }
 
+impl PriceTotals {
+    pub(crate) fn estimated_cents(&self) -> Option<u128> {
+        (self.priced > 0).then_some(self.cents)
+    }
+}
+
 #[derive(serde::Serialize)]
 pub struct ValueEstimate<'a> {
     pub amount: String,
@@ -168,8 +174,8 @@ impl SavedPrices {
     }
 
     pub fn estimate(&self, totals: PriceTotals) -> Option<ValueEstimate<'_>> {
-        (totals.priced > 0).then(|| ValueEstimate {
-            amount: format!("{}.{:02}", totals.cents / 100, totals.cents % 100),
+        totals.estimated_cents().map(|cents| ValueEstimate {
+            amount: format!("{}.{:02}", cents / 100, cents % 100),
             currency: self.source.currency(),
             date: &self.date,
             priced_copies: totals.priced,

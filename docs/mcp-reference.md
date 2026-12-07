@@ -30,7 +30,11 @@ The `initialize` response includes workflow guidance for agent runners.
 - **`list_sets`** lists sets with owned cards, optionally filtered by a
   case-insensitive name or code substring in `query`. Each entry includes
   `set`, `set_name`, the known `release_year`, and the local album
-  `set_url`. It doesn't load new sets.
+  `set_url`. The `estimate` uses the selected source's saved prices and includes
+  `amount`, `currency`, `date`, `priced_copies`, and `total_copies`, or is
+  `null` if no copies have a quote. Use `sort: "price_asc"` or
+  `sort: "price_desc"` to rank by the saved estimate, with unpriced sets last.
+  The default is name order. This tool doesn't load new sets or refresh prices.
 - **`find_printings`** looks up a plain card `name` on Scryfall without
   requiring a set or changing the collection. Pick a printing using its
   `set`, collector number, language, and supported finishes. If `has_more`

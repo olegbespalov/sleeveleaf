@@ -6,7 +6,7 @@ use crate::{
     collection_csv::CollectionCsv,
     decks::{self, DeckEdit, DeckTarget},
     deep_link::DeepLink,
-    pricing::PriceSource,
+    pricing::{PriceSource, SetValueSort},
     sources::{self, CardMatch, PrintingPage},
     store::{MAX_BATCH, Receipt, SavedPrices, Store},
 };
@@ -34,6 +34,8 @@ const NO_SET: &str = "No set loaded. Load a set in Sleeveleaf first.";
 struct ListSets {
     /// Optional case-insensitive substring of the set name or code.
     query: String,
+    /// By default, sort by name. Use price_asc or price_desc for saved set value.
+    sort: Option<SetValueSort>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -234,7 +236,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "List sets with cards in your collection, optionally filtering by set name or code. Returns local album links without loading new sets.",
+        description = "List sets with owned cards, optionally filtering by set name or code or sorting by saved total value. Includes estimates and local album links without loading new sets or refreshing prices.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_sets(&self, Parameters(input): Parameters<ListSets>) -> CallToolResult {
@@ -248,19 +250,44 @@ impl Mcp {
                         .filter(|entry| entry.quantity > 0)
                         .map(|entry| entry.printing_id.as_str())
                         .collect();
-                    let rows: Vec<_> = sets
+                    let catalogs: Vec<_> = sets
                         .iter()
                         .map(|set| &set.catalog)
                         .filter(|catalog| {
                             catalog.has_owned_printing(&owned_ids)
                                 && catalog.matches_set_query(&input.query)
                         })
+                        .collect();
+                    let prices = db.prices_for_printings(
+                        db.price_source()?,
+                        catalogs
+                            .iter()
+                            .flat_map(|catalog| &catalog.printings)
+                            .filter(|p| owned_ids.contains(p.id.as_str())),
+                    )?;
+                    let mut totals = prices.totals_by_set(catalogs.iter().copied(), &copies);
+                    let mut rows: Vec<_> = catalogs
+                        .into_iter()
                         .map(|catalog| {
+                            (
+                                catalog,
+                                totals.remove(catalog.code.as_str()).unwrap_or_default(),
+                            )
+                        })
+                        .collect();
+                    if let Some(sort) = input.sort {
+                        // The collection snapshot is already ordered by name and code.
+                        rows.sort_by(|(_, a), (_, b)| sort.compare(a, b));
+                    }
+                    let rows: Vec<_> = rows
+                        .into_iter()
+                        .map(|(catalog, total)| {
                             json!({
                                 "set": catalog.code,
                                 "set_name": catalog.name,
                                 "release_year": catalog.release_year,
                                 "set_url": DeepLink::set_url(&catalog.code),
+                                "estimate": prices.estimate(total),
                             })
                         })
                         .collect();
@@ -1181,6 +1208,118 @@ mod tests {
                 }
             }
             assert_eq!(store.copies()?.len(), 2);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn list_sets_sorts_by_saved_value_and_reports_partial_estimates() -> Result<()> {
+        use crate::sources::{UsdQuote, UsdSnapshot};
+
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let zinnia = Uuid::new_v4();
+            let birch = Uuid::new_v4();
+            for (id, code, name, product, quantity) in [
+                (Uuid::new_v4(), "aster", "Aster", 99, 1),
+                (birch, "birch", "Birch Grove", 9, 1),
+                (zinnia, "zinnia", "Zinnia Grove", 10, 4),
+            ] {
+                let catalog: Catalog = serde_json::from_value(json!({
+                    "code": code, "name": name, "printings": [{
+                        "id": id, "set": code, "number": "1", "name": "Paper Card",
+                        "lang": "en", "finishes": ["nonfoil", "foil"], "marketplace_id": product,
+                    }]
+                }))?;
+                let entries = [("nonfoil", quantity), ("foil", 1)]
+                    .map(|(finish, quantity)| Entry {
+                        printing_id: id.to_string(),
+                        language: "en".into(),
+                        finish: finish.into(),
+                        quantity,
+                    })
+                    .to_vec();
+                store.cache_full_set(catalog.clone())?;
+                store.apply(
+                    &catalog,
+                    &crate::catalog::Batch {
+                        id: Uuid::new_v4(),
+                        set: code.into(),
+                        entries,
+                    },
+                )?;
+            }
+            store.save_prices(&sources::PriceSnapshot {
+                date: "2001-01-01".into(),
+                quotes: vec![
+                    sources::Quote {
+                        id: 9,
+                        finish: "nonfoil",
+                        cents: 700,
+                    },
+                    sources::Quote {
+                        id: 10,
+                        finish: "nonfoil",
+                        cents: 250,
+                    },
+                ],
+            })?;
+            for (sort, expected) in [
+                ("price_asc", json!(["birch", "zinnia", "aster"])),
+                ("price_desc", json!(["zinnia", "birch", "aster"])),
+            ] {
+                let result = client.call("list_sets", json!({"sort": sort})).await?;
+                let rows = result["structuredContent"]["sets"]
+                    .as_array()
+                    .with_context(|| format!("set results for {sort}: {result}"))?;
+                assert_eq!(
+                    json!(rows.iter().map(|row| &row["set"]).collect::<Vec<_>>()),
+                    expected
+                );
+                assert_eq!(rows[2]["estimate"], Value::Null);
+            }
+            let priced = client
+                .call("list_sets", json!({"sort":"price_desc","query":"zinnia"}))
+                .await?;
+            assert_eq!(
+                priced["structuredContent"]["sets"][0]["estimate"],
+                json!({
+                    "amount":"10.00","currency":"EUR","date":"2001-01-01",
+                    "priced_copies":4,"total_copies":5,
+                })
+            );
+
+            store.set_price_source(PriceSource::Scryfall)?;
+            store.set_setting("price-sync", "on")?;
+            store.finish_usd_sync(
+                &UsdSnapshot {
+                    date: "2001-01-02".into(),
+                    quotes: vec![
+                        UsdQuote {
+                            id: birch,
+                            finish: "foil",
+                            cents: 500,
+                        },
+                        UsdQuote {
+                            id: zinnia,
+                            finish: "foil",
+                            cents: 200,
+                        },
+                    ],
+                },
+                None,
+            )?;
+            let result = client
+                .call("list_sets", json!({"sort":"price_desc","query":"grove"}))
+                .await?;
+            let rows = result["structuredContent"]["sets"]
+                .as_array()
+                .context("USD set estimates")?;
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["set"], "birch");
+            assert_eq!(rows[0]["estimate"]["currency"], "USD");
+            assert_eq!(rows[1]["set"], "zinnia");
+            assert_eq!(rows[1]["estimate"]["amount"], "2.00");
             Ok(())
         })
     }

@@ -6,7 +6,9 @@ use iced::{
         text_input,
     },
 };
-use sleeveleaf::{album::SetCoverage, catalog::Catalog, i18n::I18n};
+use sleeveleaf::{
+    album::SetCoverage, catalog::Catalog, i18n::I18n, pricing::SetValueSort, store::PriceTotals,
+};
 use std::cmp::Ordering;
 
 const SET_LIST_ID: &str = "set-list";
@@ -19,15 +21,24 @@ pub(super) enum SetSort {
     Oldest,
     MostComplete,
     LeastComplete,
+    Value(SetValueSort),
+}
+
+pub(super) struct SetRow<'a> {
+    pub(super) catalog: &'a Catalog,
+    coverage: SetCoverage,
+    price: PriceTotals,
 }
 
 impl SetSort {
-    const OPTIONS: [Self; 5] = [
+    const OPTIONS: [Self; 7] = [
         Self::Name,
         Self::Newest,
         Self::Oldest,
         Self::MostComplete,
         Self::LeastComplete,
+        Self::Value(SetValueSort::PriceAsc),
+        Self::Value(SetValueSort::PriceDesc),
     ];
 
     fn choice(self, l: &I18n) -> Choice<Self> {
@@ -39,15 +50,17 @@ impl SetSort {
                 Self::Oldest => "sets-sort-oldest",
                 Self::MostComplete => "sets-sort-most-complete",
                 Self::LeastComplete => "sets-sort-least-complete",
+                Self::Value(SetValueSort::PriceAsc) => "sets-sort-value-asc",
+                Self::Value(SetValueSort::PriceDesc) => "sets-sort-value-desc",
             }),
         }
     }
 
-    fn compare(self, a: (&Catalog, SetCoverage), b: (&Catalog, SetCoverage)) -> Ordering {
+    fn compare(self, a: &SetRow<'_>, b: &SetRow<'_>) -> Ordering {
         let order = match self {
             Self::Name => Ordering::Equal,
             Self::Newest | Self::Oldest => {
-                known_first(a.0.release_year, b.0.release_year, |a, b| {
+                known_first(a.catalog.release_year, b.catalog.release_year, |a, b| {
                     if self == Self::Newest {
                         b.cmp(&a)
                     } else {
@@ -56,20 +69,25 @@ impl SetSort {
                 })
             }
             Self::MostComplete | Self::LeastComplete => {
-                known_first(a.1.fraction(), b.1.fraction(), |(a, at), (b, bt)| {
-                    // Rank the exact fractions, even when the displayed percentages tie.
-                    let order = ((a as u128) * (bt as u128)).cmp(&((b as u128) * (at as u128)));
-                    if self == Self::MostComplete {
-                        order.reverse()
-                    } else {
-                        order
-                    }
-                })
+                known_first(
+                    a.coverage.fraction(),
+                    b.coverage.fraction(),
+                    |(a, at), (b, bt)| {
+                        // Rank the exact fractions, even when the displayed percentages tie.
+                        let order = ((a as u128) * (bt as u128)).cmp(&((b as u128) * (at as u128)));
+                        if self == Self::MostComplete {
+                            order.reverse()
+                        } else {
+                            order
+                        }
+                    },
+                )
             }
+            Self::Value(sort) => sort.compare(&a.price, &b.price),
         };
         order
-            .then_with(|| a.0.name.cmp(&b.0.name))
-            .then_with(|| a.0.code.cmp(&b.0.code))
+            .then_with(|| a.catalog.name.cmp(&b.catalog.name))
+            .then_with(|| a.catalog.code.cmp(&b.catalog.code))
     }
 }
 
@@ -90,17 +108,27 @@ impl App {
             .unwrap_or(SetCoverage::Unknown { owned: 0 })
     }
 
-    pub(super) fn set_rows(&self) -> Vec<(&Catalog, SetCoverage)> {
-        let mut rows: Vec<_> = self
+    pub(super) fn set_rows(&self) -> Vec<SetRow<'_>> {
+        let catalogs: Vec<_> = self
             .sets
             .iter()
             .map(|set| &set.catalog)
             .filter(|c| {
                 self.owned_set_codes.contains(&c.code) && c.matches_set_query(&self.set_query)
             })
-            .map(|c| (c, self.coverage(c)))
             .collect();
-        rows.sort_by(|&a, &b| self.set_sort.compare(a, b));
+        let mut prices = self
+            .prices
+            .totals_by_set(catalogs.iter().copied(), &self.copies);
+        let mut rows: Vec<_> = catalogs
+            .into_iter()
+            .map(|catalog| SetRow {
+                catalog,
+                coverage: self.coverage(catalog),
+                price: prices.remove(catalog.code.as_str()).unwrap_or_default(),
+            })
+            .collect();
+        rows.sort_by(|a, b| self.set_sort.compare(a, b));
         rows
     }
 
@@ -150,15 +178,10 @@ impl App {
                 }),
             )]
         } else {
-            let mut prices = self
-                .prices
-                .totals_by_set(rows.iter().map(|&(catalog, _)| catalog), &self.copies);
             rows.into_iter()
-                .fold(Column::new().spacing(7), |list, (c, coverage)| {
-                    let value = prices
-                        .remove(c.code.as_str())
-                        .and_then(|total| self.price_total_label(total));
-                    list.push(self.set_row(c, coverage, value))
+                .fold(Column::new().spacing(7), |list, row| {
+                    let value = self.price_total_label(row.price);
+                    list.push(self.set_row(row.catalog, row.coverage, value))
                 })
         };
         self.panel(

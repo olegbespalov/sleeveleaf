@@ -1,9 +1,29 @@
 use crate::{
     sources,
-    store::{PriceSync, SavedPrices, Store},
+    store::{PriceSync, PriceTotals, SavedPrices, Store},
 };
 use anyhow::Result;
-use std::path::PathBuf;
+use std::{cmp::Ordering, path::PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SetValueSort {
+    PriceAsc,
+    PriceDesc,
+}
+
+impl SetValueSort {
+    /// Compare only the saved amounts. Sets without quotes go last either way.
+    pub fn compare(self, a: &PriceTotals, b: &PriceTotals) -> Ordering {
+        match (a.estimated_cents(), b.estimated_cents()) {
+            (Some(a), Some(b)) if self == Self::PriceDesc => b.cmp(&a),
+            (Some(a), Some(b)) => a.cmp(&b),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PriceSource {
