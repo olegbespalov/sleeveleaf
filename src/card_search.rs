@@ -8,6 +8,7 @@ use iced::{
 };
 use sleeveleaf::{
     catalog::{Entry, ManualCard, ManualFinish, Printing, language_key},
+    pricing::PriceSource,
     sources::{self, CardMatch, PrintingPage},
     store,
 };
@@ -300,8 +301,10 @@ impl App {
                         .or_else(|| p.finishes.first())
                         .cloned()
                         .unwrap_or_default();
-                    let marketplace_pending =
-                        self.prices_on && p.marketplace_id.is_none() && p.lang != "en";
+                    let marketplace_pending = self.prices_on
+                        && self.prices.source() == PriceSource::Cardmarket
+                        && p.marketplace_id.is_none()
+                        && p.lang != "en";
                     let marketplace = if marketplace_pending {
                         let printing = p.clone();
                         Task::perform(
@@ -553,23 +556,23 @@ impl App {
         if !self.prices_on {
             return None;
         }
-        let quote = selection
-            .card
-            .printing
-            .marketplace_id
-            .and_then(|product| self.prices.quote(product, &selection.finish));
+        let quote = self
+            .prices
+            .printing_quote(&selection.card.printing, &selection.finish);
         Some(match quote {
-            Some((cents, date)) => self.trend_quote_view(cents, date),
+            Some((cents, date)) => self.dated_quote_view(cents, date),
             None => self
                 .font
-                .text(
-                    self.l
-                        .t(if self.prices_loading || selection.marketplace_pending {
-                            "price-loading"
-                        } else {
-                            "printing-price-unavailable"
-                        }),
-                )
+                .text(self.l.t(
+                    if self.prices_loading
+                        || (self.prices.source() == PriceSource::Cardmarket
+                            && selection.marketplace_pending)
+                    {
+                        "price-loading"
+                    } else {
+                        "printing-price-unavailable"
+                    },
+                ))
                 .size(self.font.scale(13.0))
                 .into(),
         })

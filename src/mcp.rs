@@ -6,6 +6,7 @@ use crate::{
     collection_csv::CollectionCsv,
     decks::{self, DeckEdit, DeckTarget},
     deep_link::DeepLink,
+    pricing::PriceSource,
     sources::{self, CardMatch, PrintingPage},
     store::{MAX_BATCH, Receipt, SavedPrices, Store},
 };
@@ -214,7 +215,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "List saved decks, including empty decks, with IDs, sets, copy counts by type, rarity and color, and a saved EUR estimate when priced.",
+        description = "List saved decks, including empty decks, with IDs, sets, copy counts by type, rarity and color, and a saved estimate in the configured price source's currency when priced.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_decks(&self) -> CallToolResult {
@@ -230,12 +231,11 @@ impl Mcp {
                             deck.entries.iter().map(|entry| entry.printing_id.as_str())
                         })
                         .collect();
-                    let products = sets
+                    let printings = sets
                         .iter()
                         .flat_map(|set| &set.catalog.printings)
-                        .filter(|printing| owned.contains(printing.id.as_str()))
-                        .filter_map(|printing| printing.marketplace_id);
-                    let prices = db.prices_for(products)?;
+                        .filter(|printing| owned.contains(printing.id.as_str()));
+                    let prices = db.prices_for_printings(db.price_source()?, printings)?;
                     let summaries =
                         decks::summaries(&decks, sets.iter().map(|s| &s.catalog), &prices)
                             .collect::<Vec<_>>();
@@ -288,22 +288,24 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Look up physical card printings by name on Scryfall without changing the collection. Includes supported finishes, known card metadata, and cached Cardmarket Trend prices when price sync is enabled.",
+        description = "Look up physical card printings by name on Scryfall without changing the collection. Includes supported finishes, known card metadata, and cached quotes from the configured price source when price sync is enabled.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn find_printings(&self, Parameters(input): Parameters<FindPrintings>) -> CallToolResult {
         match sources::find_printings(&input.name, input.page).await {
             Ok(result) => {
                 let path = self.db.clone();
-                let products: Vec<_> = result
+                let printings: Vec<_> = result
                     .cards
                     .iter()
-                    .filter_map(|card| card.printing.marketplace_id)
+                    .map(|card| card.printing.clone())
                     .collect();
                 let prices = tokio::task::spawn_blocking(move || {
                     let db = Store::open_existing(&path, false).ok()?;
-                    (db.setting("price-sync").ok()?.as_deref() == Some("on"))
-                        .then(|| db.prices_for(products).ok())
+                    let source = db.price_source().ok()?;
+                    db.price_sync_active(source)
+                        .ok()?
+                        .then(|| db.prices_for_printings(source, &printings).ok())
                         .flatten()
                 })
                 .await
@@ -316,7 +318,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Add a reviewed paper printing without loading the set. Looks up uncached printings and, when price sync is on, missing localized Cardmarket IDs on Scryfall. A failed price lookup never blocks the addition. Reuse the same batch ID on retry.",
+        description = "Add a reviewed paper printing without loading the set. Looks up uncached printings and, when Cardmarket is the active price source and sync is on, missing localized Cardmarket IDs on Scryfall. A failed price lookup never blocks the addition. Reuse the same batch ID on retry.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -332,7 +334,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Fill the missing Cardmarket ID for a cached paper printing when price sync is enabled, and return its selected finish's dated quote from the saved guide. Never downloads the guide, adds copies, or changes settings.",
+        description = "Return the selected finish's dated quote for a cached paper printing from the configured price source, when sync is enabled. Fills a missing Cardmarket ID only when using Cardmarket. Never downloads a price guide, adds copies, or changes settings.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -454,7 +456,7 @@ impl Mcp {
                 });
                 Ok((
                     cached,
-                    db.setting("price-sync")?.as_deref() == Some("on"),
+                    db.price_sync_active(PriceSource::Cardmarket)?,
                     has_set_year,
                 ))
             })
@@ -511,34 +513,45 @@ impl Mcp {
     }
 
     async fn refresh_cached_card_price(&self, input: RefreshCardPrice) -> Result<Value> {
-        ensure!(
-            matches!(input.finish.as_str(), "nonfoil" | "foil"),
-            "unsupported price finish"
-        );
         let path = self.db.clone();
         let code = input.set.trim().to_ascii_lowercase();
         let id = input.printing_id;
-        let (printing, prices_on) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (printing, source, prices_on) = tokio::task::spawn_blocking(move || -> Result<_> {
             let db = Store::open_existing(&path, false)?;
+            let source = db.price_source()?;
             let catalog = set_catalog(&db, Some(&code))?;
             let printing = catalog.printing(&id).context("printing is not cached")?;
             ensure!(!printing.is_manual(), "manual card has no market printing");
-            Ok((
-                printing.clone(),
-                db.setting("price-sync")?.as_deref() == Some("on"),
-            ))
+            Ok((printing.clone(), source, db.price_sync_active(source)?))
         })
         .await??;
+        ensure!(
+            source.supports_finish(&input.finish),
+            "unsupported price finish"
+        );
         ensure!(
             printing.finishes.contains(&input.finish),
             "finish is not available for printing"
         );
         if !prices_on {
-            return Ok(json!({"status": "sync_disabled", "cardmarket_trend": null}));
+            return Ok(json!({"status": "sync_disabled", (quote_key(source)): null}));
+        }
+        if source == PriceSource::Scryfall {
+            let path = self.db.clone();
+            return tokio::task::spawn_blocking(move || {
+                let db = Store::open_existing(&path, false)?;
+                if !db.price_sync_active(source)? {
+                    return Ok(json!({"status": "sync_disabled", (quote_key(source)): null}));
+                }
+                let prices = db.prices_for_printings(source, [&printing])?;
+                let quote = prices.printing_quote(&printing, &input.finish)
+                    .map(|(cents, date)| price_quote(source, &input.finish, cents, date));
+                Ok(json!({"status": if quote.is_some() { "quoted" } else { "no_quote" }, (quote_key(source)): quote}))
+            }).await?;
         }
         let product = self.price_product(&printing).await?;
         self.write_collection(move |db| {
-            if db.setting("price-sync")?.as_deref() != Some("on") {
+            if !db.price_sync_active(source)? {
                 return Ok(json!({"status": "sync_disabled", "cardmarket_trend": null}));
             }
             if let Some(product) = product {
@@ -547,7 +560,7 @@ impl Mcp {
                 }
                 let quote = db
                     .saved_quote(product, &input.finish)?
-                    .map(|(cents, date)| price_quote(&input.finish, cents, &date));
+                    .map(|(cents, date)| price_quote(source, &input.finish, cents, &date));
                 return Ok(
                     json!({"status": if quote.is_some() { "quoted" } else { "no_quote" },
                     "cardmarket_trend": quote}),
@@ -601,8 +614,15 @@ impl Mcp {
     }
 }
 
-fn price_quote(finish: &str, cents: i64, date: &str) -> Value {
-    json!({"finish": finish, "cents": cents, "currency": "EUR", "date": date})
+fn quote_key(source: PriceSource) -> &'static str {
+    match source {
+        PriceSource::Cardmarket => "cardmarket_trend",
+        PriceSource::Scryfall => "scryfall_usd",
+    }
+}
+
+fn price_quote(source: PriceSource, finish: &str, cents: i64, date: &str) -> Value {
+    json!({"finish": finish, "cents": cents, "currency": source.currency(), "date": date})
 }
 
 fn printing_results(page: u32, result: PrintingPage, prices: Option<&SavedPrices>) -> Value {
@@ -621,20 +641,20 @@ fn printing_results(page: u32, result: PrintingPage, prices: Option<&SavedPrices
                 "mana_costs": p.mana_costs,
                 "classification": (!p.classification.is_empty()).then_some(&p.classification),
             });
-            if let Some((prices, product)) = prices.zip(p.marketplace_id) {
+            if let Some(prices) = prices {
                 let quotes: Vec<_> = p
                     .finishes
                     .iter()
                     .filter_map(|finish| {
                         prices
-                            .quote(product, finish)
-                            .map(|(cents, date)| price_quote(finish, cents, date))
+                            .printing_quote(&p, finish)
+                            .map(|(cents, date)| price_quote(prices.source(), finish, cents, date))
                     })
                     .collect();
                 if !quotes.is_empty()
                     && let Some(row) = fields.as_object_mut()
                 {
-                    row.insert("cardmarket_trend".into(), json!(quotes));
+                    row.insert(quote_key(prices.source()).into(), json!(quotes));
                 }
             }
             fields
@@ -800,7 +820,9 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
     );
     let prices = sort
         .by_price()
-        .then(|| db.prices_for(matches.iter().filter_map(|row| row.printing.marketplace_id)))
+        .then(|| {
+            db.prices_for_printings(db.price_source()?, matches.iter().map(|row| row.printing))
+        })
         .transpose()?;
     sort.apply(&mut matches, |row| {
         prices.as_ref()?.finish_cents(row.printing, row.finish)
@@ -2334,6 +2356,130 @@ mod tests {
                 Ok(())
             },
         )
+    }
+
+    #[test]
+    fn protocol_uses_scryfall_usd_for_finish_quotes_sort_and_deck_value() -> Result<()> {
+        use crate::sources::{UsdQuote, UsdSnapshot};
+
+        protocol(async |mut client, path| {
+            let mut db = Store::open(&path)?;
+            let id = Uuid::new_v4();
+            let set: Catalog = serde_json::from_value(json!({
+                "code": "demo", "name": "Paper Garden", "printings": [{
+                    "id": id, "set": "demo", "number": "12", "name": "Paper Lantern",
+                    "lang": "en", "finishes": ["nonfoil", "foil", "etched"], "marketplace_id": 9,
+                }]
+            }))?;
+            db.cache_full_set(set.clone())?;
+            db.apply_album_batch_to(
+                &set,
+                Batch {
+                    id: Uuid::new_v4(),
+                    set: set.code.clone(),
+                    entries: [("nonfoil", 2), ("foil", 1), ("etched", 3)]
+                        .into_iter()
+                        .map(|(finish, quantity)| Entry {
+                            printing_id: id.to_string(),
+                            language: "en".into(),
+                            finish: finish.into(),
+                            quantity,
+                        })
+                        .collect(),
+                },
+                Some(DeckTarget::Name("Paper")),
+            )?;
+            db.save_prices(&sources::PriceSnapshot {
+                date: "2026-01-01".into(),
+                quotes: vec![sources::Quote {
+                    id: 9,
+                    finish: "foil",
+                    cents: 100_000,
+                }],
+            })?;
+            db.set_price_source(PriceSource::Scryfall)?;
+            db.set_setting("price-sync", "on")?;
+            db.finish_usd_sync(
+                &UsdSnapshot {
+                    date: "2026-01-03".into(),
+                    quotes: vec![
+                        UsdQuote {
+                            id,
+                            finish: "nonfoil",
+                            cents: 100,
+                        },
+                        UsdQuote {
+                            id,
+                            finish: "etched",
+                            cents: 400,
+                        },
+                    ],
+                },
+                Some("test-export"),
+            )?;
+
+            let quoted = client
+                .call(
+                    "refresh_card_price",
+                    json!({"set":"demo", "printing_id": id, "finish":"etched"}),
+                )
+                .await?;
+            assert_eq!(
+                quoted["structuredContent"],
+                json!({"status":"quoted", "scryfall_usd": {
+                    "finish":"etched", "cents":400, "currency":"USD", "date":"2026-01-03",
+                }})
+            );
+            let missing = client
+                .call(
+                    "refresh_card_price",
+                    json!({"set":"demo", "printing_id": id, "finish":"foil"}),
+                )
+                .await?;
+            assert_eq!(
+                missing["structuredContent"],
+                json!({"status":"no_quote", "scryfall_usd":null})
+            );
+            let result = client
+                .call(
+                    "search_cards",
+                    json!({"collection": true, "sort":"price_desc"}),
+                )
+                .await?;
+            let rows = result["structuredContent"]["cards"]
+                .as_array()
+                .context("sorted rows")?;
+            assert_eq!(
+                rows.iter()
+                    .map(|card| card["finish"].as_str())
+                    .collect::<Vec<_>>(),
+                [Some("etched"), Some("nonfoil"), Some("foil")]
+            );
+            let decks = client.call("list_decks", json!({})).await?;
+            assert_eq!(
+                decks["structuredContent"]["decks"][0]["estimate"],
+                json!({
+                    "amount":"14.00", "currency":"USD", "date":"2026-01-03", "priced_copies":5, "total_copies":6,
+                })
+            );
+            let result = PrintingPage {
+                cards: vec![CardMatch {
+                    set_name: set.name.clone(),
+                    printing: set.printing(&id.to_string()).context("printing")?.clone(),
+                }],
+                has_more: false,
+            };
+            let details = printing_results(1, result, Some(&db.prices()?));
+            assert_eq!(
+                details["printings"][0]["scryfall_usd"]
+                    .as_array()
+                    .context("USD quotes")?
+                    .len(),
+                2
+            );
+            assert!(details["printings"][0].get("cardmarket_trend").is_none());
+            Ok(())
+        })
     }
 
     #[test]

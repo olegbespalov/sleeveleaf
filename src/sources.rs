@@ -3,6 +3,7 @@ use crate::catalog::{
     ClassifiedTypes, GalleryFields, GalleryMetadata, OracleSection, PrintTreatment, Printing,
     Rarity,
 };
+use crate::pricing::{Download, PriceDownload};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
@@ -974,6 +975,258 @@ pub struct Quote {
     pub cents: i64,
 }
 
+#[derive(Debug)]
+pub(crate) struct UsdSnapshot {
+    pub date: String,
+    pub quotes: Vec<UsdQuote>,
+}
+
+#[derive(Debug)]
+pub(crate) struct UsdQuote {
+    pub id: uuid::Uuid,
+    pub finish: &'static str,
+    pub cents: i64,
+}
+
+#[derive(Deserialize)]
+struct BulkPriceFile {
+    jsonl_download_uri: Option<String>,
+    download_uri: Option<String>,
+    updated_at: String,
+}
+
+impl BulkPriceFile {
+    fn download(&self) -> Result<(Url, UsdExportFormat)> {
+        let (raw, format) = if let Some(raw) = &self.jsonl_download_uri {
+            (raw, UsdExportFormat::JsonLines)
+        } else {
+            (
+                self.download_uri
+                    .as_ref()
+                    .context("Scryfall price export has no download URL")?,
+                UsdExportFormat::Array,
+            )
+        };
+        let url = Url::parse(raw)?;
+        ensure!(
+            trusted(&url, "data.scryfall.io"),
+            "unexpected Scryfall export source"
+        );
+        Ok((url, format))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum UsdExportFormat {
+    JsonLines,
+    Array,
+}
+
+#[derive(Deserialize)]
+struct BulkPriceCard {
+    id: uuid::Uuid,
+    games: Vec<String>,
+    finishes: Vec<String>,
+    prices: Option<DollarPrices>,
+}
+
+#[derive(Deserialize)]
+struct DollarPrices {
+    usd: Option<String>,
+    usd_foil: Option<String>,
+    usd_etched: Option<String>,
+}
+
+impl BulkPriceCard {
+    fn append_quotes(self, quotes: &mut Vec<UsdQuote>) {
+        if !self.games.iter().any(|game| game == "paper") {
+            return;
+        }
+        let Some(prices) = self.prices else { return };
+        for (finish, raw) in [
+            ("nonfoil", prices.usd),
+            ("foil", prices.usd_foil),
+            ("etched", prices.usd_etched),
+        ] {
+            if let Some(cents) = raw.as_deref().and_then(dollar_cents)
+                && self.finishes.iter().any(|available| available == finish)
+            {
+                quotes.push(UsdQuote {
+                    id: self.id,
+                    finish,
+                    cents,
+                });
+            }
+        }
+    }
+}
+
+fn dollar_cents(value: &str) -> Option<i64> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let fraction = match fraction.as_bytes() {
+        [] => 0,
+        [tens @ b'0'..=b'9'] => i64::from(tens - b'0') * 10,
+        [tens @ b'0'..=b'9', ones @ b'0'..=b'9'] => {
+            i64::from(tens - b'0') * 10 + i64::from(ones - b'0')
+        }
+        _ => return None,
+    };
+    let cents = whole
+        .parse::<i64>()
+        .ok()?
+        .checked_mul(100)?
+        .checked_add(fraction)?;
+    (cents > 0).then_some(cents)
+}
+
+struct UsdQuotes(Vec<UsdQuote>);
+
+impl<'de> Deserialize<'de> for UsdQuotes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct QuotesVisitor;
+        impl<'de> serde::de::Visitor<'de> for QuotesVisitor {
+            type Value = UsdQuotes;
+
+            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                out.write_str("a Scryfall bulk card array")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<UsdQuotes, A::Error> {
+                let mut quotes = Vec::new();
+                while let Some(card) = seq.next_element::<BulkPriceCard>()? {
+                    card.append_quotes(&mut quotes);
+                }
+                Ok(UsdQuotes(quotes))
+            }
+        }
+        deserializer.deserialize_seq(QuotesVisitor)
+    }
+}
+
+const MAX_SCRYFALL_EXPORT: u64 = 1024 * 1024 * 1024;
+
+fn parse_usd_guide(
+    input: impl std::io::Read,
+    date: String,
+    format: UsdExportFormat,
+) -> Result<UsdSnapshot> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut input = BufReader::new(input);
+    let input: Box<dyn Read> = if input.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
+        Box::new(flate2::bufread::MultiGzDecoder::new(input))
+    } else {
+        Box::new(input)
+    };
+    // Take one extra byte so an export truncated exactly between JSONL rows
+    // cannot be mistaken for a complete snapshot.
+    let mut limited = BufReader::new(input.take(MAX_SCRYFALL_EXPORT + 1));
+    let quotes = match format {
+        UsdExportFormat::Array => serde_json::from_reader::<_, UsdQuotes>(&mut limited)?.0,
+        UsdExportFormat::JsonLines => {
+            let mut quotes = Vec::new();
+            for card in
+                serde_json::Deserializer::from_reader(&mut limited).into_iter::<BulkPriceCard>()
+            {
+                card?.append_quotes(&mut quotes);
+            }
+            quotes
+        }
+    };
+    ensure!(limited.get_ref().limit() > 0, "oversized Scryfall export");
+    ensure!(!quotes.is_empty(), "Scryfall export contains no USD quotes");
+    Ok(UsdSnapshot { date, quotes })
+}
+
+pub(crate) async fn fetch_usd_prices(previous: Option<&str>) -> Result<Download> {
+    use std::io::{Seek, SeekFrom};
+    use tokio::io::AsyncWriteExt;
+    let client = client()?;
+    let index = request_scryfall(
+        &client,
+        Url::parse("https://api.scryfall.com/bulk-data/default-cards")?,
+    )
+    .await?;
+    if let Some(delay) = price_retry_delay(&index) {
+        return Ok(Download::RetryLater(delay));
+    }
+    let meta: BulkPriceFile =
+        serde_json::from_slice(&read_bounded(index.error_for_status()?, 128_000).await?)?;
+    let (url, format) = meta.download()?;
+    let date = source_date(&meta.updated_at)?.to_owned();
+    if previous == Some(url.as_str()) {
+        return Ok(Download::Unchanged);
+    }
+    let mut response = client
+        .get(url.clone())
+        .timeout(Duration::from_secs(300))
+        .send()
+        .await?;
+    ensure!(
+        trusted(response.url(), "data.scryfall.io"),
+        "unexpected Scryfall export source"
+    );
+    if let Some(delay) = price_retry_delay(&response) {
+        return Ok(Download::RetryLater(delay));
+    }
+    response = response.error_for_status()?;
+    ensure!(
+        response
+            .content_length()
+            .is_none_or(|length| length <= MAX_SCRYFALL_EXPORT),
+        "oversized Scryfall export"
+    );
+    let mut temporary = tokio::fs::File::from_std(tempfile::tempfile()?);
+    let mut length = 0;
+    while let Some(chunk) = response.chunk().await? {
+        length += u64::try_from(chunk.len())?;
+        ensure!(length <= MAX_SCRYFALL_EXPORT, "oversized Scryfall export");
+        temporary.write_all(&chunk).await?;
+    }
+    temporary.flush().await?;
+    let mut temporary = temporary.into_std().await;
+    let snapshot = tokio::task::spawn_blocking(move || {
+        temporary.seek(SeekFrom::Start(0))?;
+        parse_usd_guide(temporary, date, format)
+    })
+    .await??;
+    Ok(Download::Updated(
+        PriceDownload::Scryfall(snapshot),
+        Some(url.into()),
+    ))
+}
+
+fn price_retry_delay(response: &reqwest::Response) -> Option<i64> {
+    use reqwest::{StatusCode, header};
+    matches!(
+        response.status(),
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+    )
+    .then(|| {
+        response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| {
+                if let Ok(seconds) = value.parse::<i64>() {
+                    return Some(seconds);
+                }
+                let when = httpdate::parse_http_date(value).ok()?;
+                let duration = when
+                    .duration_since(std::time::SystemTime::now())
+                    .unwrap_or_default();
+                Some(i64::try_from(duration.as_secs().saturating_add(1)).unwrap_or(i64::MAX))
+            })
+            .unwrap_or(900)
+            .max(60)
+    })
+}
+
 pub enum PriceGuideResponse {
     Unchanged,
     Updated(PriceSnapshot, Option<String>),
@@ -996,26 +1249,11 @@ pub async fn fetch_prices(etag: Option<&str>) -> Result<PriceGuideResponse> {
         trusted(response.url(), "downloads.s3.cardmarket.com"),
         "unexpected price guide source"
     );
+    if let Some(delay) = price_retry_delay(&response) {
+        return Ok(PriceGuideResponse::RetryLater(delay));
+    }
     match response.status() {
         StatusCode::NOT_MODIFIED if etag.is_some() => return Ok(PriceGuideResponse::Unchanged),
-        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
-            let seconds = response
-                .headers()
-                .get(header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| {
-                    if let Ok(seconds) = value.parse::<i64>() {
-                        return Some(seconds);
-                    }
-                    let when = httpdate::parse_http_date(value).ok()?;
-                    let duration = when
-                        .duration_since(std::time::SystemTime::now())
-                        .unwrap_or_default();
-                    Some(i64::try_from(duration.as_secs().saturating_add(1)).unwrap_or(i64::MAX))
-                })
-                .unwrap_or(900);
-            return Ok(PriceGuideResponse::RetryLater(seconds.max(60)));
-        }
         StatusCode::OK => {}
         status => anyhow::bail!("unexpected Cardmarket response: {status}"),
     }
@@ -1028,10 +1266,8 @@ pub async fn fetch_prices(etag: Option<&str>) -> Result<PriceGuideResponse> {
     Ok(PriceGuideResponse::Updated(snapshot, etag))
 }
 
-fn parse_guide(bytes: &[u8]) -> Result<PriceSnapshot> {
-    let guide: Guide = serde_json::from_slice(bytes)?;
-    let date = guide
-        .created_at
+fn source_date(timestamp: &str) -> Result<&str> {
+    timestamp
         .get(..10)
         .filter(|s| {
             s.as_bytes().iter().enumerate().all(|(i, b)| {
@@ -1042,8 +1278,12 @@ fn parse_guide(bytes: &[u8]) -> Result<PriceSnapshot> {
                 }
             })
         })
-        .context("invalid price guide date")?
-        .to_owned();
+        .context("invalid price guide date")
+}
+
+fn parse_guide(bytes: &[u8]) -> Result<PriceSnapshot> {
+    let guide: Guide = serde_json::from_slice(bytes)?;
+    let date = source_date(&guide.created_at)?.to_owned();
     ensure!(!guide.price_guides.is_empty(), "empty price guide");
     let mut quotes = vec![];
     for p in guide.price_guides {
@@ -1072,6 +1312,61 @@ fn parse_guide(bytes: &[u8]) -> Result<PriceSnapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usd_export_keeps_paper_finishes_separate_and_skips_missing_or_invalid_prices() -> Result<()>
+    {
+        use std::io::Write;
+        let data = br#"[
+            {"id":"00000000-0000-4000-8000-000000000001","games":["paper"],"finishes":["nonfoil","foil","etched"],"prices":{"usd":"1.23","usd_foil":"2.50","usd_etched":"4.2","eur":"0.99"}},
+            {"id":"00000000-0000-4000-8000-000000000002","games":["paper"],"finishes":["foil","etched"],"prices":{"usd":"1.23","usd_foil":null,"usd_etched":"0.001","eur_foil":"0.99"}},
+            {"id":"00000000-0000-4000-8000-000000000003","games":["arena"],"finishes":["nonfoil"],"prices":{"usd":"8.00"}}
+        ]"#;
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(data)?;
+        let jsonl = rows
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut compressed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        compressed.write_all(jsonl.as_bytes())?;
+        let compressed = compressed.finish()?;
+        let file: BulkPriceFile = serde_json::from_str(
+            r#"{
+            "updated_at":"2026-01-03T11:00:00Z",
+            "jsonl_download_uri":"https://data.scryfall.io/default-cards/test.jsonl.gz"
+        }"#,
+        )?;
+        let (_, format) = file.download()?;
+        for (input, format) in [
+            (data.as_slice(), UsdExportFormat::Array),
+            (compressed.as_slice(), format),
+        ] {
+            let result = parse_usd_guide(input, source_date(&file.updated_at)?.into(), format)?;
+            assert_eq!(result.date, "2026-01-03");
+            let id = uuid::Uuid::parse_str("00000000-0000-4000-8000-000000000001")?;
+            assert_eq!(
+                result
+                    .quotes
+                    .iter()
+                    .map(|q| (q.id, q.finish, q.cents))
+                    .collect::<Vec<_>>(),
+                [(id, "nonfoil", 123), (id, "foil", 250), (id, "etched", 420)]
+            );
+        }
+        assert!(
+            parse_usd_guide(
+                b"[]".as_slice(),
+                "2026-01-03".into(),
+                UsdExportFormat::Array
+            )
+            .is_err()
+        );
+        for bad in ["0", "NaN", "-1.23", "92233720368547759.00"] {
+            assert_eq!(dollar_cents(bad), None);
+        }
+        Ok(())
+    }
 
     #[test]
     fn set_number_metadata_counts_paper_collector_numbers_not_printing_rows() -> Result<()> {
@@ -1588,6 +1883,39 @@ mod tests {
                 (23, "foil", 1000)
             ]
         );
+    }
+
+    #[test]
+    #[ignore = "downloads the live Scryfall bulk export"]
+    fn public_scryfall_usd_smoke() -> Result<()> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let Download::Updated(PriceDownload::Scryfall(snapshot), Some(version)) =
+                    fetch_usd_prices(None).await?
+                else {
+                    anyhow::bail!("expected a Scryfall price snapshot");
+                };
+                assert!(
+                    snapshot
+                        .quotes
+                        .iter()
+                        .any(|quote| quote.finish == "nonfoil")
+                );
+                assert!(snapshot.quotes.iter().any(|quote| quote.finish == "foil"));
+                assert!(snapshot.quotes.iter().any(|quote| quote.finish == "etched"));
+                assert!(matches!(
+                    fetch_usd_prices(Some(&version)).await?,
+                    Download::Unchanged
+                ));
+                println!(
+                    "{} USD quotes as of {}",
+                    snapshot.quotes.len(),
+                    snapshot.date
+                );
+                Ok(())
+            })
     }
 
     #[test]

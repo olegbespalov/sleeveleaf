@@ -4697,6 +4697,7 @@ dependencies = [
  "csv",
  "dark-light",
  "directories",
+ "flate2",
  "fluent-bundle",
  "httpdate",
  "iced",

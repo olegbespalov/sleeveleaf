@@ -246,23 +246,25 @@ independently, and both transports offer the same tools.
   `set`, collector number, language, and supported finishes. If `has_more`
   is true, pass the next `page`. Results also include `rarity`, `is_token`,
   `card_types`, and `colors`. Unknown values are `null`, while `[]` for colors
-  means colorless. The source rarity is returned even for tokens. When price sync is enabled, `cardmarket_trend`
-  may include locally saved quotes with `finish`, EUR `cents`, `currency`,
-  and guide `date`. The tool does not refresh the price guide. It requires a
+  means colorless. The source rarity is returned even for tokens. When price sync is enabled,
+  the configured source may return `cardmarket_trend` (EUR) or `scryfall_usd` (USD).
+  Each saved quote includes `finish`, `cents` in that currency, `currency`,
+  and snapshot `date`. The tool does not refresh the price source. It requires a
   connection for the printing search.
 - **`add_printing`** saves one reviewed printing and its copies without
   loading a full set. Pass `set`, a new UUID as `batch_id`, and an `entry`
   with `printing_id`, actual `language`, `finish` and `quantity`. An
-  uncached printing ID is verified on Scryfall. When price sync is on, the
+  uncached printing ID is verified on Scryfall. When Cardmarket sync is on, the
   tool also tries to fill a missing Cardmarket ID from the exact English
   printing. A failed price lookup never blocks the addition. Retry with
   the same batch ID and input to avoid adding copies twice.
-- **`refresh_card_price`** takes a cached `set`, `printing_id` and `finish`
-  (`nonfoil` or `foil`). When price sync is on, it fills a missing Cardmarket
-  ID and returns the selected finish's dated `cardmarket_trend` from the saved
-  guide, or `null` if unavailable. The status is `quoted`, `no_quote`,
-  `unmatched`, or `sync_disabled`. It never downloads the guide, changes
-  settings, or adds copies.
+- **`refresh_card_price`** takes a cached `set`, `printing_id` and `finish`.
+  With price sync enabled, it returns the selected finish's dated quote from
+  the configured source, or `null` if unavailable. For Cardmarket it accepts
+  `nonfoil` or `foil`, can fill a missing product ID, and returns `cardmarket_trend`.
+  For Scryfall it also accepts `etched` and returns `scryfall_usd`. The status is
+  `quoted`, `no_quote`, `unmatched` (Cardmarket only), or `sync_disabled`.
+  The tool never downloads a price snapshot, changes settings, or adds copies.
 - **`add_manual_cards`** saves an offline batch of reviewed cards, including
   across multiple sets. It can start a new collection and makes no network
   requests. Pass a new UUID as `batch_id` and an `entries` array with
@@ -340,7 +342,7 @@ independently, and both transports offer the same tools.
   totals for tokens, multicolor, colorless, and unknown metadata. Maps omit
   categories with zero copies. An unrecorded set has a null code and name.
   The `estimate` is null without saved quotes. Otherwise it includes a decimal
-  `amount` string, `currency` (EUR), guide `date`, and `priced_copies` and
+  `amount` string, `currency` (EUR or USD), snapshot `date`, and `priced_copies` and
   `total_copies` so clients can distinguish partial totals.
 - **`create_deck`** takes a `name` and returns the deck's `id` and `name`
   without adding copies. Deck name lookup is case-insensitive.
@@ -380,23 +382,31 @@ These fields are returned as data and do not add new search parameters yet.
 
 ### Optional prices
 
-Settings → **Sync Cardmarket prices** is off by default. When on, the open
-application attempts one automatic update per 24 hours. Sleeveleaf uses the public
-Cardmarket Magic price guide and keeps only the latest successful guide
+In **Settings → Prices**, choose **Cardmarket Trend (EUR)** or **Scryfall estimate (USD)**.
+Cardmarket is the default price source and **Sync prices** is off by default.
+Scryfall's USD estimates come from its public Default Cards bulk export, not
+from an exchange-rate conversion. Scryfall quotes match exact paper printing
+IDs and may not cover localized printings absent from that export. Cardmarket
+can quote nonfoil and foil, and Scryfall can also quote etched when available.
+Neither source gives a price for a particular condition or seller. A missing
+quote is not zero and never falls back to the other market.
+
+When sync is enabled, the open application attempts one automatic update per
+source per 24 hours. It keeps the latest successful snapshot from each source
 locally, including quotes for cards not yet in the collection. Adding copies
-does not download the guide again. A missing quote is not zero. Trend is a reference for
-the printing and finish, not a quotation for a particular language, condition
-or seller. Disabling sync keeps prior quotes and stops future requests.
+does not download the snapshot again. Switching sources selects that source's
+saved prices immediately. Disabling sync keeps both caches and stops starting
+new price checks.
 Next to the copy count, **Collection** shows the total estimated value using
 the latest saved price guide. The deck and set lists and their galleries
 show the same estimate for their own copies, independently of filters.
-Card details show one saved Trend price and its date for the selected
+Card details show one saved price, its source, and its date for the selected
 finish when a quote is available. Use **⋯ → Refresh price** in card details
-when sync is on. This fills in a missing Cardmarket product and can check the
-public guide before the next automatic update. Sleeveleaf uses conditional
-requests when available, so it only downloads the guide again if the server
-reports a change. Repeated checks are spaced apart and server retry delays
-are respected.
+when sync is on. This can check the selected source before the next automatic
+update and fills in a missing product ID when using Cardmarket. Sleeveleaf uses
+conditional requests for Cardmarket when available and only fetches a new
+Scryfall export when its published download changes. Repeated checks are spaced
+apart and server retry delays are respected.
 The action does not change the printing, language, finish, or quantity of
 the owned copy. Estimates are independent of search and filters. Copies
 without a quote for their finish are excluded, with coverage shown when the
@@ -463,10 +473,11 @@ futures without enabling blanket `pedantic` rules. Tests can use direct fixture
 access and fail-fast assertions. Keep any necessary lint suppression local and
 state why it is safe. Do not mask the existing code with a lint baseline.
 
-The optional public-source smoke test requests the Scryfall catalog and the
-official Cardmarket export:
+The optional public-source smoke tests request the Scryfall catalog and official
+price exports. The USD check downloads the Scryfall bulk card file:
 
     cargo test public_sources_smoke -- --ignored --nocapture
+    cargo test public_scryfall_usd_smoke -- --ignored --nocapture
 
 On a running Android emulator, run the on-device OCR and localization smoke
 tests with `cd android && ./gradlew connectedDebugAndroidTest`. The external
@@ -488,7 +499,7 @@ of local agent access, credits, and the full bundled font and scanner-model
 licenses, available offline.
 
 - Card information and unmodified images are retrieved from [Scryfall](https://scryfall.com/docs/api).
-- Optional reference prices use the [public Cardmarket price guide](https://insight.cardmarket.com/en/Articles/scryfall-x-cardmarket).
+- Optional reference prices use the [public Cardmarket price guide](https://insight.cardmarket.com/en/Articles/scryfall-x-cardmarket) for EUR and the [Scryfall bulk card export](https://scryfall.com/docs/api/bulk-data) for USD.
 - The desktop interface uses the unmodified Alegreya Regular and Bold fonts by
   Juan Pablo del Peral for Huerta Tipográfica, from [Alegreya v2.008](https://github.com/huertatipografica/Alegreya/tree/v2.008).
   The fonts are licensed under the [SIL Open Font License 1.1](assets/fonts/alegreya/OFL.txt).

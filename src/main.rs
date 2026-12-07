@@ -32,18 +32,21 @@ use sleeveleaf::{
     decks::{self, DeckContents},
     deep_link::DeepLink,
     i18n::{I18n, UiLanguage},
+    pricing::{PriceCheck, PriceSource, unix_seconds},
     receive, sources,
     store::{
         self, DetailConflict, DetailField, DetailRefresh, PriceTotals, SavedPrices, SavedSet,
         Store, ValueEstimate,
     },
 };
+#[cfg(test)]
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use brand::FontSize;
@@ -417,7 +420,8 @@ enum Message {
     StepFontSize(bool),
     Settings(desktop_settings::Action),
     TogglePrices(bool),
-    Prices(Result<Option<PriceCheck>, String>),
+    SetPriceSource(PriceSource),
+    Prices(PriceSource, Result<Option<PriceCheck>, String>),
     Tick,
     CheckInventory,
     Address(String),
@@ -449,12 +453,6 @@ impl std::fmt::Debug for View {
 struct RefreshReview {
     fetched: Catalog,
     conflicts: Vec<DetailConflict>,
-}
-
-#[derive(Clone, Debug)]
-struct PriceCheck {
-    prices: SavedPrices,
-    changed: bool,
 }
 
 #[derive(Default)]
@@ -588,10 +586,14 @@ impl App {
             .as_deref()
             .map(Appearance::from_setting)
             .unwrap_or_default();
+        let source = db
+            .as_ref()
+            .and_then(|db| db.price_source().ok())
+            .unwrap_or_default();
         let prices = db
             .as_ref()
-            .and_then(|d| d.prices().ok())
-            .unwrap_or_default();
+            .and_then(|d| d.provider_prices(source).ok())
+            .unwrap_or_else(|| SavedPrices::empty(source));
         let (settings, start_mcp) = desktop_settings::Settings::open(db.as_ref(), &db_path);
         let mut app = Self {
             l: I18n::new(
@@ -1006,55 +1008,23 @@ impl App {
         if !self.prices_on || self.prices_loading {
             return Task::none();
         }
+        let source = self.prices.source();
         match self
             .db
             .as_mut()
-            .map(|db| db.reserve_price_sync(unix_seconds(), mode))
+            .map(|db| source.reserve(db, unix_seconds(), mode))
         {
             Some(Ok(true)) => {
                 self.prices_loading = true;
                 let path = self.db_path.clone();
                 Task::perform(
                     async move {
-                        let refresh = async {
-                            use sources::PriceGuideResponse;
-                            let etag = tokio::task::spawn_blocking({
-                                let path = path.clone();
-                                move || {
-                                    Store::open_existing(&path, false)?.setting("price-guide-etag")
-                                }
-                            })
-                            .await??;
-                            let response = sources::fetch_prices(etag.as_deref()).await?;
-                            tokio::task::spawn_blocking(move || {
-                                let mut db = Store::open_existing(&path, true)?;
-                                match response {
-                                    PriceGuideResponse::Unchanged => Ok(Some(PriceCheck {
-                                        prices: db.prices()?,
-                                        changed: false,
-                                    })),
-                                    PriceGuideResponse::Updated(snapshot, etag) => Ok(db
-                                        .finish_price_sync(&snapshot, etag.as_deref())?
-                                        .map(|prices| PriceCheck {
-                                            prices,
-                                            changed: true,
-                                        })),
-                                    PriceGuideResponse::RetryLater(seconds) => {
-                                        db.set_setting(
-                                            "price-retry-not-before",
-                                            &unix_seconds().saturating_add(seconds).to_string(),
-                                        )?;
-                                        anyhow::bail!(
-                                            "Cardmarket asked us to wait before retrying"
-                                        );
-                                    }
-                                }
-                            })
-                            .await?
-                        };
-                        refresh.await.map_err(|error| error.to_string())
+                        source
+                            .refresh(path)
+                            .await
+                            .map_err(|error| error.to_string())
                     },
-                    Message::Prices,
+                    move |result| Message::Prices(source, result),
                 )
             }
             Some(Err(_)) => {
@@ -1077,7 +1047,7 @@ impl App {
         }
         let printing = printing.clone();
         self.detail_panel = DetailPanel::Closed;
-        if printing.marketplace_id.is_some() {
+        if self.prices.source() == PriceSource::Scryfall || printing.marketplace_id.is_some() {
             return self.refresh_guide_for_detail();
         }
         self.price_lookup = Some(printing.id.clone());
@@ -1099,7 +1069,11 @@ impl App {
         if self.notice.is_none() {
             if self.prices_loading {
                 self.notice = Some("price-loading");
-            } else if let Some(Ok(prices)) = self.db.as_ref().map(Store::prices) {
+            } else if let Some(Ok(prices)) = self
+                .db
+                .as_ref()
+                .map(|db| db.provider_prices(self.prices.source()))
+            {
                 self.prices = prices;
                 self.notice = Some("price-refresh-throttled");
             } else {
@@ -1597,7 +1571,7 @@ impl App {
                     return Task::none();
                 }
                 self.price_lookup = None;
-                if !self.prices_on {
+                if !self.prices_on || self.prices.source() != PriceSource::Cardmarket {
                     return Task::none();
                 }
                 let current = self.view == View::Details && self.detail == id;
@@ -1983,13 +1957,32 @@ impl App {
                 }
                 self.notice = Some("storage-error");
             }
-            Message::Prices(result) => {
+            Message::SetPriceSource(source) => {
+                if source == self.prices.source() {
+                    return Task::none();
+                }
+                if let Some(Ok(prices)) = self.db.as_ref().map(|db| {
+                    let prices = db.provider_prices(source)?;
+                    db.set_price_source(source)?;
+                    Ok::<_, anyhow::Error>(prices)
+                }) {
+                    self.prices = prices;
+                    self.price_lookup = None;
+                    self.notice = None;
+                    return Task::batch([self.schedule_prices(), self.load_art()]);
+                }
+                self.notice = Some("storage-error");
+            }
+            Message::Prices(source, result) => {
                 self.prices_loading = false;
                 if !self.prices_on {
                     return Task::none();
                 }
+                if source != self.prices.source() {
+                    return self.schedule_prices();
+                }
                 match result {
-                    Ok(Some(PriceCheck { prices, changed })) => {
+                    Ok(Some(PriceCheck::Saved { prices, changed })) => {
                         self.prices = prices;
                         if self.price_lookup.is_none() || self.notice != Some("price-loading") {
                             self.notice = Some(
@@ -2014,6 +2007,9 @@ impl App {
                         {
                             return self.load_art();
                         }
+                    }
+                    Ok(Some(PriceCheck::RetryLater)) => {
+                        self.notice = Some("price-refresh-throttled")
                     }
                     Ok(None) => {}
                     Err(e) => {
@@ -2952,7 +2948,15 @@ impl App {
         let Some(estimate) = estimate else {
             return Some(self.l.t("summary-value-unavailable"));
         };
-        let amount = self.fmt("price-eur", &[("amount", estimate.amount.clone())]);
+        let amount = self.fmt(
+            self.price_amount_key(),
+            &[(
+                "amount",
+                estimate
+                    .amount
+                    .replace('.', &self.l.decimal_separator().to_string()),
+            )],
+        );
         Some(if estimate.priced_copies == estimate.total_copies {
             self.fmt("summary-value", &[("price", amount)])
         } else {
@@ -3209,9 +3213,7 @@ impl App {
             row![container(art).max_width(166), rail].spacing(3).into()
         };
         let reference_art = reference_art && p.image.is_some();
-        let quote = p
-            .marketplace_id
-            .and_then(|id| self.prices.quote(id, finish));
+        let quote = self.prices.printing_quote(p, finish);
         let captions = Column::new()
             .push_maybe(collection.then(|| self.font.at(12.0, self.set_label_with_year(catalog))))
             .push_maybe(quote.map(|(cents, date)| self.tile_price(cents, date)))
@@ -3243,7 +3245,7 @@ impl App {
             self.font.at(11.0, self.price_label(cents)),
             self.font.at(
                 12.0,
-                self.fmt("price-trend-date", &[("date", date.to_owned())]),
+                self.fmt(self.price_date_key(), &[("date", date.to_owned())]),
             ),
             tooltip::Position::Bottom,
         )
@@ -3972,7 +3974,21 @@ impl App {
     }
 
     fn settings(&self) -> Element<'_, Message> {
+        let source_choice = |key| Choice {
+            key,
+            label: self.l.t(match key {
+                PriceSource::Cardmarket => "price-source-cardmarket",
+                PriceSource::Scryfall => "price-source-scryfall",
+            }),
+        };
         let prices = column![
+            self.font.text(self.l.t("price-source")),
+            pick_list(
+                PriceSource::ALL.map(source_choice),
+                Some(source_choice(self.prices.source())),
+                |choice| Message::SetPriceSource(choice.key),
+            )
+            .text_size(self.font.base()),
             toggler(self.prices_on)
                 .text_size(self.font.base())
                 .label(self.l.t("price-toggle"))
@@ -3983,7 +3999,7 @@ impl App {
                 self.l.t(if self.prices_loading {
                     "price-loading"
                 } else if self.prices_on {
-                    "price-view"
+                    "price-on"
                 } else {
                     "price-off"
                 })
@@ -4164,14 +4180,14 @@ impl App {
     }
 
     fn detail_price(&self, p: &Printing) -> Option<(i64, &str)> {
-        self.prices.quote(p.marketplace_id?, &self.detail_finish)
+        self.prices.printing_quote(p, &self.detail_finish)
     }
 
     fn can_refresh_card_price(&self, p: &Printing) -> bool {
         self.prices_on
             && self.db.is_some()
             && !p.is_manual()
-            && matches!(self.detail_finish.as_str(), "nonfoil" | "foil")
+            && self.prices.source().supports_finish(&self.detail_finish)
             && p.finishes.contains(&self.detail_finish)
     }
 
@@ -4182,14 +4198,30 @@ impl App {
             self.l.decimal_separator(),
             cents % 100
         );
-        self.fmt("price-eur", &[("amount", amount)])
+        self.fmt(self.price_amount_key(), &[("amount", amount)])
     }
 
-    fn trend_quote_view(&self, cents: i64, date: &str) -> Element<'_, Message> {
+    fn price_amount_key(&self) -> &'static str {
+        match self.prices.source() {
+            PriceSource::Cardmarket => "price-eur",
+            PriceSource::Scryfall => "price-usd",
+        }
+    }
+
+    fn price_date_key(&self) -> &'static str {
+        match self.prices.source() {
+            PriceSource::Cardmarket => "price-trend-date",
+            PriceSource::Scryfall => "price-scryfall-date",
+        }
+    }
+
+    fn dated_quote_view(&self, cents: i64, date: &str) -> Element<'_, Message> {
         column![
             self.font.at(23.0, self.price_label(cents)),
-            self.font
-                .at(11.0, self.fmt("price-trend-date", &[("date", date.into())])),
+            self.font.at(
+                11.0,
+                self.fmt(self.price_date_key(), &[("date", date.into())])
+            ),
         ]
         .spacing(2)
         .into()
@@ -4472,7 +4504,7 @@ impl App {
             .push_maybe(self.detail_note_view())
             .push_maybe(
                 self.detail_price(p)
-                    .map(|(cents, date)| self.trend_quote_view(cents, date)),
+                    .map(|(cents, date)| self.dated_quote_view(cents, date)),
             )
             .push_maybe(self.detail_faction_editor(c, p))
             .push_maybe(self.classification_view(p))
@@ -4520,14 +4552,6 @@ impl App {
             scrollable(details).height(Length::Fill).into(),
         )
     }
-}
-
-fn unix_seconds() -> i64 {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    i64::try_from(seconds).unwrap_or(i64::MAX)
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> Color {
@@ -6355,6 +6379,42 @@ mod tests {
         assert_eq!(app.view, View::Details);
         assert_eq!(app.detail_back, View::Collection);
         let _ = app.view();
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_price_source_is_persisted_and_does_not_fall_back_to_euros() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let images = tmp.path().join("art");
+        let mut db = Store::open(&path)?;
+        db.save_prices(&PriceSnapshot {
+            date: "2026-01-01".into(),
+            quotes: vec![sources::Quote {
+                id: 17,
+                finish: "foil",
+                cents: 350,
+            }],
+        })?;
+        let printing: Printing = serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::new_v4(), "name": "Paper Card", "lang": "en", "set": "demo",
+            "number": "1", "marketplace_id": 17, "finishes": ["foil"]
+        }))?;
+        let (mut app, _) = App::open_at(path.clone(), images.clone(), true);
+        app.detail_finish = "foil".into();
+        assert_eq!(app.detail_price(&printing), Some((350, "2026-01-01")));
+        let visible_amount = |app: &App| app.price_label(350).replace(['\u{2068}', '\u{2069}'], "");
+        let _ = app.update(Message::SetPriceSource(PriceSource::Scryfall));
+        assert_eq!(app.detail_price(&printing), None);
+        assert_eq!(visible_amount(&app), "$3.50");
+        assert!(!app.prices_on);
+
+        let (mut reopened, _) = App::open_at(path, images, true);
+        reopened.detail_finish = "foil".into();
+        assert_eq!(visible_amount(&reopened), "$3.50");
+        assert_eq!(reopened.detail_price(&printing), None);
+        let _ = reopened.update(Message::SetPriceSource(PriceSource::Cardmarket));
+        assert_eq!(reopened.detail_price(&printing), Some((350, "2026-01-01")));
         Ok(())
     }
 

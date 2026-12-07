@@ -2,7 +2,7 @@ use crate::{catalog::Catalog, decks};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
     if is_current(connection)? {
@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS quotes(
     product_id INTEGER NOT NULL, finish TEXT NOT NULL, recorded_at TEXT NOT NULL,
     cents INTEGER NOT NULL CHECK(cents > 0),
     PRIMARY KEY(product_id,finish,recorded_at));
+CREATE TABLE IF NOT EXISTS scryfall_quotes(
+    printing_id BLOB NOT NULL, finish TEXT NOT NULL,
+    cents INTEGER NOT NULL CHECK(cents > 0),
+    PRIMARY KEY(printing_id,finish)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS inventory_dates(
     printing_id TEXT NOT NULL, language TEXT NOT NULL, finish TEXT NOT NULL,
     last_added_at INTEGER NOT NULL,

@@ -6,6 +6,7 @@ use crate::{
     },
     collection_csv::{CollectionCsv, CsvError},
     decks::{self, Deck, DeckContents, DeckEdit, DeckName, DeckTarget},
+    pricing::PriceSource,
     sources::CardMatch,
 };
 use anyhow::{Context, Result, ensure};
@@ -57,14 +58,37 @@ impl ManualAddition {
 
 #[derive(Clone, Debug, Default)]
 pub struct SavedPrices {
+    source: PriceSource,
     date: String,
     products: HashMap<u64, ProductPrices>,
+    printings: HashMap<Uuid, ProductPrices>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct ProductPrices {
     nonfoil: Option<i64>,
     foil: Option<i64>,
+    etched: Option<i64>,
+}
+
+impl ProductPrices {
+    fn set(&mut self, finish: &str, cents: i64) {
+        match finish {
+            "nonfoil" => self.nonfoil = Some(cents),
+            "foil" => self.foil = Some(cents),
+            "etched" => self.etched = Some(cents),
+            _ => {}
+        }
+    }
+
+    fn get(&self, finish: &str) -> Option<i64> {
+        match finish {
+            "nonfoil" => self.nonfoil,
+            "foil" => self.foil,
+            "etched" => self.etched,
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -84,6 +108,17 @@ pub struct ValueEstimate<'a> {
 }
 
 impl SavedPrices {
+    pub fn empty(source: PriceSource) -> Self {
+        Self {
+            source,
+            ..Self::default()
+        }
+    }
+
+    pub fn source(&self) -> PriceSource {
+        self.source
+    }
+
     fn tally(&self, totals: &mut PriceTotals, copy: &Entry, printing: Option<&Printing>) {
         let quantity = u64::from(copy.quantity);
         totals.total += quantity;
@@ -135,7 +170,7 @@ impl SavedPrices {
     pub fn estimate(&self, totals: PriceTotals) -> Option<ValueEstimate<'_>> {
         (totals.priced > 0).then(|| ValueEstimate {
             amount: format!("{}.{:02}", totals.cents / 100, totals.cents % 100),
-            currency: "EUR",
+            currency: self.source.currency(),
             date: &self.date,
             priced_copies: totals.priced,
             total_copies: totals.total,
@@ -143,18 +178,25 @@ impl SavedPrices {
     }
 
     pub fn finish_cents(&self, printing: &Printing, finish: &str) -> Option<i64> {
-        self.quote(printing.marketplace_id?, finish)
+        self.printing_quote(printing, finish)
             .map(|(cents, _)| cents)
     }
 
+    pub fn printing_quote(&self, printing: &Printing, finish: &str) -> Option<(i64, &str)> {
+        if printing.is_manual() || !self.source.supports_finish(finish) {
+            return None;
+        }
+        match self.source {
+            PriceSource::Cardmarket => self.quote(printing.marketplace_id?, finish),
+            PriceSource::Scryfall => {
+                let id = Uuid::parse_str(&printing.id).ok()?;
+                Some((self.printings.get(&id)?.get(finish)?, &self.date))
+            }
+        }
+    }
+
     pub fn quote(&self, product: u64, finish: &str) -> Option<(i64, &str)> {
-        let prices = self.products.get(&product)?;
-        let cents = match finish {
-            "nonfoil" => prices.nonfoil?,
-            "foil" => prices.foil?,
-            _ => return None,
-        };
-        Some((cents, &self.date))
+        Some((self.products.get(&product)?.get(finish)?, &self.date))
     }
 }
 
@@ -1325,7 +1367,50 @@ impl Store {
         Ok(())
     }
 
+    pub fn price_source(&self) -> Result<PriceSource> {
+        Self::configured_price_source(&self.0)
+    }
+
+    pub fn set_price_source(&self, source: PriceSource) -> Result<()> {
+        self.set_setting("price-source", source.setting())
+    }
+
+    fn configured_price_source(conn: &Connection) -> Result<PriceSource> {
+        let value: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key='price-source'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value
+            .as_deref()
+            .map(PriceSource::from_setting)
+            .unwrap_or_default())
+    }
+
+    pub fn price_sync_active(&self, source: PriceSource) -> Result<bool> {
+        Self::provider_enabled(&self.0, source)
+    }
+
+    fn provider_enabled(conn: &Connection, source: PriceSource) -> Result<bool> {
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='price-sync' AND value='on')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? && Self::configured_price_source(conn)? == source)
+    }
+
     pub fn reserve_price_sync(&mut self, now: i64, mode: PriceSync) -> Result<bool> {
+        self.reserve_provider_sync(PriceSource::Cardmarket, now, mode)
+    }
+
+    pub(crate) fn reserve_provider_sync(
+        &mut self,
+        source: PriceSource,
+        now: i64,
+        mode: PriceSync,
+    ) -> Result<bool> {
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1336,10 +1421,10 @@ impl Store {
                 })
                 .optional()?)
         };
-        if get("price-sync")?.as_deref() != Some("on") {
+        if !Self::provider_enabled(&tx, source)? {
             return Ok(false);
         }
-        let retry = get("price-retry-not-before")?.and_then(|s| s.parse::<i64>().ok());
+        let retry = get(source.retry_key())?.and_then(|s| s.parse::<i64>().ok());
         if retry.is_some_and(|retry| now < retry) {
             return Ok(false);
         }
@@ -1347,11 +1432,14 @@ impl Store {
             PriceSync::Automatic => DAY,
             PriceSync::Manual => MANUAL_PRICE_INTERVAL,
         };
-        let last = get("last-price-attempt")?.and_then(|s| s.parse::<i64>().ok());
+        let last = get(source.attempt_key())?.and_then(|s| s.parse::<i64>().ok());
         if last.is_some_and(|last| now.saturating_sub(last) < interval) {
             return Ok(false);
         }
-        tx.execute("INSERT INTO settings VALUES('last-price-attempt',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [now.to_string()])?;
+        tx.execute(
+            "INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![source.attempt_key(), now.to_string()],
+        )?;
         tx.commit()?;
         Ok(true)
     }
@@ -1371,17 +1459,51 @@ impl Store {
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let enabled: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='price-sync' AND value='on')",
-            [],
-            |r| r.get(0),
-        )?;
-        if !enabled {
+        if !Self::provider_enabled(&tx, PriceSource::Cardmarket)? {
             return Ok(None);
         }
         Self::replace_price_guide(&tx, new, etag)?;
         tx.commit()?;
-        self.prices().map(Some)
+        self.provider_prices(PriceSource::Cardmarket).map(Some)
+    }
+
+    pub(crate) fn finish_usd_sync(
+        &mut self,
+        new: &crate::sources::UsdSnapshot,
+        validator: Option<&str>,
+    ) -> Result<Option<SavedPrices>> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !Self::provider_enabled(&tx, PriceSource::Scryfall)? {
+            return Ok(None);
+        }
+        ensure!(
+            !new.quotes.is_empty(),
+            "Scryfall export contains no USD quotes"
+        );
+        tx.execute("DELETE FROM scryfall_quotes", [])?;
+        {
+            let mut insert = tx.prepare("INSERT INTO scryfall_quotes VALUES(?,?,?)")?;
+            for quote in &new.quotes {
+                insert.execute(params![
+                    quote.id.as_bytes().as_slice(),
+                    quote.finish,
+                    quote.cents
+                ])?;
+            }
+        }
+        tx.execute("INSERT INTO settings VALUES('last-scryfall-price-guide',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&new.date])?;
+        if let Some(validator) = validator {
+            tx.execute("INSERT INTO settings VALUES('scryfall-price-download',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [validator])?;
+        } else {
+            tx.execute(
+                "DELETE FROM settings WHERE key='scryfall-price-download'",
+                [],
+            )?;
+        }
+        tx.commit()?;
+        self.provider_prices(PriceSource::Scryfall).map(Some)
     }
 
     fn replace_price_guide(
@@ -1410,7 +1532,37 @@ impl Store {
     }
 
     pub fn prices(&self) -> Result<SavedPrices> {
-        self.read_prices(None)
+        self.provider_prices(self.price_source()?)
+    }
+
+    pub fn provider_prices(&self, source: PriceSource) -> Result<SavedPrices> {
+        match source {
+            PriceSource::Cardmarket => self.read_prices(None),
+            PriceSource::Scryfall => self.read_usd_prices(None),
+        }
+    }
+
+    pub fn prices_for_printings<'a>(
+        &self,
+        source: PriceSource,
+        printings: impl IntoIterator<Item = &'a Printing>,
+    ) -> Result<SavedPrices> {
+        match source {
+            PriceSource::Cardmarket => {
+                self.prices_for(printings.into_iter().filter_map(|p| p.marketplace_id))
+            }
+            PriceSource::Scryfall => {
+                let ids: HashSet<_> = printings
+                    .into_iter()
+                    .filter(|p| !p.is_manual())
+                    .filter_map(|p| Uuid::parse_str(&p.id).ok())
+                    .collect();
+                if ids.is_empty() {
+                    return Ok(SavedPrices::empty(source));
+                }
+                self.read_usd_prices(Some(&ids))
+            }
+        }
     }
 
     pub fn prices_for(&self, products: impl IntoIterator<Item = u64>) -> Result<SavedPrices> {
@@ -1448,7 +1600,7 @@ impl Store {
         };
         let mut saved = SavedPrices {
             date,
-            products: HashMap::new(),
+            ..SavedPrices::default()
         };
         if let Some(products) = products {
             let mut query = tx.prepare(
@@ -1476,13 +1628,47 @@ impl Store {
         while let Some(row) = rows.next()? {
             let finish = row.get_ref(1)?.as_str()?;
             let prices = products.entry(row.get(0)?).or_default();
-            match finish {
-                "nonfoil" => prices.nonfoil = Some(row.get(2)?),
-                "foil" => prices.foil = Some(row.get(2)?),
-                _ => {}
+            if PriceSource::Cardmarket.supports_finish(finish) {
+                prices.set(finish, row.get(2)?);
             }
         }
         Ok(())
+    }
+
+    fn read_usd_prices(&self, ids: Option<&HashSet<Uuid>>) -> Result<SavedPrices> {
+        let tx = self.0.unchecked_transaction()?;
+        let source = PriceSource::Scryfall;
+        let Some(date) = self.setting("last-scryfall-price-guide")? else {
+            return Ok(SavedPrices::empty(source));
+        };
+        let mut saved = SavedPrices {
+            date,
+            ..SavedPrices::empty(source)
+        };
+        let mut read = |mut rows: rusqlite::Rows<'_>| -> Result<()> {
+            while let Some(row) = rows.next()? {
+                let id = Uuid::from_slice(row.get_ref(0)?.as_blob()?)?;
+                saved
+                    .printings
+                    .entry(id)
+                    .or_default()
+                    .set(row.get_ref(1)?.as_str()?, row.get(2)?);
+            }
+            Ok(())
+        };
+        if let Some(ids) = ids {
+            let mut query = tx.prepare(
+                "SELECT printing_id,finish,cents FROM scryfall_quotes WHERE printing_id=?",
+            )?;
+            for id in ids {
+                read(query.query([id.as_bytes().as_slice()])?)?;
+            }
+        } else {
+            let mut query = tx.prepare("SELECT printing_id,finish,cents FROM scryfall_quotes")?;
+            read(query.query([])?)?;
+        }
+        tx.commit()?;
+        Ok(saved)
     }
 }
 
@@ -1493,6 +1679,92 @@ pub fn progress(catalog: &Catalog, entries: &[Entry]) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adding_usd_to_existing_database_preserves_eur_and_keeps_each_cache_independent() -> Result<()>
+    {
+        use crate::sources::{PriceSnapshot, Quote, UsdQuote, UsdSnapshot};
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("v1.sqlite3");
+        let mut db = Store::open(&path)?;
+        db.save_prices(&PriceSnapshot {
+            date: "2026-01-01".into(),
+            quotes: vec![Quote {
+                id: 21,
+                finish: "nonfoil",
+                cents: 100,
+            }],
+        })?;
+        db.set_setting("price-sync", "on")?;
+        db.0.execute_batch("DROP TABLE scryfall_quotes; PRAGMA user_version=1;")?;
+        drop(db);
+
+        let mut db = Store::open(&path)?;
+        let id = Uuid::new_v4();
+        let printing: Printing = serde_json::from_value(serde_json::json!({
+            "id": id, "set": "demo", "number": "12", "name": "Test Card", "lang": "en",
+            "marketplace_id": 21, "finishes": ["nonfoil", "etched"]
+        }))?;
+        assert_eq!(db.price_source()?, PriceSource::Cardmarket);
+        assert!(db.reserve_price_sync(0, PriceSync::Automatic)?);
+        assert_eq!(
+            db.prices()?.printing_quote(&printing, "nonfoil"),
+            Some((100, "2026-01-01"))
+        );
+        let snapshot = UsdSnapshot {
+            date: "2026-01-02".into(),
+            quotes: vec![UsdQuote {
+                id,
+                finish: "etched",
+                cents: 723,
+            }],
+        };
+        assert!(db.finish_usd_sync(&snapshot, Some("guide-1"))?.is_none());
+        db.set_price_source(PriceSource::Scryfall)?;
+        assert!(PriceSource::Scryfall.reserve(&mut db, 0, PriceSync::Automatic)?);
+        let prices = db
+            .finish_usd_sync(&snapshot, Some("guide-1"))?
+            .context("active USD source")?;
+        assert_eq!(prices.printing_quote(&printing, "nonfoil"), None);
+        assert_eq!(
+            prices.printing_quote(&printing, "etched"),
+            Some((723, "2026-01-02"))
+        );
+
+        let invalid = UsdSnapshot {
+            date: "2026-01-03".into(),
+            quotes: vec![UsdQuote {
+                id,
+                finish: "etched",
+                cents: 0,
+            }],
+        };
+        assert!(db.finish_usd_sync(&invalid, Some("guide-2")).is_err());
+        assert_eq!(
+            db.prices()?.printing_quote(&printing, "etched"),
+            Some((723, "2026-01-02"))
+        );
+        assert_eq!(
+            db.setting("scryfall-price-download")?.as_deref(),
+            Some("guide-1")
+        );
+
+        db.set_price_source(PriceSource::Cardmarket)?;
+        assert!(!db.reserve_price_sync(1, PriceSync::Automatic)?);
+        assert_eq!(
+            db.prices()?.printing_quote(&printing, "nonfoil"),
+            Some((100, "2026-01-01"))
+        );
+        assert_eq!(db.prices()?.printing_quote(&printing, "etched"), None);
+        db.set_price_source(PriceSource::Scryfall)?;
+        db.set_setting("price-sync", "off")?;
+        assert!(db.finish_usd_sync(&snapshot, Some("guide-3"))?.is_none());
+        assert_eq!(
+            db.prices()?.printing_quote(&printing, "etched"),
+            Some((723, "2026-01-02"))
+        );
+        Ok(())
+    }
     use crate::catalog::fixture::catalog;
 
     fn single_set_fixture(path: &Path, body: &str) -> Result<()> {

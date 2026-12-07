@@ -12,6 +12,7 @@ csv = "1.4"
 dark-light = "2"
 directories = "6"
 fluent-bundle = "0.16"
+flate2 = "1"
 httpdate = "1"
 iced = { version = "0.14", features = ["advanced", "canvas", "image", "tokio"] }
 if-addrs = "0.14"
@@ -31,7 +32,7 @@ sha2 = "0.10"
 subtle = "2"
 tempfile = "3"
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
-tokio = { version = "1", features = ["rt", "net", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "rt", "net", "time"] }
 tokio-util = "0.7"
 unicode-normalization = "0.1"
 unic-langid = "0.9"
