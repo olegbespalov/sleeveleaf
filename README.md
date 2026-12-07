@@ -21,7 +21,8 @@ your choice. Choose **System** under **Settings → Appearance** to use the
 desktop preference detected at startup.
 The same **Appearance** section lets you choose the interface language and
 adjust the base font size from 14 to 20 (default 16). Headings, labels, and
-inputs scale together without zooming the card artwork.
+inputs scale together without zooming the card artwork. Use **Ctrl + Plus**
+(or **Ctrl + =**) to increase the font size and **Ctrl + Minus** to decrease it.
 
 1. On the first screen, search by card name. Find the printing by set,
    collector number, and language. Results include icons for known rarity,

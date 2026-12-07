@@ -4,6 +4,7 @@ mod card_rim;
 mod card_search;
 mod decks_view;
 mod desktop_settings;
+mod font_shortcuts;
 #[cfg(target_os = "linux")]
 mod link_activation;
 mod oracle_text;
@@ -103,7 +104,7 @@ fn main() -> anyhow::Result<()> {
         };
         (app, initial)
     };
-    iced::application(boot, App::update, App::view)
+    iced::application(boot, App::update, App::desktop_view)
         .title("Sleeveleaf")
         .theme(App::theme)
         .default_font(brand::BODY_FONT)
@@ -411,6 +412,7 @@ enum Message {
     SetAppearance(Appearance),
     SetUiLanguage(UiLanguage),
     SetFontSize(FontSize),
+    StepFontSize(bool),
     Settings(desktop_settings::Action),
     TogglePrices(bool),
     Prices(Result<Option<PriceCheck>, String>),
@@ -1895,6 +1897,11 @@ impl App {
                     }
                 }
             }
+            Message::StepFontSize(increase) => {
+                if let Some(size) = self.font.step(increase) {
+                    return self.update(Message::SetFontSize(size));
+                }
+            }
             Message::SetFontSize(size) => {
                 if self.font != size {
                     if self.db.as_ref().is_some_and(|db| {
@@ -2234,6 +2241,10 @@ impl App {
         .align_y(Alignment::Center)
         .spacing(8)
         .into()
+    }
+
+    fn desktop_view(&self) -> Element<'_, Message> {
+        font_shortcuts::wrap(self.view())
     }
 
     fn view(&self) -> Element<'_, Message> {
