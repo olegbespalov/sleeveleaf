@@ -72,6 +72,12 @@ The CI configuration builds and tests Linux, Windows, macOS Apple Silicon,
 macOS Intel and Android without creating releases. A successful build alone
 does not replace checking the window on each desktop or testing a real camera.
 
+The [Security workflow](../.github/workflows/security.yml) runs zizmor on GitHub
+Actions workflows, Gitleaks on the Git history reachable from the checked-out
+commit, and `cargo audit` on `Cargo.lock`. The RustSec audit also runs weekly so
+new advisories surface even when the lockfile has not changed. CI uses read-only
+repository permissions and does not persist checkout credentials.
+
 ## Linux integration
 
 ### Application icon
