@@ -1,3 +1,4 @@
+mod about_view;
 mod badge_picker;
 mod brand;
 mod card_rim;
@@ -128,6 +129,7 @@ enum View {
     Draft,
     Settings,
     About,
+    AboutLicenses,
     Pair,
     Details,
 }
@@ -437,6 +439,7 @@ impl std::fmt::Debug for View {
             Self::Draft => "Draft",
             Self::Settings => "Settings",
             Self::About => "About",
+            Self::AboutLicenses => "AboutLicenses",
             Self::Pair => "Pair",
             Self::Details => "Details",
         })
@@ -2163,7 +2166,7 @@ impl App {
             View::Sets | View::Album | View::Draft | View::Pair => View::Sets,
             View::Decks | View::Deck => View::Decks,
             View::FindCard | View::Manual if self.adding_from_deck() => View::Decks,
-            View::About => View::About,
+            View::About | View::AboutLicenses => View::About,
             View::Settings => View::Settings,
             _ => View::Collection,
         }
@@ -2234,9 +2237,9 @@ impl App {
             self.nav_tab("collection", View::Collection, active),
             self.nav_tab("sets", View::Sets, active),
             self.nav_tab("decks", View::Decks, active),
-            self.nav_tab("about", View::About, active),
             self.nav_tab("settings", View::Settings, active),
             self.theme_button(),
+            self.nav_tab("about", View::About, active),
         ]
         .align_y(Alignment::Center)
         .spacing(8)
@@ -2266,15 +2269,8 @@ impl App {
             },
             View::Draft => self.draft(),
             View::Settings => self.settings(),
-            View::About => self.panel(
-                "about",
-                column![
-                    self.font.text(self.l.t("about-body")),
-                    self.font.text(self.l.t("about-data"))
-                ]
-                .spacing(14)
-                .into(),
-            ),
+            View::About => about_view::overview(&self.l, self.font),
+            View::AboutLicenses => about_view::licenses(&self.l, self.font),
             View::Pair => self.pair_view(),
             View::Details => self.details(),
         };
@@ -4643,6 +4639,94 @@ mod tests {
         )?;
         assert!(app.reload_inventory());
         heading_precedes(&app, "1 unique card")
+    }
+
+    #[test]
+    fn rightmost_about_tab_explains_the_app_and_opens_offline_licenses() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::{
+            Event, Size,
+            advanced::{
+                Shell, clipboard,
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+            mouse,
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let (mut app, _) = App::open_at(tmp.path().join("copies.db"), tmp.path().join("art"), true);
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let click = |app: &App, label: &str| -> anyhow::Result<(VisibleText, Message)> {
+            let mut view = app.view();
+            let mut tree = Tree::new(view.as_widget());
+            let widget = view.as_widget_mut();
+            let size = Size::new(900.0, 650.0);
+            let node = widget.layout(&mut tree, &renderer, &Limits::new(size, size));
+            let layout = Layout::new(&node);
+            let mut visible = VisibleText::default();
+            widget.operate(&mut tree, layout, &renderer, &mut visible);
+            let target = visible.0.get(label).with_context(|| label.to_owned())?;
+            let mut messages = Vec::new();
+            for event in [
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                widget.update(
+                    &mut tree,
+                    &Event::Mouse(event),
+                    layout,
+                    mouse::Cursor::Available(target.center()),
+                    &renderer,
+                    &mut clipboard::Null,
+                    &mut Shell::new(&mut messages),
+                    &node.bounds(),
+                );
+            }
+            assert_eq!(messages.len(), 1, "clicking {label}");
+            Ok((visible, messages.pop().context("page navigation")?))
+        };
+
+        let (home, open_about) = click(&app, "About")?;
+        let about = home.0.get("About").context("About tab")?;
+        for label in ["Collection", "Sets", "Decks", "Settings"] {
+            assert!(home.0.get(label).context(label)?.x < about.x);
+        }
+        let _ = app.update(open_about);
+        let (overview, open_licenses) = click(&app, "Read bundled licenses")?;
+        for text in [
+            "A local collection for paper Magic: The Gathering cards",
+            "Scryfall",
+            "Cardmarket",
+            "Alegreya",
+            "Tesseract",
+            "Fan content notice",
+        ] {
+            assert!(overview.0.contains_key(text), "missing {text}");
+        }
+        assert!(overview.0.keys().any(|text| {
+            text.replace(['\u{2068}', '\u{2069}'], "")
+                == concat!("Version ", env!("CARGO_PKG_VERSION"))
+        }));
+        let _ = app.update(open_licenses);
+        let (licenses, back) = click(&app, "Back to About")?;
+        assert!(
+            licenses
+                .0
+                .contains_key(include_str!("../assets/fonts/alegreya/OFL.txt"))
+        );
+        assert!(licenses.0.contains_key(include_str!(
+            "../android/app/src/main/assets/tessdata/LICENSE"
+        )));
+        let _ = app.update(back);
+        assert!(click(&app, "Read bundled licenses").is_ok());
+        Ok(())
     }
 
     #[test]

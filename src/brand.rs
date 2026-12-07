@@ -61,8 +61,12 @@ impl FontSize {
 }
 
 pub fn header_logo() -> image::Image {
+    logo(HEADER_LOGO)
+}
+
+pub fn logo(size: f32) -> image::Image {
     static HANDLE: LazyLock<image::Handle> = LazyLock::new(|| image::Handle::from_bytes(LOGO));
-    image(HANDLE.clone()).width(HEADER_LOGO).height(HEADER_LOGO)
+    image(HANDLE.clone()).width(size).height(size)
 }
 
 pub fn window_settings() -> anyhow::Result<window::Settings> {

@@ -472,9 +472,12 @@ does not replace checking the window on each desktop or testing a real camera.
 
 ## Sources and notices
 
-Sleeveleaf is unofficial Fan Content permitted under the Fan Content Policy.
+Sleeveleaf is unofficial Fan Content permitted under the [Fan Content Policy](https://company.wizards.com/en/legal/fancontentpolicy).
 Not approved or endorsed by Wizards. Portions of the materials used are
 property of Wizards of the Coast. © Wizards of the Coast LLC.
+
+Open **About** at the right of the desktop menu for the app version, credits,
+and the full bundled font and scanner-model licenses, available offline.
 
 - Card information and unmodified images are retrieved from [Scryfall](https://scryfall.com/docs/api).
 - Optional reference prices use the [public Cardmarket price guide](https://insight.cardmarket.com/en/Articles/scryfall-x-cardmarket).
