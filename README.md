@@ -10,6 +10,10 @@ Your collection lives on your computer. There’s no account or cloud sync. You
 can scan cards with the optional Android companion, but you don’t need a phone
 to use Sleeveleaf.
 
+![Sleeveleaf desktop demo cycling through the collection, card details, set progress, and a deck](docs/media/sleeveleaf-demo.gif)
+
+*Recorded in Sleeveleaf with fictional cards and original sample artwork.*
+
 ## Get started
 
 To build and open Sleeveleaf from this repository, run:
