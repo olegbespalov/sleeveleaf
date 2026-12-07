@@ -134,5 +134,7 @@ same submission returns the same acknowledgement without increasing counts.
 
 Keep collection databases, card images, photos, downloaded card data, and
 price guides out of the repository and distributed builds. Use synthetic data
-in checked-in tests. Any license for the application code is separate from
-third-party assets. See the [credits and notices](../README.md#sources-and-notices).
+in checked-in tests. The application code is [GPL-3.0-only](../LICENSE).
+When distributing builds, provide access to the corresponding source for the
+exact build version and include the GPL text and applicable third-party
+notices. See the [credits and notices](../README.md#sources-and-notices).

@@ -91,6 +91,17 @@ See [how to build the Android app](docs/development.md#android-setup).
 - [Build and test guide](docs/development.md) for development and Linux
   integration, including `sleeveleaf://` links.
 
+## License
+
+The original Sleeveleaf desktop and Android source code is licensed under the
+[GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`).
+If you distribute a modified build, you must make its corresponding source
+available to recipients under the same license.
+
+The code license does not grant rights to Magic: The Gathering card data,
+artwork, Oracle text, or trademarks. Bundled third-party assets retain their
+own licenses, listed below.
+
 ## Sources and notices
 
 Card data, images, and English Oracle text come from [Scryfall](https://scryfall.com/docs/api).
