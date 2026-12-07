@@ -71,6 +71,7 @@ about-version = Version { $version }
 about-tagline = Deine lokale Sammlung für Magic: The Gathering in Papierform
 about-description = Suche Karten nach Namen oder erfasse sie offline. Durchstöbere deinen gesamten Bestand in einer Sammlung, gruppiere Karten in Decks und verfolge, wie vollständig deine Editionen sind.
 about-local = Deine Sammlung bleibt auf deinem Computer, ohne Konto und ohne Cloud-Synchronisierung. Die optionale Android-App scannt Karten und überträgt die von dir geprüften Stapel über dein lokales Netzwerk an den Computer.
+about-agents = Verbinde einen vertrauenswürdigen Agenten über den lokalen MCP-Server, damit er deine Sammlung durchsuchen, Karten hinzufügen und Decks verwalten kann.
 about-credits = Quellen und Mitwirkende
 about-scryfall = Karteninformationen, Oracle-Regeltexte und Kartenbilder.
 about-cardmarket = Optionale Schätzwerte in Euro aus dem öffentlichen Cardmarket-Preisführer.

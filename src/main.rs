@@ -2273,8 +2273,8 @@ impl App {
             self.nav_tab("sets", View::Sets, active),
             self.nav_tab("decks", View::Decks, active),
             self.nav_tab("settings", View::Settings, active),
-            self.theme_button(),
             self.nav_tab("about", View::About, active),
+            self.theme_button(),
         ]
         .align_y(Alignment::Center)
         .spacing(8)
@@ -4733,6 +4733,7 @@ mod tests {
         let (overview, open_licenses) = click(&app, "Read bundled licenses")?;
         for text in [
             "A local collection for paper Magic: The Gathering cards",
+            "Connect a trusted agent through the local MCP server to search your collection, add cards, and manage decks.",
             "Scryfall",
             "Cardmarket",
             "Alegreya",
@@ -4764,8 +4765,9 @@ mod tests {
     fn navigation_underlines_the_current_section_in_both_themes() -> anyhow::Result<()> {
         use anyhow::Context;
         use iced::{
-            Size,
+            Event, Point, Size,
             advanced::{
+                Shell, clipboard,
                 layout::{Layout, Limits},
                 renderer::{Headless, Renderer as _, Style},
                 widget::Tree,
@@ -4841,6 +4843,33 @@ mod tests {
                     "{label} with {selected} active"
                 );
             }
+            let about = visible.0.get("About").context("About tab")?;
+            let right_edge = Point::new(bounds.width - 12.0, about.center_y());
+            assert!(right_edge.x > about.x + about.width);
+            let mut messages = Vec::new();
+            for event in [
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                widget.update(
+                    &mut tree,
+                    &Event::Mouse(event),
+                    layout,
+                    mouse::Cursor::Available(right_edge),
+                    &renderer,
+                    &mut clipboard::Null,
+                    &mut Shell::new(&mut messages),
+                    &bounds,
+                );
+            }
+            assert!(
+                matches!(
+                    messages.as_slice(),
+                    [Message::SetAppearance(next)]
+                        if next.dark(app.system_dark) != app.appearance.dark(app.system_dark)
+                ),
+                "the control after About should switch themes"
+            );
             Ok(())
         };
 

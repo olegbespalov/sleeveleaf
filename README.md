@@ -16,7 +16,7 @@ Build and open the native Iced application with:
 Use a recent stable Rust toolchain and a working C toolchain for bundled SQLite.
 On Windows use an MSVC Rust toolchain. On macOS install Xcode Command Line Tools.
 On Linux a working Wayland or X11 desktop is required. Click the sun or moon
-next to **Settings** to switch between light and dark. Sleeveleaf remembers
+to the right of **About** to switch between light and dark. Sleeveleaf remembers
 your choice. Choose **System** under **Settings → Appearance** to use the
 desktop preference detected at startup.
 The same **Appearance** section lets you choose the interface language and
@@ -483,8 +483,9 @@ Sleeveleaf is unofficial Fan Content permitted under the [Fan Content Policy](ht
 Not approved or endorsed by Wizards. Portions of the materials used are
 property of Wizards of the Coast. © Wizards of the Coast LLC.
 
-Open **About** at the right of the desktop menu for the app version, credits,
-and the full bundled font and scanner-model licenses, available offline.
+Open **About** just before the theme switcher for the app version, an overview
+of local agent access, credits, and the full bundled font and scanner-model
+licenses, available offline.
 
 - Card information and unmodified images are retrieved from [Scryfall](https://scryfall.com/docs/api).
 - Optional reference prices use the [public Cardmarket price guide](https://insight.cardmarket.com/en/Articles/scryfall-x-cardmarket).

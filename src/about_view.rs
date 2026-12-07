@@ -26,6 +26,7 @@ pub fn overview(l: &I18n, font: brand::FontSize) -> Element<'_, Message> {
             font.at(21.0, l.t("about-tagline")).font(brand::TITLE_FONT),
             font.text(l.t("about-description")),
             font.text(l.t("about-local")),
+            font.text(l.t("about-agents")),
         ]
         .spacing(9),
     )

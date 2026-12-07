@@ -71,6 +71,7 @@ about-version = Version { $version }
 about-tagline = A local collection for paper Magic: The Gathering cards
 about-description = Add cards by name or enter them offline. Browse everything you own in one collection, organize cards into decks, and track your progress through each set.
 about-local = Your collection lives on your computer, with no account or cloud sync. The optional Android companion scans cards and sends reviewed batches to the desktop over your local network.
+about-agents = Connect a trusted agent through the local MCP server to search your collection, add cards, and manage decks.
 about-credits = Sources & credits
 about-scryfall = Card information, Oracle rules text, and card images.
 about-cardmarket = Optional EUR estimates from the public Cardmarket Price Guide.
