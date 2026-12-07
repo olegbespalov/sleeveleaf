@@ -32,7 +32,8 @@ const NO_SET: &str = "No set loaded. Load a set in Sleeveleaf first.";
 #[derive(Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct SearchCards {
-    /// Search only owned cards across all sets, newest additions first by default. Cannot use scope "missing".
+    /// Set true for "my collection" (owned cards across sets, newest additions first).
+    /// False searches one cached set unless a deck is specified. Cannot use scope "missing" when true.
     collection: bool,
     /// Exact deck name, case-insensitive. Implies collection: true.
     deck: Option<String>,
@@ -112,7 +113,7 @@ struct AddPrinting {
     deck: Option<String>,
     /// New UUID for adding this row. Reuse it with unchanged input on retry.
     batch_id: Uuid,
-    /// Set code from find_printings.
+    /// Set code from the chosen result in find_printings.
     set: String,
     /// Printing ID, actual copy language, finish, and quantity.
     entry: Entry,
@@ -125,7 +126,7 @@ struct RefreshCardPrice {
     set: String,
     /// Cached paper printing ID from search_cards.
     printing_id: String,
-    /// Supported nonfoil or foil finish to quote.
+    /// Finish to quote: nonfoil, foil, or etched (Scryfall only).
     finish: String,
 }
 
@@ -157,7 +158,7 @@ struct AddCards {
     deck: Option<String>,
     /// A new UUID for this addition. Reuse it with the same entries if retrying.
     batch_id: Uuid,
-    /// Set code returned by search_cards.
+    /// The one cached set these printings belong to, as returned by search_cards.
     set: String,
     /// Use printing IDs and supported finishes returned by search_cards.
     #[schemars(length(min = 1, max = MAX_BATCH))]
@@ -200,6 +201,16 @@ impl ServerHandler for Mcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("sleeveleaf", env!("CARGO_PKG_VERSION")))
+            .with_instructions(
+                "For owned cards across sets, call search_cards with collection: true. \
+                 For a cached set checklist, pass set and leave collection false. \
+                 To add an exact version without loading its full set, look it up with \
+                 find_printings, then save the chosen printing with add_printing. \
+                 Use add_cards for a batch of cached printings from one set, or \
+                 add_manual_cards offline without a catalog match. \
+                 Confirm uncertain printing, language, finish, or quantity before saving. \
+                 Retry an addition with the same batch_id and unchanged arguments.",
+            )
     }
 }
 
@@ -280,7 +291,8 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Search a cached set, search owned cards across sets with collection: true, or scope owned results to a deck by name with deck. Owned gallery results are split by finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, exact artist name and actual owned-copy language. Returns printing IDs, owned copies, and local Sleeveleaf links to saved set albums and owned card finishes.",
+        title = "Search the collection or a saved set",
+        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Owned gallery results are split by finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, exact artist name and actual owned-copy language. Returns printing IDs, owned copies, and local Sleeveleaf links to saved set albums and owned card finishes.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
@@ -288,7 +300,8 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Look up physical card printings by name on Scryfall without changing the collection. Includes supported finishes, known card metadata, and cached quotes from the configured price source when price sync is enabled.",
+        title = "Look up exact card versions online",
+        description = "Look up physical card printings by name on Scryfall without changing the collection. Use the set, collector number, language, and supported finishes to select the exact version before calling add_printing with the chosen printing ID. Includes known card metadata and cached quotes when price sync is enabled.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn find_printings(&self, Parameters(input): Parameters<FindPrintings>) -> CallToolResult {
@@ -318,7 +331,8 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Add a reviewed paper printing without loading the set. Looks up uncached printings and, when Cardmarket is the active price source and sync is on, missing localized Cardmarket IDs on Scryfall. A failed price lookup never blocks the addition. Reuse the same batch ID on retry.",
+        title = "Add one exact printing",
+        description = "Save copies of one reviewed printing from find_printings without downloading its full set. Verifies an uncached printing on Scryfall and may resolve a missing Cardmarket ID when Cardmarket sync is enabled. A failed price lookup never blocks the addition. Reuse the same batch ID and input on retry.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -334,7 +348,8 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Return the selected finish's dated quote for a cached paper printing from the configured price source, when sync is enabled. Fills a missing Cardmarket ID only when using Cardmarket. Never downloads a price guide, adds copies, or changes settings.",
+        title = "Get a saved price for a finish",
+        description = "Return the selected finish's dated quote from the saved snapshot for a cached paper printing when price sync is enabled. May fill a missing Cardmarket ID when using Cardmarket. Never downloads a new price guide, adds copies, or changes settings.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -353,7 +368,8 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Add reviewed paper cards to the local collection offline. No Scryfall ID or loaded set is required. All entries across sets are saved together, or none is saved.",
+        title = "Add cards without a catalog match",
+        description = "Add reviewed paper cards offline without a catalog match. No Scryfall ID or loaded set is required. Leave unknown set codes and collector numbers unset. All entries across sets are saved together, or none is saved.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -404,7 +420,8 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Add reviewed copies to the loaded Sleeveleaf collection. The whole batch succeeds or none is added. Reusing the same batch ID and entries does not add copies twice.",
+        title = "Add a batch from a saved set",
+        description = "Save a reviewed batch of printings from one cached set without going online. Use printing IDs already saved locally and returned by search_cards. The whole batch succeeds or none is added. Reuse the same batch ID and input on retry.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -973,6 +990,36 @@ mod tests {
 
     fn protocol(test: impl AsyncFnOnce(Client, PathBuf) -> Result<()>) -> Result<()> {
         protocol_with_price_lookup(None, test)
+    }
+
+    #[test]
+    fn client_guidance_distinguishes_collection_search_and_adding_modes() -> Result<()> {
+        let instructions = Mcp::new(PathBuf::new())
+            .get_info()
+            .instructions
+            .context("MCP clients should receive server-wide guidance")?;
+        assert!(instructions.contains("collection: true"));
+        assert!(instructions.contains("add_printing"));
+        assert!(instructions.contains("add_cards"));
+
+        protocol(async |mut client, _| {
+            let listing = client.request("tools/list", json!({})).await?;
+            let tools = listing["tools"].as_array().context("MCP tool list")?;
+            for (name, guidance) in [
+                ("search_cards", "By default it searches one cached set"),
+                ("add_printing", "from find_printings"),
+                ("add_cards", "one cached set"),
+                ("add_manual_cards", "without a catalog match"),
+            ] {
+                let description = tools
+                    .iter()
+                    .find(|tool| tool["name"] == name)
+                    .and_then(|tool| tool["description"].as_str())
+                    .with_context(|| format!("{name} description"))?;
+                assert!(description.contains(guidance), "{name}: {description}");
+            }
+            Ok(())
+        })
     }
 
     #[test]
