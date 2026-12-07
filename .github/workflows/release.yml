@@ -85,16 +85,7 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             APPIMAGE_EXTRACT_AND_RUN=1 python3 packaging/smoke.py "$VERSION" "$artifact"
           else
-            unpacked=$(mktemp -d)
-            trap 'rm -rf -- "$unpacked"' EXIT
-            ditto -x -k "$artifact" "$unpacked"
-            app="$unpacked/Sleeveleaf.app/Contents"
-            plutil -lint "$app/Info.plist"
-            test -s "$app/Resources/AppIcon.icns"
-            test -s "$app/Resources/LICENSE"
-            test -s "$app/Resources/Alegreya-OFL.txt"
-            lipo -verify_arch "$(uname -m)" "$app/MacOS/sleeveleaf"
-            python3 packaging/smoke.py "$VERSION" "$app/MacOS/sleeveleaf"
+            bash packaging/smoke-macos.sh "$VERSION" "$artifact"
           fi
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

@@ -23,6 +23,14 @@ jobs:
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked --all-targets
       - run: cargo +stable build --locked
+      - name: Test the macOS app package
+        if: runner.os == 'macOS'
+        run: |
+          version=$(cargo +stable metadata --locked --no-deps --format-version 1 \
+            | jq -er '.packages[] | select(.name == "sleeveleaf") | .version')
+          mkdir -p dist
+          bash packaging/package.sh macOS target/debug/sleeveleaf dist/sleeveleaf.zip "$version"
+          bash packaging/smoke-macos.sh "$version" dist/sleeveleaf.zip
       - name: Test release draft handling
         if: runner.os == 'Linux'
         run: python3 packaging/test_release.py
