@@ -1,0 +1,152 @@
+# Collection guide
+
+[Back to the README](../README.md)
+
+## Add a stack from one set
+
+In **Sets**, enter a set code (for example, **DSK**) and choose **Open set**.
+This downloads the reference list for that set without adding anything to your
+collection. Once the set is fully loaded, choose **Add cards** inside its
+album. Set the language and finish, enter collector numbers or printed titles,
+and review your entries before choosing **Save batch**. You can use a custom
+language label if the catalog doesn’t have your printing in that language.
+
+For a single card, search by name from **Collection**. Select **Change
+printing** to pick another language or printing. The review screen uses a
+**Foil** switch when the printing has both nonfoil and foil, and an explicit
+finish choice when Etched is available.
+
+## Find the copies you own
+
+Choose **Any set** to narrow the collection to one set or to cards with no set
+recorded. You can search by collector number, English name, or a saved
+printed name, and combine that search with the gallery filters. The language
+filter uses the language of your actual copies, including custom labels.
+The type filter checks both faces, and a single-color filter can include a
+multicolor card with that color. It uses card colors, not Commander color
+identity. Choose **Tokens** in the rarity filter to find physical tokens.
+They’re marked with a **T**.
+
+The count on each tile is for the copies that match the filters and that
+tile’s finish. Sort by name, matching copy count, or saved per-copy price.
+Cards without a quote come last in either price direction. The collection
+defaults to newest additions first, including newly added copies of an
+existing card. Undated entries come after dated ones. Set albums default to
+collector-number order.
+
+Summaries count all cards and copies in the view before filters, including
+Etched in the foil total. A unique card is counted once per set and collector
+number, regardless of language or finish. The breakdowns use your actual
+copies, including their language. Hover over a badge to see what it means.
+Tokens have their own rarity bucket and still count toward their card types.
+Multi-type cards count toward each type. Multicolor cards count only under
+Multicolor, and unknown color is separate from colorless.
+
+The set list can sort by name, release year, or completion, with unknown
+values last. Completion counts distinct paper collector numbers you own.
+Sleeveleaf shows only the owned count until it knows the full set size, then
+shows the same percentage in the list and album. It can fetch the missing set
+size in the background without adding printings or copies.
+
+## Work with decks and card details
+
+Create a deck before or after adding cards. Choose it on an add screen or use
+**Add to deck…** beside an existing copy count. A deck links to a specific
+printing, language, and finish, and shows all the copies you own of that
+combination. Decks can overlap. **Remove from deck** and deleting a deck leave
+your inventory alone.
+
+In a card’s **⋯** menu, use **Add note** or **Edit note** to keep a plain-text
+note for that set, collector number, and finish. Notes appear below the count.
+They stay on the desktop and aren’t shared with Android or MCP. **Custom
+faction** changes the catalog faction for all languages and finishes of that
+collector number. Clear either field and save to remove the note or restore
+the catalog faction.
+
+Click an artist’s name to find their work in the current set album or across
+the collection. Clear the artist chip to remove that filter. **Card metadata**
+shows the saved mana value, type lines, keywords, Commander color identity,
+and printing traits. English Oracle text is separate from the language of
+your copy. Known rules symbols appear inline, like on a card.
+
+## Change the look or language
+
+In **Settings → Appearance**, choose **System** to follow the desktop theme
+detected at startup. Use **Ctrl + Plus** (or **Ctrl + =**) and **Ctrl + Minus**
+to resize text without resizing the card art. In the Android scanner, look
+for **Interface language** on the main screen. English, Deutsch, and Русский
+apply immediately on each device and are saved separately.
+
+## What works offline
+
+You can edit your saved copies, browse cached card images and details, add
+cards manually, and enter batches from a fully loaded set. Manual entry
+reuses an unambiguous exact printing if it’s already cached. Otherwise it
+keeps only the details you entered. Loading the set later doesn’t guess which
+printing you own.
+
+When you’re back online, use the refresh icon in card details to update one
+printing, or **Settings → Card data** to refresh saved printings in the open
+set. Refresh fills gaps and asks before replacing details that changed. It
+doesn’t alter your copies or custom factions. Sleeveleaf can also fill some
+missing catalog details for owned cards when it starts.
+
+## Transfer your inventory as CSV
+
+Use **Settings → Collection data** to export or import a UTF-8, comma-separated
+file. Export always includes every owned position (printing, actual language,
+and finish), regardless of the current gallery filters. The file is for
+inventory transfer, not a full database backup. Decks, notes, faction labels,
+prices, dates, art, and cached card details are not included.
+
+Use an export as a template. Required columns are `name`, `language`, `finish`,
+and `quantity`. Optional columns are `set`, `set_name`, `collector_number`, and
+`scryfall_id`. Columns can appear in any order. Keep unknown fields blank.
+A Scryfall ID or set name requires a set code. Use `nonfoil`, `foil`, or
+`etched` for the finish, a positive whole number for quantity, and a language
+code or custom label. For example:
+
+```csv
+name,set,collector_number,language,finish,quantity
+"Lantern, Example",demo,47a,de,foil,2
+```
+
+Import works offline and shows totals before saving. It reuses an exact
+cached printing by ID, or an unambiguous cached match when the ID is omitted.
+When the printing is not cached, the copy is saved as a manual entry with the
+provided fields. A new import adds quantities to matching positions and
+does not replace existing copies. Importing the same file again from Settings
+adds those copies again. If a row cannot be saved, none of the file is applied.
+The desktop file limit is 32 MiB.
+
+## How price estimates work
+
+In **Settings → Prices**, choose **Cardmarket Trend (EUR)** or **Scryfall estimate (USD)**.
+Cardmarket is the default price source and **Sync prices** is off by default.
+Scryfall's USD estimates come from its public Default Cards bulk export, not
+from an exchange-rate conversion. Scryfall quotes match exact paper printing
+IDs and may not cover localized printings absent from that export. Cardmarket
+can quote nonfoil and foil, and Scryfall can also quote etched when available.
+Neither source gives a price for a particular condition or seller. A missing
+quote is not zero and never falls back to the other market.
+
+When sync is enabled, the open application attempts one automatic update per
+source per 24 hours. It keeps the latest successful snapshot from each source
+locally, including quotes for cards not yet in the collection. Adding copies
+does not download the snapshot again. Switching sources selects that source's
+saved prices immediately. Disabling sync keeps both caches and stops starting
+new price checks.
+Next to the copy count, **Collection** shows the total estimated value using
+the latest saved price guide. The deck and set lists and their galleries
+show the same estimate for their own copies, independently of filters.
+Card details show one saved price, its source, and its date for the selected
+finish when a quote is available. Use **⋯ → Refresh price** in card details
+when sync is on. This can check the selected source before the next automatic
+update and fills in a missing product ID when using Cardmarket. Sleeveleaf uses
+conditional requests for Cardmarket when available and only fetches a new
+Scryfall export when its published download changes. Repeated checks are spaced
+apart and server retry delays are respected.
+The action does not change the printing, language, finish, or quantity of
+the owned copy. Estimates are independent of search and filters. Copies
+without a quote for their finish are excluded, with coverage shown when the
+total is partial.

@@ -1,0 +1,132 @@
+# Build and test Sleeveleaf
+
+[Back to the README](../README.md) · [Project conventions](../AGENTS.md)
+
+## Desktop setup
+
+Use a recent stable Rust toolchain and a working C toolchain for bundled
+SQLite. Use an MSVC Rust toolchain on Windows and Xcode Command Line Tools on
+macOS. Linux needs a working Wayland or X11 desktop.
+
+```sh
+cargo run --locked
+```
+
+Sleeveleaf uses per-user system directories for the database and image cache.
+
+Earlier development databases with a single-set catalog are upgraded on first
+open by the desktop or stdio MCP. The upgrade keeps the original default set,
+prefers newer cached details, and leaves inventory and receipts unchanged.
+
+## Android setup
+
+Use JDK 21, Android SDK Platform 36, and Build Tools 36.0.0. Use the Gradle
+wrapper checked into `android/`.
+
+```sh
+cd android
+./gradlew assembleDebug
+```
+
+The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`
+relative to the repository root. See the [scanner walkthrough](../README.md#scan-cards-with-android)
+for pairing.
+
+## Verification
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets
+```
+
+Run the Android checks and build from the repository root.
+
+```sh
+cd android
+./gradlew ktlintCheck lintDebug assembleDebug testDebugUnitTest
+```
+
+Use `cargo fmt` and `./gradlew ktlintFormat` to fix formatting. The same checks
+run in CI and fail on warnings from Clippy, the Kotlin compiler, and Android
+Lint. Android dependency-update suggestions remain informational.
+Clippy adds rules for panic-prone code, potentially lossy casts, and discarded
+futures without enabling blanket `pedantic` rules. Tests can use direct fixture
+access and fail-fast assertions. Keep any necessary lint suppression local and
+state why it is safe. Do not mask the existing code with a lint baseline.
+
+The optional public-source smoke tests request the Scryfall catalog and official
+price exports. The USD check downloads the Scryfall bulk card file:
+
+```sh
+cargo test --locked public_sources_smoke -- --ignored --nocapture
+cargo test --locked public_scryfall_usd_smoke -- --ignored --nocapture
+```
+
+On a running Android emulator, run the on-device OCR and localization smoke
+tests with `cd android && ./gradlew connectedDebugAndroidTest`. The external
+reference-image and paired-desktop tests run only when their fixtures are
+provided.
+
+The CI configuration builds and tests Linux, Windows, macOS Apple Silicon,
+macOS Intel and Android without creating releases. A successful build alone
+does not replace checking the window on each desktop or testing a real camera.
+
+## Linux integration
+
+### Application icon
+
+The original [SVG](../assets/brand/sleeveleaf.svg) is the source for the desktop
+[PNG](../assets/brand/sleeveleaf.png), the scanner header, and the Android adaptive
+launcher icon. After changing the SVG, run `python3 scripts/generate-brand-assets.py`
+with ImageMagick installed. Normal builds use the checked-in assets.
+
+For a Linux installation, put the `sleeveleaf` executable on the desktop
+session's PATH, install
+`packaging/linux/io.sleeveleaf.Sleeveleaf.desktop` in the XDG data directory's
+`applications/` folder, and install the SVG as
+`icons/hicolor/scalable/apps/io.sleeveleaf.Sleeveleaf.svg` under that same
+data directory. The desktop entry supplies the launcher and dock icon on
+Wayland.
+
+### Open a card or set from a link
+
+On Linux, the desktop entry also handles `sleeveleaf://` links. After
+installing it, run `xdg-mime default io.sleeveleaf.Sleeveleaf.desktop x-scheme-handler/sleeveleaf`
+if your desktop has not already selected Sleeveleaf as the handler.
+
+- `sleeveleaf://set/dsk` opens the saved DSK album.
+- `sleeveleaf://card/dsk/123/foil` opens the owned Foil finish of collector
+  number 123 in DSK. Use `nonfoil`, `foil`, or `etched`. Percent-encode
+  special characters in the collector number.
+
+Links work with your local collection and do not add copies or import
+unloaded sets. They open in the running desktop window when a Linux session
+bus is available, or launch Sleeveleaf if it is closed. If a chat client
+does not pass the link to your desktop, use
+`xdg-open 'sleeveleaf://set/dsk'` or pass the quoted URL as the first argument
+to the Sleeveleaf executable.
+
+## Localization
+
+Desktop strings use Fluent catalogs in `locales/` with per-message fallback
+to English. Android uses string and plural resources in `values`, `values-de`,
+and `values-ru`. The interface language does not change card names, Oracle text,
+owned languages, or search and scanner matching. Data keys and network fields
+are not localized.
+
+## Android pairing
+
+The receiver starts only on request, binds to the selected private IPv4
+interface, and stops when the receiving screen closes or after ten minutes.
+The QR embeds the TLS certificate fingerprint and a temporary bearer token.
+Only a versioned catalog index and batch submission are exposed. A submitted
+batch is committed with its UUID in the same SQLite transaction. Repeating the
+same submission returns the same acknowledgement without increasing counts.
+
+## Local data and bundled assets
+
+Keep collection databases, card images, photos, downloaded card data, and
+price guides out of the repository and distributed builds. Use synthetic data
+in checked-in tests. Any license for the application code is separate from
+third-party assets. See the [credits and notices](../README.md#sources-and-notices).
