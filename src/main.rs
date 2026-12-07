@@ -2849,7 +2849,7 @@ impl App {
                 let glyph = iced::widget::image(self.summary_icons.get(badge))
                     .width(15)
                     .height(15)
-                    .opacity(if count == 0 { 0.72 } else { 1.0 });
+                    .opacity(if count == 0 { 0.72_f32 } else { 1.0 });
                 let label = self
                     .font
                     .text(self.l.format("summary-count", Some(&args)))

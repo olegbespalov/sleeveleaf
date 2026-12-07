@@ -920,7 +920,8 @@ mod tests {
     fn creature_badge_has_two_eye_cutouts_in_both_themes() {
         for dark in [false, true] {
             let icon = raster(Badge::Type(CardType::Creature), dark);
-            let rows_with_two_eyes = icon.pixels().chunks_exact(SIDE as usize).filter(|row| {
+            let (rows, _) = icon.pixels().as_chunks::<{ SIDE as usize }>();
+            let rows_with_two_eyes = rows.iter().filter(|row| {
                 row.first().is_some_and(|pixel| pixel.alpha() == 0)
                     && row.last().is_some_and(|pixel| pixel.alpha() == 0)
                     && row

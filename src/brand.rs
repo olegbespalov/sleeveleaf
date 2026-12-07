@@ -96,7 +96,8 @@ mod tests {
             .ok_or_else(|| anyhow::anyhow!("No window icon"))?;
         let (rgba, size) = icon.into_raw();
         assert_eq!(size, Size::new(256, 256));
-        let mut pixels = rgba.chunks_exact(4);
+        let (pixels, _) = rgba.as_chunks::<4>();
+        let mut pixels = pixels.iter();
         assert_eq!(pixels.next().and_then(|pixel| pixel.last()), Some(&0));
         assert!(pixels.any(|pixel| pixel.last() == Some(&255)));
         Ok(())
