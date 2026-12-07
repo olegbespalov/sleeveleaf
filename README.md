@@ -16,7 +16,12 @@ to use Sleeveleaf.
 
 ## Get started
 
-To build and open Sleeveleaf from this repository, run:
+When a build is available on [GitHub Releases](https://github.com/olegbespalov/sleeveleaf/releases),
+mark the Linux x86-64 AppImage as executable and open it. On macOS, download
+the ZIP for Apple Silicon or Intel and extract `Sleeveleaf.app`. The macOS
+builds are not signed with Developer ID or notarized.
+
+You can also build and open Sleeveleaf from this repository:
 
 ```sh
 cargo run --locked

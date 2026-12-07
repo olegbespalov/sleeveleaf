@@ -23,6 +23,9 @@ jobs:
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked --all-targets
       - run: cargo +stable build --locked
+      - name: Test release draft handling
+        if: runner.os == 'Linux'
+        run: python3 packaging/test_release.py
   android:
     runs-on: ubuntu-24.04
     defaults:

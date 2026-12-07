@@ -1,4 +1,5 @@
 /target/
+/dist/
 /.dev/
 /android/.gradle/
 /android/.kotlin/

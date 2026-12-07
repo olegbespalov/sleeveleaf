@@ -78,7 +78,35 @@ commit, and `cargo audit` on `Cargo.lock`. The RustSec audit also runs weekly so
 new advisories surface even when the lockfile has not changed. CI uses read-only
 repository permissions and does not persist checkout credentials.
 
+## Desktop releases
+
+The [Release workflow](../.github/workflows/release.yml) packages Linux x86-64
+as an AppImage and macOS Apple Silicon (`aarch64`) and Intel (`x86_64`) as
+separate ZIPs containing `Sleeveleaf.app`. It does not package Windows or
+Android. The macOS apps have no Developer ID signature or notarization, so
+Gatekeeper may block downloaded copies.
+
+1. Make sure `Cargo.toml` and `Cargo.lock` match the intended version and the
+   checks have passed for the release commit. If you change the manifest
+   version, run `cargo update --workspace` to update the lockfile.
+2. Push a version tag matching `Cargo.toml`. For example, run
+   `git tag -a v0.1.0 -m v0.1.0` and `git push origin v0.1.0`. A version such
+   as `0.2.0-beta.1` creates a prerelease draft. The tag starts the builds, and
+   GitHub Actions prepares the draft only after all three packages pass a
+   command-line startup smoke test.
+3. Check that the draft has the AppImage and both macOS ZIPs. Download and
+   open the packages on their target platforms, then review the notes and
+   publish the draft when ready. The workflow never publishes or changes an
+   already published release.
+
+To try the build without pushing a tag, run **Actions → Release → Run
+workflow** on a branch. This makes the same three packages available as
+workflow artifacts without creating a GitHub Release.
+
 ## Linux integration
+
+If the Linux AppImage cannot start because FUSE is unavailable, run it with
+`--appimage-extract-and-run` from a terminal.
 
 ### Application icon
 
