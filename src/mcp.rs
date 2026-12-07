@@ -1,6 +1,7 @@
 use crate::{
     album::{self, ColorFilter, FactionFilter, Filters, GallerySort, Scope, TypeFilter},
     catalog::{Batch, Catalog, Entry, ManualCard, Printing, Rarity, language_key, normalize},
+    decks::{self, DeckEdit, DeckTarget},
     sources::{self, CardMatch, PrintingPage},
     store::{MAX_BATCH, Receipt, SavedPrices, Store},
 };
@@ -25,6 +26,8 @@ const NO_SET: &str = "No set loaded. Load a set in Sleeveleaf first.";
 struct SearchCards {
     /// Search only owned cards across all sets, newest additions first by default. Cannot use scope "missing".
     collection: bool,
+    /// Exact deck name, case-insensitive. Implies collection: true.
+    deck: Option<String>,
     /// Optional set code. With collection: true, it narrows the collection ("" means no set).
     /// Otherwise omit it to use the original set or the first cached set.
     set: Option<String>,
@@ -59,6 +62,7 @@ impl Default for SearchCards {
     fn default() -> Self {
         Self {
             collection: false,
+            deck: None,
             set: None,
             query: String::new(),
             scope: Scope::All,
@@ -96,6 +100,8 @@ fn first_page() -> u32 {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AddPrinting {
+    /// Optional deck name. All added positions join this deck. Creates it if absent.
+    deck: Option<String>,
     /// New UUID for adding this row. Reuse it with unchanged input on retry.
     batch_id: Uuid,
     /// Set code from find_printings.
@@ -118,6 +124,8 @@ struct RefreshCardPrice {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AddManualCards {
+    /// Optional deck name. All added positions join this deck. Creates it if absent.
+    deck: Option<String>,
     /// Reuse this UUID with unchanged entries to retry without adding duplicates.
     batch_id: Uuid,
     /// Reviewed cards. A batch can include cards from different sets.
@@ -128,6 +136,8 @@ struct AddManualCards {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AddCards {
+    /// Optional deck name. All added positions join this deck. Creates it if absent.
+    deck: Option<String>,
     /// A new UUID for this addition. Reuse it with the same entries if retrying.
     batch_id: Uuid,
     /// Set code returned by search_cards.
@@ -135,6 +145,27 @@ struct AddCards {
     /// Use printing IDs and supported finishes returned by search_cards.
     #[schemars(length(min = 1, max = MAX_BATCH))]
     entries: Vec<Entry>,
+}
+
+#[derive(serde::Serialize)]
+struct DeckList<'a> {
+    decks: Vec<decks::DeckSummary<'a>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreateDeck {
+    /// Display name. An existing name is returned without creating a duplicate.
+    name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EditDeck {
+    /// Stable deck ID returned by list_decks or create_deck.
+    deck_id: Uuid,
+    /// Rename or delete a deck, or attach/detach exact owned inventory positions.
+    edit: DeckEdit,
 }
 
 #[cfg(test)]
@@ -167,7 +198,60 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Search a cached set, or search owned cards across sets with collection: true. Owned gallery results are split by finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, exact artist name and actual owned-copy language. Returns printing IDs and owned copies.",
+        description = "List saved decks, including empty decks, with their IDs, sets and copy counts by type, rarity and color.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_decks(&self) -> CallToolResult {
+        match self.db.try_exists() {
+            Ok(false) => CallToolResult::structured(json!({ "decks": [] })),
+            Ok(true) => {
+                self.with_store(false, |db| {
+                    let decks = db.decks()?;
+                    let sets = db.sets()?;
+                    let summaries = decks::summaries(&decks, sets.iter().map(|s| &s.catalog))
+                        .collect::<Vec<_>>();
+                    Ok(serde_json::to_value(DeckList { decks: summaries })?)
+                })
+                .await
+            }
+            Err(error) => tool_error(error.into()),
+        }
+    }
+
+    #[tool(
+        description = "Create an empty deck, or return the existing deck with that exact name, case-insensitively.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn create_deck(&self, Parameters(input): Parameters<CreateDeck>) -> CallToolResult {
+        self.with_writable_collection(move |db| {
+            Ok(serde_json::to_value(db.create_deck(&input.name)?)?)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Rename or delete a deck, or attach/detach owned positions by printing ID, actual language and finish. Never changes inventory quantities.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn edit_deck(&self, Parameters(input): Parameters<EditDeck>) -> CallToolResult {
+        self.with_store(true, move |db| {
+            db.edit_deck(input.deck_id, &input.edit)?;
+            Ok(json!({ "deck_id": input.deck_id, "status": "updated" }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Search a cached set, search owned cards across sets with collection: true, or scope owned results to a deck by name with deck. Owned gallery results are split by finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, exact artist name and actual owned-copy language. Returns printing IDs and owned copies.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
@@ -246,7 +330,11 @@ impl Mcp {
         Parameters(input): Parameters<AddManualCards>,
     ) -> CallToolResult {
         self.with_writable_collection(move |db| {
-            let receipt = db.add_manual_cards(input.batch_id, &input.entries)?;
+            let receipt = db.add_manual_cards_to(
+                input.batch_id,
+                &input.entries,
+                input.deck.as_deref().map(DeckTarget::Name),
+            )?;
             Ok(receipt_json(input.batch_id, receipt))
         })
         .await
@@ -269,7 +357,11 @@ impl Mcp {
                 set: input.set,
                 entries: input.entries,
             };
-            let receipt = db.apply_album_batch(&catalog, batch)?;
+            let receipt = db.apply_album_batch_to(
+                &catalog,
+                batch,
+                input.deck.as_deref().map(DeckTarget::Name),
+            )?;
             Ok(receipt_json(input.batch_id, receipt))
         })
         .await
@@ -335,7 +427,12 @@ impl Mcp {
             None
         };
         self.write_collection(move |db| {
-            let receipt = db.add_printing(&card, input.batch_id, input.entry)?;
+            let receipt = db.add_printing_to(
+                &card,
+                input.batch_id,
+                input.entry,
+                input.deck.as_deref().map(DeckTarget::Name),
+            )?;
             if let Some(year) = year {
                 let _ = db.fill_set_year(&card.printing.set, year);
             }
@@ -521,7 +618,7 @@ fn set_catalog(db: &Store, code: Option<&str>) -> Result<Catalog> {
     }
 }
 
-fn search(db: &Store, input: SearchCards) -> Result<Value> {
+fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
     ensure!((1..=MAX_PAGE).contains(&input.limit), "invalid page limit");
     ensure!(
         !input.tokens_only || input.rarity.is_none(),
@@ -535,7 +632,7 @@ fn search(db: &Store, input: SearchCards) -> Result<Value> {
     };
     let filters = Filters {
         scope: input.scope,
-        query: input.query,
+        query: std::mem::take(&mut input.query),
         rarity: input.rarity,
         tokens_only: input.tokens_only,
         card_type: input.card_type,
@@ -552,23 +649,16 @@ fn search(db: &Store, input: SearchCards) -> Result<Value> {
             .map(|language| language_key(language).context("invalid language"))
             .transpose()?,
     };
-    if input.collection {
+    if input.collection || input.deck.is_some() {
         ensure!(
             filters.scope != Scope::Missing,
             "Collection search only includes owned cards."
         );
-        return search_collection(
-            db,
-            input.set.as_deref(),
-            filters,
-            input.sort,
-            input.offset,
-            input.limit,
-        );
+        return search_collection(db, input, filters);
     }
     ensure!(
         input.sort == GallerySort::Default,
-        "Gallery sorting requires collection: true."
+        "Gallery sorting requires collection: true or a deck."
     );
     let catalog = set_catalog(db, input.set.as_deref())?;
     let copies = db.copies()?;
@@ -613,24 +703,33 @@ fn search(db: &Store, input: SearchCards) -> Result<Value> {
     }))
 }
 
-fn search_collection(
-    db: &Store,
-    set: Option<&str>,
-    mut filters: Filters,
-    sort: GallerySort,
-    offset: usize,
-    limit: usize,
-) -> Result<Value> {
+fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Result<Value> {
+    let SearchCards {
+        deck,
+        set,
+        sort,
+        offset,
+        limit,
+        ..
+    } = input;
+    let set = set.as_deref();
     filters.scope = Scope::Owned;
     let sets = db.sets()?;
-    let copies = db.copies()?;
+    let deck = deck
+        .as_deref()
+        .map(|name| db.deck_named(name))
+        .transpose()?;
+    let copies = match &deck {
+        Some(deck) => deck.entries.as_slice(),
+        None => &db.copies()?,
+    };
     let overrides = db.all_faction_labels()?;
-    let inventory = album::index_inventory(&copies, &filters);
+    let inventory = album::index_inventory(copies, &filters);
     let mut matches = album::collection_cards(
         sets.iter().map(|s| &s.catalog),
         set,
         &filters,
-        &copies,
+        copies,
         &db.latest_finish_additions()?,
         &overrides,
     );
@@ -674,12 +773,16 @@ fn search_collection(
         })
         .collect();
     let end = offset.saturating_add(cards.len());
-    Ok(json!({
+    let mut result = json!({
         "set": set,
         "total": matches.len(),
         "next_offset": (end < matches.len()).then_some(end),
         "cards": cards,
-    }))
+    });
+    if let (Some(deck), Some(fields)) = (deck, result.as_object_mut()) {
+        fields.insert("deck".into(), serde_json::to_value(deck.deck)?);
+    }
+    Ok(result)
 }
 
 fn search_row<'a>(
@@ -809,6 +912,306 @@ mod tests {
                 })
                 .await?
             })
+    }
+
+    #[test]
+    fn protocol_decks_can_be_empty_and_only_edit_owned_positions() -> Result<()> {
+        protocol(async |mut client, path| {
+            let empty = client.call("list_decks", json!({})).await?;
+            assert_eq!(empty["structuredContent"]["decks"], json!([]));
+            assert!(!path.exists());
+            let created = client
+                .call("create_deck", json!({"name":" Night Watch "}))
+                .await?;
+            let id = &created["structuredContent"]["id"];
+            let repeated = client
+                .call("create_deck", json!({"name":"night watch"}))
+                .await?;
+            assert_eq!(repeated["structuredContent"]["id"], *id);
+            let before = client.call("list_decks", json!({})).await?;
+            assert_eq!(
+                before["structuredContent"]["decks"][0]["counts"]["copies"],
+                0
+            );
+            let other = client.call("create_deck", json!({"name":"Other"})).await?;
+            let other_id = &other["structuredContent"]["id"];
+
+            let mut store = Store::open(&path)?;
+            let catalog = fixture::catalog();
+            store.save_catalog(&catalog)?;
+            let entry = Entry {
+                printing_id: "en-47a".into(),
+                language: "en".into(),
+                finish: "nonfoil".into(),
+                quantity: 1,
+            };
+            store.apply(
+                &catalog,
+                &Batch {
+                    id: Uuid::new_v4(),
+                    set: "demo".into(),
+                    entries: vec![entry.clone()],
+                },
+            )?;
+
+            let position = json!({"printing_id":"en-47a","language":"EN","finish":"nonfoil"});
+            let missing = json!({"printing_id":"en-47a","language":"en","finish":"foil"});
+            let invalid = client
+                .call(
+                    "edit_deck",
+                    json!({
+                        "deck_id":id, "edit":{"action":"attach","positions":[position, missing]}
+                    }),
+                )
+                .await?;
+            assert_eq!(invalid["isError"], true, "{invalid}");
+            assert!(store.deck_named("Night Watch")?.entries.is_empty());
+            for target in [id, other_id] {
+                let attached = client
+                    .call(
+                        "edit_deck",
+                        json!({
+                            "deck_id":target, "edit":{"action":"attach","positions":[position]}
+                        }),
+                    )
+                    .await?;
+                assert_eq!(
+                    attached["structuredContent"]["status"], "updated",
+                    "{attached}"
+                );
+            }
+            assert_eq!(store.deck_named("Other")?.entries, vec![entry.clone()]);
+            let collision = client
+                .call(
+                    "edit_deck",
+                    json!({
+                        "deck_id":id, "edit":{"action":"rename","name":" OTHER "}
+                    }),
+                )
+                .await?;
+            assert_eq!(collision["isError"], true);
+            let renamed = client
+                .call(
+                    "edit_deck",
+                    json!({
+                        "deck_id":id, "edit":{"action":"rename","name":"After Dark"}
+                    }),
+                )
+                .await?;
+            assert_eq!(renamed["structuredContent"]["deck_id"], *id);
+            assert!(store.deck_named("Night Watch").is_err());
+            assert_eq!(store.deck_named("AFTER DARK")?.entries, vec![entry.clone()]);
+
+            let detached = client
+                .call(
+                    "edit_deck",
+                    json!({
+                        "deck_id":other_id, "edit":{"action":"detach","positions":[position]}
+                    }),
+                )
+                .await?;
+            assert_eq!(detached["structuredContent"]["status"], "updated");
+            let deleted = client
+                .call(
+                    "edit_deck",
+                    json!({
+                        "deck_id":id, "edit":{"action":"delete"}
+                    }),
+                )
+                .await?;
+            assert_eq!(deleted["structuredContent"]["status"], "updated");
+            assert_eq!(store.copies()?, vec![entry.clone()]);
+            let empty = client.call("search_cards", json!({"deck":"Other"})).await?;
+            assert_eq!(empty["structuredContent"]["cards"], json!([]));
+
+            store.edit_deck(
+                store.deck_named("Other")?.deck.id,
+                &DeckEdit::Attach {
+                    positions: vec![(&entry).into()],
+                },
+            )?;
+            store.adjust_quantity(&entry, false)?;
+            assert!(store.copies()?.is_empty());
+            assert!(store.deck_named("Other")?.entries.is_empty());
+            store.apply(
+                &catalog,
+                &Batch {
+                    id: Uuid::new_v4(),
+                    set: "demo".into(),
+                    entries: vec![entry],
+                },
+            )?;
+            assert!(
+                store.deck_named("Other")?.entries.is_empty(),
+                "re-adding must not revive a deleted link"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn protocol_deck_additions_are_atomic_retry_safe_and_search_exact_positions() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let mut catalog = fixture::catalog();
+            for p in &mut catalog.printings {
+                p.colors = Some(vec![CardColor::Blue, CardColor::Red]);
+                p.card_types.push(CardType::Creature);
+            }
+            store.save_catalog(&catalog)?;
+            let entries = [
+                ("en-47a", "en", "nonfoil", 3),
+                ("en-47a", "x-test", "nonfoil", 7),
+                ("en-47a", "en", "foil", 9),
+            ]
+            .into_iter()
+            .map(|(id, lang, finish, quantity)| Entry {
+                printing_id: id.into(),
+                language: lang.into(),
+                finish: finish.into(),
+                quantity,
+            })
+            .collect();
+            let legacy = Batch {
+                id: Uuid::new_v4(),
+                set: "demo".into(),
+                entries,
+            };
+            store.apply(&catalog, &legacy)?;
+            let replay = client
+                .call(
+                    "add_cards",
+                    json!({
+                        "set":"demo","entries":legacy.entries,"batch_id":legacy.id
+                    }),
+                )
+                .await?;
+            assert_eq!(replay["structuredContent"]["status"], "duplicate");
+
+            let tagged = json!({
+                "set":"demo","deck":"Night Watch","batch_id":Uuid::new_v4(),
+                "entries":[{"printing_id":"en-47a","language":"en","finish":"nonfoil","quantity":2}]
+            });
+            let mut rejected = tagged.clone();
+            rejected["deck"] = json!("Rollback");
+            rejected["entries"]
+                .as_array_mut()
+                .context("test entries")?
+                .push(json!({
+                    "printing_id":"bogus", "language":"en","finish":"foil","quantity":1
+                }));
+            assert_eq!(client.call("add_cards", rejected).await?["isError"], true);
+            assert!(store.decks()?.is_empty());
+            assert_eq!(store.copies()?.iter().map(|e| e.quantity).sum::<u32>(), 19);
+
+            for expected in ["added", "duplicate"] {
+                let receipt = client.call("add_cards", tagged.clone()).await?;
+                assert_eq!(
+                    receipt["structuredContent"]["status"], expected,
+                    "{receipt}"
+                );
+            }
+            let mut conflicting = tagged.clone();
+            conflicting["deck"] = json!("Another");
+            assert_eq!(
+                client.call("add_cards", conflicting).await?["isError"],
+                true
+            );
+            assert!(store.deck_named("Another").is_err());
+            let first = client.call("search_cards", json!({
+                "deck":" night watch ","set":"demo","language":"EN","rarity":"rare","color":"blue"
+            })).await?;
+            assert_eq!(first["structuredContent"]["total"], 1, "{first}");
+            let row = &first["structuredContent"]["cards"][0];
+            assert_eq!(row["owned_quantity"], 5);
+            assert_eq!(
+                row["owned_copies"],
+                json!([
+                    {"printing_id":"en-47a","language":"en","finish":"nonfoil","quantity":5}
+                ])
+            );
+            assert_eq!(
+                client
+                    .call(
+                        "search_cards",
+                        json!({
+                            "deck":"Night Watch","language":"x-test"
+                        })
+                    )
+                    .await?["structuredContent"]["total"],
+                0
+            );
+
+            let printing = json!({
+                "set":"demo","deck":"night watch","batch_id":Uuid::new_v4(),
+                "entry":{"printing_id":"en-122","language":"en","finish":"foil","quantity":1}
+            });
+            let mut manual = json!({
+                "deck":"NIGHT WATCH","batch_id":Uuid::new_v4(),
+                "entries":[
+                    {"name":"Mist","set":"xyz","set_name":"Other Set","language":"en","finish":"etched","quantity":2},
+                    {"name":"Island","language":"de","finish":"nonfoil","quantity":1}
+                ]
+            });
+            for expected in ["added", "duplicate"] {
+                for (tool, args) in [("add_printing", &printing), ("add_manual_cards", &manual)] {
+                    let receipt = client.call(tool, args.clone()).await?;
+                    assert_eq!(
+                        receipt["structuredContent"]["status"], expected,
+                        "{receipt}"
+                    );
+                }
+            }
+            let page = client
+                .call(
+                    "search_cards",
+                    json!({
+                        "deck":"Night Watch","sort":"quantity_desc","limit":1
+                    }),
+                )
+                .await?;
+            assert_eq!(page["structuredContent"]["total"], 4);
+            assert_eq!(page["structuredContent"]["next_offset"], 1);
+            assert_eq!(page["structuredContent"]["cards"][0]["owned_quantity"], 5);
+            let listed = client.call("list_decks", json!({})).await?;
+            let deck = &listed["structuredContent"]["decks"][0];
+            assert_eq!(deck["name"], "Night Watch");
+            assert_eq!(deck["counts"]["copies"], 9);
+            assert_eq!(deck["counts"]["by_type"]["artifact"], 6);
+            assert_eq!(deck["counts"]["by_type"]["creature"], 6);
+            assert_eq!(deck["counts"]["by_rarity"]["rare"], 6);
+            assert_eq!(deck["counts"]["multicolor"], 6);
+            assert_eq!(deck["counts"]["unknown_color"], 3);
+            assert_eq!(deck["counts"]["colorless"], 0);
+            assert_eq!(
+                deck["sets"],
+                json!([
+                    {"code":null,"name":null}, {"code":"demo","name":"Paper Garden"}, {"code":"xyz","name":"Other Set"}
+                ])
+            );
+            let bad_manual = json!({
+                "deck":"Manual Rollback","batch_id":Uuid::new_v4(),
+                "entries":[
+                    {"name":"Temporary","language":"en","finish":"etched","quantity":2},
+                    {"name":"Invalid","language":"en","finish":"etched","quantity":0}
+                ]
+            });
+            assert_eq!(
+                client.call("add_manual_cards", bad_manual).await?["isError"],
+                true
+            );
+            assert!(store.deck_named("Manual Rollback").is_err());
+            assert_eq!(store.copies()?.iter().map(|e| e.quantity).sum::<u32>(), 25);
+
+            let id = store.deck_named("Night Watch")?.deck.id;
+            store.edit_deck(id, &DeckEdit::Delete)?;
+            // A retry after deleting the deck must not recreate it.
+            manual["deck"] = json!("Night Watch");
+            let receipt = client.call("add_manual_cards", manual).await?;
+            assert_eq!(receipt["structuredContent"]["status"], "duplicate");
+            assert!(store.decks()?.is_empty());
+            Ok(())
+        })
     }
 
     #[test]

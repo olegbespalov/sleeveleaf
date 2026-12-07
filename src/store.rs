@@ -4,6 +4,7 @@ use crate::{
         Batch, CardClassification, Catalog, Entry, GalleryMetadata, ManualCard, Printing,
         language_key, normalize, number_key,
     },
+    decks::{self, Deck, DeckContents, DeckEdit, DeckName, DeckTarget},
     sources::CardMatch,
 };
 use anyhow::{Context, Result, ensure};
@@ -12,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
+use uuid::Uuid;
 
 pub const MAX_QUANTITY: u32 = 1_000_000;
 pub const MAX_BATCH: usize = 1000;
@@ -209,7 +211,7 @@ impl Store {
         let c = Self::connect(path, OpenFlags::default())?;
         // Keep the original inventory column layout writable by older builds.
         // Triggers date real additions from every writer in the same transaction.
-        c.execute_batch(
+        c.execute_batch(&format!(
             "BEGIN IMMEDIATE;
              CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS catalog(slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL);
@@ -252,8 +254,10 @@ impl Store {
                  ON CONFLICT(printing_id,language,finish)
                  DO UPDATE SET last_added_at=excluded.last_added_at;
              END;
-             COMMIT;"
-        )?;
+             {}
+             COMMIT;",
+            decks::SCHEMA
+        ))?;
         Ok(Self(c))
     }
 
@@ -274,6 +278,36 @@ impl Store {
         c.busy_timeout(Duration::from_secs(3))?;
         c.pragma_update(None, "foreign_keys", true)?;
         Ok(c)
+    }
+
+    pub fn decks(&self) -> Result<Vec<DeckContents>> {
+        decks::contents(&self.0, None)
+    }
+
+    pub fn deck_named(&self, name: &str) -> Result<DeckContents> {
+        let name = DeckName::parse(name)?;
+        decks::contents(&self.0, Some(&name.key))?
+            .pop()
+            .context("unknown deck")
+    }
+
+    pub fn create_deck(&mut self, name: &str) -> Result<Deck> {
+        let name = DeckName::parse(name)?;
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let deck = name.get_or_create(&tx)?;
+        tx.commit()?;
+        Ok(deck)
+    }
+
+    pub fn edit_deck(&mut self, id: Uuid, edit: &DeckEdit) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        decks::edit(&tx, id, edit)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -447,6 +481,16 @@ impl Store {
         id: uuid::Uuid,
         entry: Entry,
     ) -> Result<Receipt> {
+        self.add_printing_to(card, id, entry, None)
+    }
+
+    pub fn add_printing_to(
+        &mut self,
+        card: &CardMatch,
+        id: Uuid,
+        entry: Entry,
+        deck: Option<DeckTarget<'_>>,
+    ) -> Result<Receipt> {
         let p = &card.printing;
         ensure!(
             p.id == entry.printing_id && p.finishes.contains(&entry.finish),
@@ -490,7 +534,7 @@ impl Store {
             set: p.set.clone(),
             entries: vec![entry],
         };
-        let receipt = Self::write_batch(&tx, &set.catalog, &batch)?;
+        let receipt = Self::write_batch(&tx, &set.catalog, &batch, deck)?;
         if changed_printing || add_set_name {
             Self::write_set(&tx, &set.catalog, set.complete)?;
         }
@@ -526,15 +570,25 @@ impl Store {
     }
 
     pub fn add_manual_cards(&mut self, id: uuid::Uuid, rows: &[ManualCard]) -> Result<Receipt> {
+        self.add_manual_cards_to(id, rows, None)
+    }
+
+    pub fn add_manual_cards_to(
+        &mut self,
+        id: Uuid,
+        rows: &[ManualCard],
+        deck: Option<DeckTarget<'_>>,
+    ) -> Result<Receipt> {
         ensure!((1..=MAX_BATCH).contains(&rows.len()), "invalid batch");
         let id = id.to_string();
-        let hash = Sha256::digest(serde_json::to_vec(&("manual-cards", rows))?);
+        let hash = Self::addition_hash(("manual-cards", rows), deck)?;
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if Self::has_receipt(&tx, &id, &hash)? {
             return Ok(Receipt::Duplicate);
         }
+        let deck = deck.map(|target| target.resolve(&tx)).transpose()?;
         let mut sets = HashMap::new();
         for (index, row) in rows.iter().enumerate() {
             let prepared = Self::prepare_manual_card(row)
@@ -599,7 +653,7 @@ impl Store {
                     saved.catalog.printings.push(printing);
                 }
             }
-            Self::write_entry(&tx, &entry)?;
+            Self::write_entry(&tx, &entry, deck)?;
         }
         for saved in sets.values() {
             Self::write_set(&tx, &saved.catalog, saved.complete)?;
@@ -1006,7 +1060,16 @@ impl Store {
         Ok(())
     }
 
-    pub fn apply_album_batch(&mut self, catalog: &Catalog, mut batch: Batch) -> Result<Receipt> {
+    pub fn apply_album_batch(&mut self, catalog: &Catalog, batch: Batch) -> Result<Receipt> {
+        self.apply_album_batch_to(catalog, batch, None)
+    }
+
+    pub fn apply_album_batch_to(
+        &mut self,
+        catalog: &Catalog,
+        mut batch: Batch,
+        deck: Option<DeckTarget<'_>>,
+    ) -> Result<Receipt> {
         ensure!(batch.entries.len() <= MAX_BATCH, "invalid batch");
         for entry in &mut batch.entries {
             // Use an exact localization when it supports the chosen finish.
@@ -1023,14 +1086,23 @@ impl Store {
                 entry.printing_id = local.id.clone();
             }
         }
-        self.apply(catalog, &batch)
+        self.apply_to(catalog, &batch, deck)
     }
 
     pub fn apply(&mut self, catalog: &Catalog, batch: &Batch) -> Result<Receipt> {
+        self.apply_to(catalog, batch, None)
+    }
+
+    fn apply_to(
+        &mut self,
+        catalog: &Catalog,
+        batch: &Batch,
+        deck: Option<DeckTarget<'_>>,
+    ) -> Result<Receipt> {
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let receipt = Self::write_batch(&tx, catalog, batch)?;
+        let receipt = Self::write_batch(&tx, catalog, batch, deck)?;
         tx.commit()?;
         Ok(receipt)
     }
@@ -1039,6 +1111,7 @@ impl Store {
         tx: &rusqlite::Transaction<'_>,
         catalog: &Catalog,
         batch: &Batch,
+        deck: Option<DeckTarget<'_>>,
     ) -> Result<Receipt> {
         ensure!(
             batch.set == catalog.code
@@ -1046,21 +1119,33 @@ impl Store {
                 && batch.entries.len() <= MAX_BATCH,
             "invalid batch"
         );
-        let raw = serde_json::to_vec(batch)?;
-        let hash = Sha256::digest(raw);
+        let hash = Self::addition_hash(batch, deck)?;
         let id = batch.id.to_string();
         if Self::has_receipt(tx, &id, &hash)? {
             return Ok(Receipt::Duplicate);
         }
+        let deck = deck.map(|target| target.resolve(tx)).transpose()?;
         for item in &batch.entries {
             let p = catalog
                 .printing(&item.printing_id)
                 .context("unknown printing")?;
             ensure!(p.finishes.contains(&item.finish), "finish not available");
-            Self::write_entry(tx, item)?;
+            Self::write_entry(tx, item, deck)?;
         }
         Self::record_receipt(tx, &id, &hash)?;
         Ok(Receipt::Added)
+    }
+
+    fn addition_hash(
+        payload: impl serde::Serialize,
+        deck: Option<DeckTarget<'_>>,
+    ) -> Result<[u8; 32]> {
+        // Keep pre-upgrade receipts valid for untagged adds, including Android batches.
+        let raw = match deck {
+            None => serde_json::to_vec(&payload)?,
+            Some(deck) => serde_json::to_vec(&("deck-target", deck.receipt_key()?, payload))?,
+        };
+        Ok(Sha256::digest(raw).into())
     }
 
     fn has_receipt(conn: &Connection, id: &str, hash: &[u8]) -> Result<bool> {
@@ -1079,7 +1164,7 @@ impl Store {
         Ok(())
     }
 
-    fn write_entry(conn: &Connection, item: &Entry) -> Result<()> {
+    fn write_entry(conn: &Connection, item: &Entry, deck: Option<Uuid>) -> Result<()> {
         let language = language_key(&item.language).context("invalid language")?;
         ensure!(
             (1..=MAX_QUANTITY).contains(&item.quantity),
@@ -1090,6 +1175,9 @@ impl Store {
              DO UPDATE SET quantity=inventory.quantity+excluded.quantity",
             params![item.printing_id, language, item.finish, item.quantity],
         )?;
+        if let Some(deck) = deck {
+            decks::attach(conn, deck, &item.printing_id, &language, &item.finish)?;
+        }
         Ok(())
     }
 
@@ -1207,6 +1295,56 @@ pub fn progress(catalog: &Catalog, entries: &[Entry]) -> (usize, usize) {
 mod tests {
     use super::*;
     use crate::catalog::fixture::catalog;
+
+    #[test]
+    fn deck_migration_preserves_pre_deck_inventory_and_receipts() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("collection.sqlite3");
+        let catalog = catalog();
+        let batch = Batch {
+            id: Uuid::new_v4(),
+            set: catalog.code.clone(),
+            entries: vec![Entry {
+                printing_id: "en-47a".into(),
+                language: "en".into(),
+                finish: "nonfoil".into(),
+                quantity: 3,
+            }],
+        };
+        let pre_deck = Store::open(&path)?;
+        pre_deck.save_catalog(&catalog)?;
+        pre_deck.0.execute_batch(
+            "DROP TABLE deck_members; DROP TABLE decks;
+             INSERT INTO inventory VALUES('en-47a','en','nonfoil',3);",
+        )?;
+        let legacy_hash = Sha256::digest(serde_json::to_vec(&batch)?);
+        pre_deck.0.execute(
+            "INSERT INTO receipts VALUES(?,?)",
+            params![batch.id.to_string(), &legacy_hash[..]],
+        )?;
+        let dates = pre_deck.latest_finish_additions()?;
+        drop(pre_deck);
+        let mut upgraded = Store::open(&path)?;
+        assert!(upgraded.decks()?.is_empty());
+        assert_eq!(upgraded.copies()?, batch.entries);
+        assert_eq!(upgraded.latest_finish_additions()?, dates);
+        assert_eq!(upgraded.apply(&catalog, &batch)?, Receipt::Duplicate);
+        assert_eq!(upgraded.copies()?, batch.entries);
+        let deck = upgraded.create_deck("Removed")?;
+        upgraded.edit_deck(deck.id, &DeckEdit::Delete)?;
+        let new_batch = Batch {
+            id: Uuid::new_v4(),
+            ..batch.clone()
+        };
+        assert!(
+            upgraded
+                .apply_album_batch_to(&catalog, new_batch, Some(DeckTarget::Existing(deck.id)))
+                .is_err()
+        );
+        assert_eq!(upgraded.copies()?, batch.entries);
+        assert!(upgraded.decks()?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn dates_only_record_committed_additions_and_preserve_legacy_copies() -> Result<()> {

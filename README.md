@@ -104,6 +104,17 @@ desktop preference detected at startup.
    count. Use **Edit note** to change one, or clear the text and save to
    remove it. Notes stay in the local desktop database and are not shared
    with the Android scanner or exposed through MCP.
+6. Open **Decks** to create a named group of cards, even before adding any.
+   The list shows each deck's copy count, sets, types, rarities, and colors.
+   Open a deck to browse its cards with the same search and filters as the
+   collection. Filters do not change the summary. Choose a deck on the
+   printing review, manual add, or set batch screen to add the cards to both
+   the collection and that deck. For a card you already have, use **Add to
+   deck…** beside its copy count in card details. From a deck's card details,
+   **Remove from deck** only removes the link. Decks refer to an exact printing,
+   language, and finish and always show all the copies you own of that position.
+   The same position can appear in more than one deck. Deleting a deck leaves
+   the collection untouched.
 
 Card details include the printing's **artist credits** (by face when supplied),
 **release year**, and English **Oracle text** from Scryfall, separate from the
@@ -238,8 +249,36 @@ already open desktop window picks up newly added copies automatically.
   in the catalog. Only finishes offered by the printing are accepted. If
   retrying, send the same batch ID and entries to avoid adding copies twice.
 
+#### Decks over MCP
+
+- **`add_printing`**, **`add_cards`**, and **`add_manual_cards`** accept an
+  optional top-level `deck` name for the whole call. The same addition
+  records the copies and links their exact positions to that deck, creating
+  it if needed. If a batch fails, nothing is added and no deck is created.
+  Retry with the same UUID, entries and deck. Omitting `deck` leaves deck
+  membership unchanged.
+- **`list_decks`** returns `decks` with stable `id` values, display names,
+  `sets` as code/name pairs, and copy-based `counts`. Empty decks are included.
+  The counts include `copies`, `by_type`, `by_rarity`, `by_color`, and separate
+  totals for tokens, multicolor, colorless, and unknown metadata. Maps omit
+  categories with zero copies. An unrecorded set has a null code and name.
+- **`create_deck`** takes a `name` and returns the deck's `id` and `name`
+  without adding copies. Deck name lookup is case-insensitive.
+- **`edit_deck`** takes `deck_id` and an `edit` object. Use
+  `{"action":"rename","name":"Travel deck"}`, `{"action":"delete"}`, or
+  `{"action":"attach","positions":[{"printing_id":"…","language":"en","finish":"nonfoil"}]}`.
+  Use `detach` in place of `attach` to remove links. Attaching requires exact
+  owned positions from `owned_copies`. A position includes all of its copies
+  and can be linked to more than one deck. Edits never change copy counts.
+  Renaming to a name used by another deck is rejected.
+- Pass `deck: "Travel deck"` to **`search_cards`** to search only its owned
+  positions, with the same filters, sorting, and pagination as
+  `collection: true`. `scope: "missing"` is not supported in a deck.
+  An open desktop window also picks up changes made through MCP.
+
 Only register the server in a client you trust to read and add to your
-collection. The tools do not remove copies or change settings.
+collection and manage your decks. The tools do not remove copies or change
+settings.
 
 `find_printings` and `search_cards` include `artists` (a list of credits
 with `name` and, when available, `face`) and `release_year` for each

@@ -2,6 +2,7 @@ mod badge_picker;
 mod brand;
 mod card_rim;
 mod card_search;
+mod decks_view;
 mod oracle_text;
 mod sets_view;
 mod summary_icons;
@@ -23,6 +24,7 @@ use sleeveleaf::{
         ArtistCredit, Batch, CardColor, CardType, Catalog, ClassifiedFace, CollectionSummary,
         Entry, GalleryMetadata, PrintTreatment, Printing, Rarity, language_key, normalize,
     },
+    decks::{self, DeckContents},
     i18n::I18n,
     receive, sources,
     store::{self, DetailConflict, DetailField, DetailRefresh, SavedPrices, SavedSet, Store},
@@ -87,6 +89,8 @@ enum View {
     FindCard,
     Manual,
     Sets,
+    Decks,
+    Deck,
     Album,
     Draft,
     Settings,
@@ -314,6 +318,7 @@ impl Appearance {
 enum Message {
     Card(card_search::Action),
     Manual(card_search::ManualAction),
+    Deck(decks_view::Action),
     Code(String),
     OpenSet,
     OpenSavedSet(String),
@@ -386,6 +391,8 @@ impl std::fmt::Debug for View {
             Self::FindCard => "FindCard",
             Self::Manual => "Manual",
             Self::Sets => "Sets",
+            Self::Decks => "Decks",
+            Self::Deck => "Deck",
             Self::Album => "Album",
             Self::Draft => "Draft",
             Self::Settings => "Settings",
@@ -423,6 +430,8 @@ struct App {
     cache: PathBuf,
     catalog: Option<Catalog>,
     sets: Vec<SavedSet>,
+    decks: Vec<DeckContents>,
+    deck_view: decks_view::State,
     set_coverage: HashMap<String, SetCoverage>,
     set_sort: SetSort,
     set_numbers_attempted: HashSet<String>,
@@ -526,6 +535,8 @@ impl App {
             cache,
             catalog,
             sets: vec![],
+            decks: vec![],
+            deck_view: decks_view::State::default(),
             set_coverage: HashMap::new(),
             set_sort: SetSort::default(),
             set_numbers_attempted: HashSet::new(),
@@ -646,15 +657,17 @@ impl App {
                 Ok((
                     db.copies()?,
                     db.sets()?,
+                    db.decks()?,
                     db.latest_finish_additions()?,
                     db.all_faction_labels()?,
                     db.set_numbers()?,
                 ))
             };
             match snapshot() {
-                Ok((copies, sets, dates, labels, numbers)) => {
+                Ok((copies, sets, decks, dates, labels, numbers)) => {
                     self.copies = copies;
                     self.sets = sets;
+                    self.decks = decks;
                     self.latest_additions = dates;
                     self.faction_labels = labels;
                     set_numbers = numbers;
@@ -709,6 +722,7 @@ impl App {
                 .collect();
             self.summary = CollectionSummary::from_entries(c, &copies);
         }
+        self.deck_after_reload();
         true
     }
 
@@ -746,15 +760,41 @@ impl App {
     }
 
     fn collection_cards(&self) -> Vec<FinishCard<'_>> {
+        self.owned_cards(
+            &self.copies,
+            &self.collection_filters,
+            self.collection_set.as_deref(),
+            self.collection_sort,
+        )
+    }
+
+    fn deck_cards(&self) -> Vec<FinishCard<'_>> {
+        self.active_deck().map_or_else(Vec::new, |deck| {
+            self.owned_cards(
+                &deck.entries,
+                &self.deck_view.filters,
+                self.deck_view.set.as_deref(),
+                self.deck_view.sort,
+            )
+        })
+    }
+
+    fn owned_cards<'a>(
+        &'a self,
+        copies: &'a [Entry],
+        filters: &Filters,
+        set: Option<&str>,
+        sort: GallerySort,
+    ) -> Vec<FinishCard<'a>> {
         let mut cards = album::collection_cards(
             self.sets.iter().map(|set| &set.catalog),
-            self.collection_set.as_deref(),
-            &self.collection_filters,
-            &self.copies,
+            set,
+            filters,
+            copies,
             &self.latest_additions,
             &self.faction_labels,
         );
-        self.sort_cards(self.collection_sort, &mut cards);
+        self.sort_cards(sort, &mut cards);
         cards
     }
 
@@ -765,10 +805,10 @@ impl App {
     }
 
     fn restart_gallery(&mut self) -> Task<Message> {
-        if self.view == View::Collection {
-            self.collection_page = PAGE;
-        } else {
-            self.page = PAGE;
+        match self.view {
+            View::Collection => self.collection_page = PAGE,
+            View::Deck => self.deck_view.page = PAGE,
+            _ => self.page = PAGE,
         }
         Task::batch([
             self.load_art(),
@@ -780,10 +820,10 @@ impl App {
     }
 
     fn apply_gallery_filter(&mut self, update: impl FnOnce(&mut Filters)) -> Task<Message> {
-        let filters = if self.view == View::Collection {
-            &mut self.collection_filters
-        } else {
-            &mut self.filters
+        let filters = match self.view {
+            View::Collection => &mut self.collection_filters,
+            View::Deck => &mut self.deck_view.filters,
+            _ => &mut self.filters,
         };
         update(filters);
         self.restart_gallery()
@@ -800,6 +840,17 @@ impl App {
                         .image
                         .as_ref()
                         .map(|u| (row.printing.id.clone(), u.clone()))
+                })
+                .collect(),
+            View::Deck => self
+                .deck_cards()
+                .into_iter()
+                .take(self.deck_view.page)
+                .filter_map(|row| {
+                    row.printing
+                        .image
+                        .as_ref()
+                        .map(|url| (row.printing.id.clone(), url.clone()))
                 })
                 .collect(),
             View::Album => self
@@ -1161,6 +1212,7 @@ impl App {
         match message {
             Message::Card(action) => return self.update_card_search(action),
             Message::Manual(action) => return self.update_manual_card(action),
+            Message::Deck(action) => return self.update_deck(action),
             Message::Code(value) => self.code = value,
             Message::OpenSet => {
                 let code = self.code.trim().to_ascii_lowercase();
@@ -1331,6 +1383,12 @@ impl App {
                     self.pairing_busy = false;
                 }
                 let previous = self.view;
+                if !matches!(view, View::FindCard | View::Manual | View::Draft) {
+                    self.reset_deck_add_target();
+                }
+                if view == View::Decks {
+                    let _ = self.update_deck(decks_view::Action::CancelEdit);
+                }
                 self.view = view;
                 self.notice = None;
                 if view != View::Details {
@@ -1390,8 +1448,10 @@ impl App {
                 self.view = self.detail_back;
                 self.detail_panel = DetailPanel::Closed;
                 self.notice = None;
-                if self.view == View::Collection {
-                    self.collection_set = None;
+                match self.view {
+                    View::Collection => self.collection_set = None,
+                    View::Deck => self.deck_view.set = None,
+                    _ => {}
                 }
                 return self.apply_gallery_filter(|f| {
                     *f = Filters {
@@ -1404,14 +1464,18 @@ impl App {
             Message::BrowseArtist(_) => {}
             Message::ClearArtist => return self.apply_gallery_filter(|f| f.artist = None),
             Message::CollectionSet(choice) => {
-                self.collection_set = choice.key;
+                if self.view == View::Deck {
+                    self.deck_view.set = choice.key;
+                } else {
+                    self.collection_set = choice.key;
+                }
                 return self.restart_gallery();
             }
             Message::GallerySort(choice) => {
-                if self.view == View::Collection {
-                    self.collection_sort = choice.key;
-                } else {
-                    self.album_sort = choice.key;
+                match self.view {
+                    View::Collection => self.collection_sort = choice.key,
+                    View::Deck => self.deck_view.sort = choice.key,
+                    _ => self.album_sort = choice.key,
                 }
                 return self.restart_gallery();
             }
@@ -1538,8 +1602,10 @@ impl App {
                 }
             }
             Message::ClearFilters => {
-                if self.view == View::Collection {
-                    self.collection_set = None;
+                match self.view {
+                    View::Collection => self.collection_set = None,
+                    View::Deck => self.deck_view.set = None,
+                    _ => {}
                 }
                 return self.apply_gallery_filter(|f| {
                     *f = Filters {
@@ -1572,10 +1638,10 @@ impl App {
                 return self.load_art();
             }
             Message::More => {
-                if self.view == View::Collection {
-                    self.collection_page += PAGE;
-                } else {
-                    self.page += PAGE;
+                match self.view {
+                    View::Collection => self.collection_page += PAGE,
+                    View::Deck => self.deck_view.page += PAGE,
+                    _ => self.page += PAGE,
                 }
                 return self.load_art();
             }
@@ -1678,7 +1744,7 @@ impl App {
             Message::Discard => {
                 self.draft_discard = !self.draft.is_empty();
                 if !self.draft_discard {
-                    self.view = View::Album;
+                    self.reset_draft();
                 }
             }
             Message::KeepEditing => self.draft_discard = false,
@@ -1692,10 +1758,11 @@ impl App {
                         set: c.code.clone(),
                         entries: self.draft.clone(),
                     };
+                    let deck = self.deck_add_target();
                     if self
                         .db
                         .as_mut()
-                        .is_some_and(|db| db.apply_album_batch(c, b).is_ok())
+                        .is_some_and(|db| db.apply_album_batch_to(c, b, deck).is_ok())
                     {
                         self.reset_draft();
                         self.reload_inventory();
@@ -1779,7 +1846,8 @@ impl App {
                         }
                         if changed
                             && ((self.view == View::Collection && self.collection_sort.by_price())
-                                || (self.view == View::Album && self.album_sort.by_price()))
+                                || (self.view == View::Album && self.album_sort.by_price())
+                                || (self.view == View::Deck && self.deck_view.sort.by_price()))
                         {
                             return self.load_art();
                         }
@@ -1871,6 +1939,7 @@ impl App {
     }
 
     fn reset_draft(&mut self) {
+        self.reset_deck_add_target();
         self.draft.clear();
         self.draft_query.clear();
         self.candidates.clear();
@@ -1924,6 +1993,7 @@ impl App {
             space().width(Length::Fill),
             self.quiet("collection", Message::View(View::Collection)),
             self.quiet("sets", Message::View(View::Sets)),
+            self.quiet("decks", Message::View(View::Decks)),
             self.quiet("about", Message::View(View::About)),
             self.quiet("settings", Message::View(View::Settings)),
             self.theme_button(),
@@ -1936,6 +2006,10 @@ impl App {
             View::FindCard => self.card_search_view(false),
             View::Manual => self.manual_card_view(),
             View::Sets => self.sets_view(),
+            View::Decks => self.decks_view(),
+            View::Deck => self
+                .active_deck()
+                .map_or_else(|| self.decks_view(), |deck| self.owned_gallery(Some(deck))),
             View::Album => match &self.catalog {
                 Some(catalog) => self.album(catalog),
                 None => self.welcome(),
@@ -1978,14 +2052,32 @@ impl App {
     }
 
     fn collection(&self) -> Element<'_, Message> {
-        let summary = &self.collection_summary;
-        let ids: HashSet<_> = self.copies.iter().map(|e| e.printing_id.as_str()).collect();
+        self.owned_gallery(None)
+    }
+
+    fn owned_gallery(&self, deck: Option<&DeckContents>) -> Element<'_, Message> {
+        let (copies, filters, set, page) = if let Some(deck) = deck {
+            (
+                &deck.entries,
+                &self.deck_view.filters,
+                &self.deck_view.set,
+                self.deck_view.page,
+            )
+        } else {
+            (
+                &self.copies,
+                &self.collection_filters,
+                &self.collection_set,
+                self.collection_page,
+            )
+        };
+        let ids: HashSet<_> = copies.iter().map(|e| e.printing_id.as_str()).collect();
         let catalogs: Vec<_> = self
             .sets
             .iter()
             .map(|s| &s.catalog)
             .filter(|c| {
-                self.collection_set.as_deref() == Some(&c.code)
+                set.as_deref() == Some(&c.code)
                     || c.printings.iter().any(|p| ids.contains(p.id.as_str()))
             })
             .collect();
@@ -2000,21 +2092,20 @@ impl App {
             .chain(catalogs.iter().copied().map(Some))
             .map(choice)
             .collect();
-        let selected = choices
-            .iter()
-            .find(|c| c.key == self.collection_set)
-            .cloned();
+        let selected = choices.iter().find(|c| &c.key == set).cloned();
         let set_picker = filter_picker(choices, selected, Message::CollectionSet)
             .placeholder(self.l.t("filter-any-set"))
             .width(151);
-        let filters = &self.collection_filters;
-        let cards = self.collection_cards();
-        let active = filters.active() || self.collection_set.is_some();
-        let scoped = catalogs.iter().copied().filter(|c| {
-            self.collection_set
-                .as_deref()
-                .is_none_or(|set| set == c.code)
-        });
+        let cards = if deck.is_some() {
+            self.deck_cards()
+        } else {
+            self.collection_cards()
+        };
+        let active = filters.active() || set.is_some();
+        let scoped = catalogs
+            .iter()
+            .copied()
+            .filter(|c| set.as_deref().is_none_or(|set| set == c.code));
         let controls = self.gallery_filters(
             scoped,
             filters,
@@ -2025,28 +2116,43 @@ impl App {
         );
         let count = cards.len();
         let cells = cards.into_iter().map(|row| self.tile(row, true));
-        let value =
-            self.saved_value_label(summary, self.sets.iter().flat_map(|s| &s.catalog.printings));
-        column![
-            row![
-                self.summary_facts(summary, value),
-                space().width(Length::Fill),
-                self.action("add-cards", Message::View(View::FindCard)),
+        let content = if let Some(deck) = deck {
+            let counts = decks::summaries(std::slice::from_ref(deck), catalogs.iter().copied())
+                .next()
+                .map_or_else(CollectionSummary::default, |summary| summary.counts);
+            column![self.deck_header(deck), self.summary_facts(&counts, None),]
+                .push_maybe((counts.copies > 0).then(|| self.deck_breakdown(&counts)))
+                .spacing(11)
+        } else {
+            let summary = &self.collection_summary;
+            let value = self
+                .saved_value_label(summary, self.sets.iter().flat_map(|s| &s.catalog.printings));
+            column![
+                row![
+                    self.summary_facts(summary, value),
+                    space().width(Length::Fill),
+                    self.action("add-cards", Message::View(View::FindCard)),
+                ]
+                .align_y(Alignment::Center),
+                self.collection_breakdown(summary),
             ]
-            .align_y(Alignment::Center),
-            self.collection_breakdown(summary),
-            controls,
-            self.gallery(
+            .spacing(15)
+        };
+        content
+            .push(controls)
+            .push(self.gallery(
                 cells,
                 count,
-                self.collection_page,
+                page,
                 active,
-                "empty-collection-body"
-            ),
-        ]
-        .spacing(15)
-        .height(Length::Fill)
-        .into()
+                if deck.is_some() {
+                    "deck-empty"
+                } else {
+                    "empty-collection-body"
+                },
+            ))
+            .height(Length::Fill)
+            .into()
     }
 
     fn set_label(&self, c: &Catalog) -> String {
@@ -2253,10 +2359,10 @@ impl App {
     }
 
     fn gallery_sort_picker(&self) -> FilterPicker<'_, GallerySort> {
-        let collection = self.view == View::Collection;
+        let cross_set = matches!(self.view, View::Collection | View::Deck);
         let choice = |key| {
             let (label, icon) = match key {
-                GallerySort::Default if collection => ("sort-recent", "⇅"),
+                GallerySort::Default if cross_set => ("sort-recent", "⇅"),
                 GallerySort::Default => ("sort-number", "⇅"),
                 GallerySort::Name => ("sort-name", "⇅"),
                 GallerySort::PriceAsc => ("sort-price-asc", "↑"),
@@ -2266,10 +2372,10 @@ impl App {
             };
             Choice::with_icon(key, self.l.t(label), icon)
         };
-        let selected = if collection {
-            self.collection_sort
-        } else {
-            self.album_sort
+        let selected = match self.view {
+            View::Collection => self.collection_sort,
+            View::Deck => self.deck_view.sort,
+            _ => self.album_sort,
         };
         let options = [
             GallerySort::Default,
@@ -2286,10 +2392,14 @@ impl App {
     }
 
     fn gallery_language_picker(&self, filters: &Filters) -> FilterPicker<'_, Option<String>> {
-        let summary = if self.view == View::Collection {
-            &self.collection_summary
-        } else {
-            &self.summary
+        let languages: HashSet<_> = match self.view {
+            View::Collection => self.collection_summary.by_language.keys().collect(),
+            View::Deck => self
+                .active_deck()
+                .into_iter()
+                .flat_map(|deck| deck.entries.iter().map(|e| &e.language))
+                .collect(),
+            _ => self.summary.by_language.keys().collect(),
         };
         let choice = |key: Option<String>| Choice {
             label: key.as_deref().map_or_else(
@@ -2299,14 +2409,14 @@ impl App {
             key,
         };
         let selected = choice(filters.language.clone());
-        let mut options = summary
-            .by_language
-            .keys()
+        let mut options = languages
+            .iter()
+            .copied()
             .chain(
                 filters
                     .language
                     .iter()
-                    .filter(|key| !summary.by_language.contains_key(*key)),
+                    .filter(|key| !languages.contains(*key)),
             )
             .map(|key| choice(Some(key.clone())))
             .collect::<Vec<_>>();
@@ -2316,6 +2426,14 @@ impl App {
     }
 
     fn collection_breakdown(&self, summary: &CollectionSummary) -> Element<'_, Message> {
+        self.summary_breakdown(summary, false)
+    }
+
+    fn deck_breakdown(&self, summary: &CollectionSummary) -> Element<'_, Message> {
+        self.summary_breakdown(summary, true)
+    }
+
+    fn summary_breakdown(&self, summary: &CollectionSummary, deck: bool) -> Element<'_, Message> {
         let common_types = [
             CardType::Creature,
             CardType::Enchantment,
@@ -2326,7 +2444,7 @@ impl App {
             let (badge, label) = type_filter_badge(TypeFilter::Exact(t));
             (badge, label, summary.of_type(t))
         };
-        let types = [
+        let collection_types = [
             type_bucket(CardType::Creature),
             (
                 type_filter_badge(TypeFilter::InstantOrSorcery).0,
@@ -2350,6 +2468,20 @@ impl App {
             "summary-unknown-type",
             summary.unknown_type,
         )));
+        let types = if deck {
+            CARD_TYPES
+                .into_iter()
+                .map(type_bucket)
+                .filter(|bucket| bucket.2 > 0)
+                .chain((summary.unknown_type > 0).then_some((
+                    Badge::Unknown,
+                    "summary-unknown-type",
+                    summary.unknown_type,
+                )))
+                .collect::<Vec<_>>()
+        } else {
+            collection_types.collect()
+        };
         let rarities = RARITIES
             .into_iter()
             .filter(|r| !matches!(r, Rarity::Special | Rarity::Bonus) || summary.of_rarity(*r) > 0)
@@ -2379,7 +2511,7 @@ impl App {
                 "summary-unknown-color",
                 summary.unknown_color,
             )));
-        row![
+        let groups = row![
             self.summary_group("summary-by-type", types),
             self.summary_group(
                 if summary.tokens > 0 {
@@ -2387,15 +2519,19 @@ impl App {
                 } else {
                     "summary-by-rarity"
                 },
-                rarities,
+                rarities.filter(|bucket| !deck || bucket.2 > 0),
             ),
-            self.summary_group("summary-by-color", colors),
-            self.summary_languages(summary),
-        ]
-        .spacing(22)
-        .wrap()
-        .vertical_spacing(9)
-        .into()
+            self.summary_group(
+                "summary-by-color",
+                colors.filter(|bucket| !deck || bucket.2 > 0)
+            ),
+        ];
+        let groups = if deck {
+            groups
+        } else {
+            groups.push(self.summary_languages(summary))
+        };
+        groups.spacing(22).wrap().vertical_spacing(9).into()
     }
 
     fn summary_group(
@@ -3068,6 +3204,7 @@ impl App {
         self.panel(
             "draft-title",
             column![text(self.l.t("draft-body")).size(14), controls]
+                .push_maybe(self.deck_target_picker())
                 .push_maybe((self.draft_lang == "@other").then(|| {
                     text_input(&self.l.t("enter-language"), &self.custom_lang)
                         .on_input(Message::CustomLanguage)
@@ -3083,7 +3220,10 @@ impl App {
                     row![
                         button(text(self.l.t("save-batch")))
                             .padding([9, 14])
-                            .on_press_maybe((!self.draft.is_empty()).then_some(Message::Save)),
+                            .on_press_maybe(
+                                (!self.draft.is_empty() && self.deck_target_is_available())
+                                    .then_some(Message::Save)
+                            ),
                         self.quiet("discard-batch", Message::Discard)
                     ]
                     .spacing(10),
@@ -3576,10 +3716,14 @@ impl App {
     }
 
     fn detail_copies(&self, c: &Catalog, p: &Printing) -> Vec<&Entry> {
-        let filters = if self.detail_back == View::Collection {
-            &self.collection_filters
-        } else {
-            &self.filters
+        let (filters, copies) = match self.detail_back {
+            View::Collection => (&self.collection_filters, self.copies.as_slice()),
+            View::Deck => (
+                &self.deck_view.filters,
+                self.active_deck()
+                    .map_or(&[][..], |deck| deck.entries.as_slice()),
+            ),
+            _ => (&self.filters, self.copies.as_slice()),
         };
         let ids: HashSet<_> = c
             .printings
@@ -3587,7 +3731,7 @@ impl App {
             .filter(|q| q.number == p.number && filters.matches_artist(q))
             .map(|q| q.id.as_str())
             .collect();
-        self.copies
+        copies
             .iter()
             .filter(|e| {
                 e.finish == self.detail_finish
@@ -3875,12 +4019,23 @@ impl App {
             if single_language.is_none() {
                 quantity = quantity.push(text(self.l.language(&e.language)));
             }
-            c.push(
-                quantity
-                    .push(text(self.count(e.quantity)))
+            let quantity = quantity.push(text(self.count(e.quantity)));
+            let quantity = if self.detail_back == View::Deck {
+                quantity.push(self.quiet(
+                    "deck-detach",
+                    Message::Deck(decks_view::Action::Detach(e.clone())),
+                ))
+            } else {
+                let quantity = quantity
                     .push(self.quiet("copy-remove", Message::CopyQty(e.clone(), false)))
-                    .push(self.quiet("copy-add", Message::CopyQty(e.clone(), true))),
-            )
+                    .push(self.quiet("copy-add", Message::CopyQty(e.clone(), true)));
+                if let Some(picker) = self.attach_to_deck_picker(e) {
+                    quantity.push(picker)
+                } else {
+                    quantity
+                }
+            };
+            c.push(quantity.wrap())
         });
         let right = copies_view
             .push_maybe(self.detail_note_view())
@@ -3924,7 +4079,11 @@ impl App {
                     ));
         }
         self.panel(
-            "collection",
+            if self.detail_back == View::Deck {
+                "decks"
+            } else {
+                "collection"
+            },
             scrollable(details).height(Length::Fill).into(),
         )
     }
@@ -5625,6 +5784,186 @@ mod tests {
         let _ = app.update(Message::OpenSavedSet("demo".into()));
         assert_eq!(app.view, View::Album);
         assert_eq!(app.album_cards().len(), 1);
+        Ok(())
+    }
+
+    fn deck_fixture() -> anyhow::Result<Catalog> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "en-47a", "set": "demo", "number": "47a", "name": "Paper Lantern",
+                 "lang": "en", "finishes": ["nonfoil", "foil"], "card_types": ["artifact"]}
+            ]
+        }))?)
+    }
+
+    #[test]
+    fn deck_gallery_and_details_follow_its_owned_positions_and_external_changes()
+    -> anyhow::Result<()> {
+        use anyhow::Context;
+        use decks_view::Action;
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("collection.sqlite3");
+        let (mut app, _) = App::open_at(path.clone(), temp.path().join("art"), true);
+        let mut external = Store::open(&path)?;
+        let catalog = deck_fixture()?;
+        external.save_catalog(&catalog)?;
+        let position = |language: &str, finish: &str, quantity| Entry {
+            printing_id: "en-47a".into(),
+            language: language.into(),
+            finish: finish.into(),
+            quantity,
+        };
+        external.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: "demo".into(),
+                entries: vec![
+                    position("en", "nonfoil", 3),
+                    position("de", "nonfoil", 7),
+                    position("en", "foil", 9),
+                ],
+            },
+        )?;
+        let _ = app.update(Message::CheckInventory);
+        let _ = app.update(Message::View(View::Decks));
+        let _ = app.update(Message::Deck(Action::Name("Night Watch".into())));
+        let _ = app.update(Message::Deck(Action::Create));
+        assert_eq!(app.view, View::Deck);
+        assert!(app.deck_cards().is_empty());
+        let id = app.active_deck().context("open deck")?.deck.id;
+
+        external.apply_album_batch_to(
+            &catalog,
+            Batch {
+                id: uuid::Uuid::new_v4(),
+                set: "demo".into(),
+                entries: vec![position("en", "nonfoil", 2)],
+            },
+            Some(decks::DeckTarget::Name("Night Watch")),
+        )?;
+        let _ = app.update(Message::CheckInventory);
+        let visible = app.deck_cards();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible.first().context("visible card")?.quantity, 5);
+        let counts = |app: &App| {
+            decks::summaries(&app.decks, app.sets.iter().map(|s| &s.catalog))
+                .find(|summary| summary.deck.id == id)
+                .map(|summary| {
+                    (
+                        summary.counts.copies,
+                        summary.counts.of_type(CardType::Artifact),
+                    )
+                })
+        };
+        let _ = app.update(Message::Search("unknown card".into()));
+        assert!(app.deck_cards().is_empty());
+        assert_eq!(counts(&app), Some((5, 5)));
+        let _ = app.update(Message::ClearFilters);
+        let _ = app.update(Message::InspectCollection(
+            "demo".into(),
+            "en-47a".into(),
+            "nonfoil".into(),
+        ));
+        let (c, p) = app.detail_printing().context("deck card details")?;
+        assert_eq!(app.detail_copies(c, p), vec![&position("en", "nonfoil", 5)]);
+        let _ = app.update(Message::Deck(Action::Detach(position("en", "nonfoil", 5))));
+        assert_eq!(app.view, View::Deck);
+        assert!(app.deck_cards().is_empty());
+        assert_eq!(
+            external.copies()?.iter().map(|e| e.quantity).sum::<u32>(),
+            21
+        );
+        let _ = app.update(Message::View(View::Collection));
+        let _ = app.update(Message::InspectCollection(
+            "demo".into(),
+            "en-47a".into(),
+            "foil".into(),
+        ));
+        let _ = app.update(Message::Deck(Action::Attach(id, position("en", "foil", 9))));
+        let _ = app.update(Message::Deck(Action::Open(id)));
+        assert_eq!(
+            app.deck_cards().first().context("attached finish")?.finish,
+            "foil"
+        );
+        external.edit_deck(id, &sleeveleaf::decks::DeckEdit::Delete)?;
+        let _ = app.update(Message::CheckInventory);
+        assert_eq!(app.view, View::Decks);
+        assert!(app.decks.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_add_flows_can_target_a_deck_without_remembering_the_selection() -> anyhow::Result<()>
+    {
+        use anyhow::Context;
+        use decks_view::Action;
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("collection.sqlite3");
+        let mut external = Store::open(&path)?;
+        let id = external.create_deck("Travel")?.id;
+        let catalog = deck_fixture()?;
+        external.cache_full_set(catalog.clone())?;
+        let (mut app, _) = App::open_at(path, temp.path().join("art"), true);
+        let _ = app.update(Message::Deck(Action::Open(id)));
+        let _ = app.update(Message::Deck(Action::StartAdd));
+        let _ = app.update(Message::View(View::Manual));
+        for action in [
+            card_search::ManualAction::Name("Manual card".into()),
+            card_search::ManualAction::Language("en".into()),
+            card_search::ManualAction::Save,
+        ] {
+            let _ = app.update(Message::Manual(action));
+        }
+        assert_eq!(app.view, View::Deck);
+        assert!(app.deck_add_target().is_none());
+        assert_eq!(
+            app.deck_cards()
+                .first()
+                .context("manual card in deck")?
+                .quantity,
+            1
+        );
+
+        let _ = app.update(Message::OpenSavedSet("demo".into()));
+        let _ = app.update(Message::View(View::Draft));
+        let _ = app.update(Message::Deck(Action::Target(Some(id))));
+        app.draft.push(Entry {
+            printing_id: "en-47a".into(),
+            language: "en".into(),
+            finish: "foil".into(),
+            quantity: 2,
+        });
+        let _ = app.update(Message::Save);
+        assert_eq!(app.view, View::Album);
+        assert!(app.deck_add_target().is_none());
+
+        let _ = app.update(Message::View(View::FindCard));
+        let _ = app.update(Message::Deck(Action::Target(Some(id))));
+        let _ = app.update(Message::Card(card_search::Action::Query(
+            "Paper Lantern".into(),
+        )));
+        let _ = app.update(Message::Card(card_search::Action::Results(
+            "Paper Lantern".into(),
+            1,
+            Ok(sources::PrintingPage {
+                cards: vec![sources::CardMatch {
+                    set_name: catalog.name.clone(),
+                    printing: catalog.printing("en-47a").context("fixture")?.clone(),
+                }],
+                has_more: false,
+            }),
+        )));
+        let _ = app.update(Message::Card(card_search::Action::Select("en-47a".into())));
+        let _ = app.update(Message::Card(card_search::Action::Save));
+        assert!(app.deck_add_target().is_none());
+        let deck = external.deck_named("Travel")?;
+        assert_eq!(deck.entries.iter().map(|e| e.quantity).sum::<u32>(), 4);
+        assert!(
+            deck.entries
+                .iter()
+                .any(|e| e.printing_id == "en-47a" && e.finish == "nonfoil")
+        );
         Ok(())
     }
 

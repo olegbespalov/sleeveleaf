@@ -99,6 +99,7 @@ impl App {
     }
 
     pub(super) fn update_manual_card(&mut self, action: ManualAction) -> Task<Message> {
+        let deck = self.deck_add_target();
         let draft = &mut self.manual_card;
         self.notice = None;
         match action {
@@ -111,14 +112,14 @@ impl App {
             ManualAction::Quantity(s) => draft.quantity = s,
             ManualAction::Save => {
                 if let Some(row) = draft.entry()
-                    && self
-                        .db
-                        .as_mut()
-                        .is_some_and(|db| db.add_manual_cards(uuid::Uuid::new_v4(), &[row]).is_ok())
+                    && self.db.as_mut().is_some_and(|db| {
+                        db.add_manual_cards_to(uuid::Uuid::new_v4(), &[row], deck)
+                            .is_ok()
+                    })
                 {
                     self.manual_card = ManualDraft::default();
                     self.card_search = CardSearch::default();
-                    self.view = View::Collection;
+                    self.view = self.finish_deck_add();
                     if self.reload_inventory() {
                         self.notice = Some("printing-saved");
                         return self.load_art();
@@ -206,12 +207,15 @@ impl App {
             ]
             .spacing(10),
         )
+        .push_maybe(self.deck_target_picker())
         .push(
             button(text(self.l.t("printing-save")))
                 .padding([9, 14])
                 .on_press_maybe(
-                    (self.db.is_some() && manual.entry().is_some())
-                        .then_some(Message::Manual(ManualAction::Save)),
+                    (self.db.is_some()
+                        && manual.entry().is_some()
+                        && self.deck_target_is_available())
+                    .then_some(Message::Manual(ManualAction::Save)),
                 ),
         )
         .spacing(13)
@@ -239,6 +243,9 @@ impl App {
     }
 
     pub(super) fn update_card_search(&mut self, action: Action) -> Task<Message> {
+        let deck = matches!(action, Action::Save)
+            .then(|| self.deck_add_target())
+            .flatten();
         let lookup = &mut self.card_search;
         match action {
             Action::Query(value) => {
@@ -394,11 +401,11 @@ impl App {
                 };
                 let set = selection.card.printing.set.clone();
                 if self.db.as_mut().is_some_and(|db| {
-                    db.add_printing(&selection.card, uuid::Uuid::new_v4(), entry)
+                    db.add_printing_to(&selection.card, uuid::Uuid::new_v4(), entry, deck)
                         .is_ok()
                 }) {
                     self.card_search = CardSearch::default();
-                    self.view = View::Collection;
+                    self.view = self.finish_deck_add();
                     if self.reload_inventory() {
                         self.notice = Some("printing-saved");
                     }
@@ -461,13 +468,16 @@ impl App {
                     .wrap(),
                 )
                 .push_maybe(self.review_price(selection))
+                .push_maybe(self.deck_target_picker())
                 .push(
                     row![
                         button(text(self.l.t("printing-save")))
                             .padding([9, 14])
                             .on_press_maybe(
-                                (language_key(&p.lang).is_some() && self.db.is_some())
-                                    .then_some(Message::Card(Action::Save))
+                                (language_key(&p.lang).is_some()
+                                    && self.db.is_some()
+                                    && self.deck_target_is_available())
+                                .then_some(Message::Card(Action::Save))
                             ),
                         self.quiet("printing-change", Message::Card(Action::ChangePrinting)),
                     ]

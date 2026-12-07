@@ -345,7 +345,7 @@ impl ManualFinish {
 }
 
 /// The album's owned copies, independently of gallery filters or set progress.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize)]
 pub struct CollectionSummary {
     pub unique_cards: u64,
     pub copies: u64,
