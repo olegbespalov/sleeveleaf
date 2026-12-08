@@ -7,7 +7,7 @@ copies are foil and what language they're in.
 Add your cards, then slice & dice your collection right on your computer,
 with no account or cloud sync.
 
-![Sleeveleaf demo showing the collection, a card, a set album, and a deck](docs/media/sleeveleaf-demo.gif)
+![Sleeveleaf desktop demo showing the foil filter, quick search, a split card, artwork zoom, set progress, and a deck](docs/media/sleeveleaf-demo.gif)
 
 *The demo uses fictional cards and original sample art.*
 
@@ -43,16 +43,22 @@ by collector number. Use **Decks** to group cards you already own. Removing
 a card from a deck doesn't remove it from your collection.
 
 Click the Sleeveleaf logo to return to the top of your collection without
-search or filters. Your sort order stays the same.
+search or filters. Your sort order stays the same. Click the foil total to
+show only Foil and Etched copies, without clearing your other filters. Click
+it again to turn the filter off.
 
 Press **⌘K** on macOS or **Ctrl+K** on Windows and Linux anywhere in the
 desktop app to find an owned card finish, set, deck, or section. Search works
 offline and tolerates minor typos. For a specific card, try its set code
 followed by its collector number. Use the arrow keys to select a result,
-**Enter** to open it, or **Esc** to close.
-Card results show thumbnails when the artwork is already cached. Click the
-image in card details to enlarge it, then click outside it or press **Esc**
-to return.
+**Enter** to open it, or **Esc** to close. Card results show thumbnails when
+the artwork is already cached.
+
+In card details, use **←** and **→** to browse the cards in the same order as
+the gallery you came from. On cards with more than one face, each face gets
+its own mana cost, type line, and rules when known. You'll also see other
+languages, finishes, and printings you own, plus any linked cards in your
+collection. Click the artwork to enlarge it and press **Esc** to return.
 
 Go to **Settings → Appearance** to change the language, text size, or theme.
 See the [collection guide](docs/collection.md) for filters, notes,
