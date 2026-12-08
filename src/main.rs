@@ -20,8 +20,8 @@ use iced::{
     Alignment, Color, Element, Length, Subscription, Task, Theme,
     widget::{
         Column, Row, button, column, container, grid, image, mouse_area, opaque, pick_list,
-        rich_text, row, rule, scrollable, space, span, stack, text, text_editor, text_input,
-        toggler, tooltip,
+        responsive, rich_text, row, rule, scrollable, space, span, stack, text, text_editor,
+        text_input, toggler, tooltip,
     },
 };
 use sleeveleaf::{
@@ -68,6 +68,8 @@ const FACTION_ID: &str = "card-faction";
 const GALLERY_ID: &str = "card-gallery";
 const DETAIL_SCROLL_ID: &str = "card-detail-scroll";
 const TILE_ART_HEIGHT: f32 = 210.0;
+const COPY_BADGE_WIDTH: f32 = 26.0;
+const COPY_BADGE_HEIGHT: f32 = 23.0;
 const FILTER_SIZE: f32 = 13.0;
 const FILTER_PADDING: [u16; 2] = [5, 8];
 const APPEARANCE_SETTING: &str = "appearance";
@@ -3495,7 +3497,6 @@ impl App {
         height: f32,
         finish: &str,
         motion: card_rim::Motion,
-        quantity: Option<u32>,
     ) -> Element<'_, Message> {
         let size = match motion {
             card_rim::Motion::Hover => card_art::Size::Gallery,
@@ -3509,7 +3510,7 @@ impl App {
         let rarity = p.non_token_rarity();
         card_rim::frame(rarity, finish, motion, height, art, |height| {
             let artwork: Element<'_, Message> = if let Some(image) = art {
-                // Shrink the stack to the contained image, not its full viewport.
+                // Shrink to the contained image, not its full viewport.
                 iced::widget::image(image.clone())
                     .expand(true)
                     .content_fit(iced::ContentFit::Contain)
@@ -3527,41 +3528,40 @@ impl App {
                     .align_y(Alignment::Center)
                     .into()
             };
-            let layers = stack![artwork];
-            let layers = if let Some(n) = quantity {
-                layers.push(container(self.copy_badge(n)).padding(4))
-            } else {
-                layers
-            };
-            container(layers).center_y(height).into()
+            container(artwork).center_y(height).into()
         })
     }
 
     fn copy_badge(&self, quantity: u32) -> Element<'_, Message> {
+        let label = self.format_count("tile-copy-quantity", quantity);
+        let digits = u16::try_from(label.chars().count()).unwrap_or(u16::MAX);
+        // Reserve the same type size for one and two digits. Budget up to 0.6em
+        // per glyph and two pixels on each side so longer counts fit the rail.
+        let max_size = (COPY_BADGE_WIDTH - 4.0) / (f32::from(digits.max(2)) * 0.6);
+        let label = text(label)
+            .size(self.font.scale(17.0).min(max_size))
+            .font(brand::TITLE_FONT)
+            .line_height(1.0)
+            .wrapping(text::Wrapping::None);
         tooltip(
-            container(
-                self.font
-                    .at(19.0, self.format_count("tile-copy-quantity", quantity))
-                    .font(brand::TITLE_FONT)
-                    .line_height(1.0),
-            )
-            .padding([5, 9])
-            .style(|theme: &Theme| {
-                let palette = theme.extended_palette();
-                let accent = palette.primary.base;
-                container::Style {
-                    text_color: Some(accent.text),
-                    background: Some(accent.color.into()),
-                    border: iced::Border {
-                        color: palette.background.base.color,
-                        width: 1.0,
-                        radius: 16.0.into(),
-                    },
-                    ..Default::default()
-                }
-            }),
+            container(label)
+                .center_x(COPY_BADGE_WIDTH)
+                .center_y(COPY_BADGE_HEIGHT)
+                .style(|theme: &Theme| {
+                    let palette = theme.palette();
+                    container::Style {
+                        text_color: Some(palette.text),
+                        background: Some(palette.background.into()),
+                        border: iced::Border {
+                            color: palette.primary,
+                            width: 1.0,
+                            radius: 5.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                }),
             self.font.at(13.0, self.count(quantity)),
-            tooltip::Position::Bottom,
+            tooltip::Position::Right,
         )
         .gap(5)
         .padding(7)
@@ -3606,21 +3606,30 @@ impl App {
         let heading = gallery_title::view(faces, self.font, |cost, width| {
             self.tile_mana_cost(cost, width)
         });
-        let art = self.art_view(p, TILE_ART_HEIGHT, finish, card_rim::Motion::Hover, Some(n));
-        let tabs: Vec<_> = gallery_badges(p, finish).collect();
-        let art_with_tabs = if tabs.is_empty() {
-            art
-        } else {
-            let count = u16::try_from(tabs.len()).unwrap_or(u16::MAX);
-            let height = ((TILE_ART_HEIGHT - 8.0) / f32::from(count) - 2.0).clamp(10.0, 19.0);
-            let rail = Column::with_children(
-                tabs.into_iter()
-                    .map(|(badge, label)| self.tile_tab(badge, label, height)),
-            )
-            .spacing(2)
-            .padding(iced::padding::top(8));
-            row![container(art).max_width(166), rail].spacing(3).into()
-        };
+        let art_with_tabs = responsive(move |bounds| {
+            let rail_top = 4.0;
+            let rail_gap = 2.0;
+            let art_gap = 3.0;
+            let tabs: Vec<_> = gallery_badges(p, finish).collect();
+            let count = u16::try_from(tabs.len().max(1)).unwrap_or(u16::MAX);
+            let height = ((TILE_ART_HEIGHT - rail_top - COPY_BADGE_HEIGHT) / f32::from(count)
+                - rail_gap)
+                .clamp(10.0, 19.0);
+            let rail = column![self.copy_badge(n)]
+                .extend(
+                    tabs.into_iter()
+                        .map(|(badge, label)| self.tile_tab(badge, label, height)),
+                )
+                .align_x(Alignment::Center)
+                .spacing(rail_gap)
+                .padding(iced::padding::top(rail_top));
+            let art = self.art_view(p, TILE_ART_HEIGHT, finish, card_rim::Motion::Hover);
+            let art_width = (bounds.width - COPY_BADGE_WIDTH - art_gap).clamp(0.0, 166.0);
+            container(row![container(art).max_width(art_width), rail].spacing(art_gap))
+                .center_x(Length::Fill)
+                .into()
+        })
+        .height(Length::Shrink);
         let reference_art = reference_art && p.image.is_some();
         let quote = self.prices.printing_quote(p, finish);
         let captions = Column::new()
@@ -3628,7 +3637,6 @@ impl App {
             .push_maybe(quote.map(|(cents, date)| self.tile_price(cents, date)))
             .push_maybe(reference_art.then(|| self.font.at(12.0, self.l.t("tile-reference-art"))))
             .spacing(2);
-        let art_with_tabs = container(art_with_tabs).center_x(Length::Fill);
         let view = column![heading, art_with_tabs]
             .push_maybe((collection || quote.is_some() || reference_art).then_some(captions))
             .spacing(5);
@@ -5344,13 +5352,7 @@ impl App {
             };
             quantity.wrap().into()
         });
-        let preview = self.art_view(
-            p,
-            370.0,
-            &self.detail_finish,
-            card_rim::Motion::Continuous,
-            None,
-        );
+        let preview = self.art_view(p, 370.0, &self.detail_finish, card_rim::Motion::Continuous);
         let preview = if self.detail_zoom_art().is_some() {
             tooltip(
                 button(preview)
@@ -6555,41 +6557,114 @@ mod tests {
     }
 
     #[test]
-    fn gallery_copy_count_stays_in_the_artwork_corner() -> anyhow::Result<()> {
+    fn gallery_copy_badges_keep_their_size_and_shrink_longer_numbers() -> anyhow::Result<()> {
+        use anyhow::Context;
         use iced::advanced::{
-            Shell, clipboard,
             layout::{Layout, Limits},
             renderer::Headless,
             widget::Tree,
         };
+
+        iced::advanced::graphics::text::font_system()
+            .write()
+            .map_err(|_| anyhow::anyhow!("could not load the bundled test font"))?
+            .load_font(brand::TITLE_FONT_BYTES.into());
+        let tmp = tempfile::tempdir()?;
+        let (mut app, _) = App::open_at(tmp.path().join("copies.db"), tmp.path().join("art"), true);
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+
+        for font_size in ["14", "16", "20"] {
+            app.font = brand::FontSize::from_setting(font_size);
+            let measure = |quantity: u32| -> anyhow::Result<(iced::Size, f32)> {
+                let mut badge = app.copy_badge(quantity);
+                let mut tree = Tree::new(badge.as_widget());
+                let widget = badge.as_widget_mut();
+                let node = widget.layout(
+                    &mut tree,
+                    &renderer,
+                    &Limits::new(iced::Size::ZERO, iced::Size::new(140.0, 40.0)),
+                );
+                let mut visible = VisibleText::default();
+                widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
+                let count = visible
+                    .0
+                    .get(&app.format_count("tile-copy-quantity", quantity))
+                    .context("visible copy count")?;
+                assert!((count.center_x() - node.size().width * 0.5).abs() < 1.0);
+                assert!(count.x >= 1.0 && count.x + count.width <= node.size().width - 1.0);
+                Ok((node.size(), count.height))
+            };
+            let single = measure(1)?;
+            assert_eq!(single, measure(99)?);
+            let (medium_badge, medium_text) = measure(100)?;
+            let (long_badge, long_text) = measure(u32::MAX)?;
+            assert_eq!(single.0, medium_badge);
+            assert_eq!(single.0, long_badge);
+            assert!(single.1 > medium_text && medium_text > long_text);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn gallery_copy_count_sits_to_the_right_of_the_artwork() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::advanced::{
+            Shell, clipboard,
+            layout::{Layout, Limits},
+            renderer::{Headless, Renderer as _, Style},
+            widget::Tree,
+        };
         use iced::{Event, Size, mouse};
+
+        struct ContainerAt {
+            point: iced::Point,
+            width: f32,
+        }
+
+        impl Operation for ContainerAt {
+            fn traverse(&mut self, traverse: &mut dyn FnMut(&mut dyn Operation)) {
+                traverse(self);
+            }
+
+            fn container(&mut self, _: Option<&Id>, bounds: Rectangle) {
+                if bounds.contains(self.point) {
+                    self.width = self.width.min(bounds.width);
+                }
+            }
+        }
 
         let tmp = tempfile::tempdir()?;
         let (mut app, _) = App::open_at(tmp.path().join("copies.db"), tmp.path().join("art"), true);
         let catalog: Catalog = serde_json::from_value(serde_json::json!({
             "code": "demo", "name": "Paper Garden", "printings": [
                 {"id": "lamp", "set": "demo", "number": "1", "name": "Paper Lantern",
-                 "lang": "en", "finishes": ["nonfoil", "foil"],
+                 "lang": "en", "finishes": ["nonfoil", "foil"], "rarity": "common",
                  "image": "https://cards.scryfall.io/example.jpg"}
             ]
         }))?;
-        let printing = catalog
-            .printing("lamp")
-            .ok_or_else(|| anyhow::anyhow!("lamp"))?;
+        let printing = catalog.printing("lamp").context("lamp")?;
+        let art_color = [255, 0, 255, 255];
         app.art.insert(
             card_art::Key("lamp".into(), card_art::Size::Gallery),
-            image::Handle::from_rgba(80, 120, vec![255; 80 * 120 * 4]),
+            image::Handle::from_rgba(100, 140, art_color.repeat(100 * 140)),
         );
-        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+        let mut renderer = iced::futures::executor::block_on(iced::Renderer::new(
             brand::BODY_FONT,
             iced::Pixels(16.0),
             Some("tiny-skia"),
         ))
-        .ok_or_else(|| anyhow::anyhow!("no headless renderer"))?;
+        .context("headless renderer")?;
+        let theme = app.theme();
+        let palette = theme.palette();
 
         for (finish, quantity, width, reference_art, collection) in [
-            ("nonfoil", 1, 220.0, false, false),
-            ("foil", 12, 340.0, true, true),
+            ("nonfoil", 1, 340_u16, false, false),
+            ("foil", 12, 194_u16, true, true),
         ] {
             let mut tile = app.tile(
                 FinishCard {
@@ -6605,30 +6680,53 @@ mod tests {
             );
             let mut tree = Tree::new(tile.as_widget());
             let widget = tile.as_widget_mut();
+            let bounds = Rectangle::with_size(Size::new(f32::from(width), 400.0));
             let node = widget.layout(
                 &mut tree,
                 &renderer,
-                &Limits::new(Size::ZERO, Size::new(width, 400.0)),
+                &Limits::new(Size::ZERO, bounds.size()),
             );
             let mut visible = VisibleText::default();
-            widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
+            let layout = Layout::new(&node);
+            widget.operate(&mut tree, layout, &renderer, &mut visible);
 
-            let badge = visible
-                .0
-                .get(&quantity.to_string())
-                .ok_or_else(|| anyhow::anyhow!("missing copy badge"))?;
-            let title = visible
-                .0
-                .get("Paper Lantern")
-                .ok_or_else(|| anyhow::anyhow!("missing card title"))?;
-            let art_width = if finish == "foil" { 132.0 } else { 140.0 };
-            let art_left = (width - art_width) / 2.0;
-            assert!((art_left..art_left + 24.0).contains(&badge.x), "{badge:?}");
-            assert!(
-                (10.0..46.0).contains(&(badge.y - (title.y + title.height))),
-                "{badge:?}"
+            let badge = visible.0.get(&quantity.to_string()).context("copy count")?;
+            renderer.reset(bounds);
+            widget.draw(
+                &tree,
+                &mut renderer,
+                &theme,
+                &Style {
+                    text_color: palette.text,
+                },
+                layout,
+                mouse::Cursor::Unavailable,
+                &bounds,
             );
-            assert!(badge.height >= 19.0, "{badge:?}");
+            let rgba =
+                renderer.screenshot(Size::new(u32::from(width), 400), 1.0, palette.background);
+            let tile_image = ::image::RgbaImage::from_raw(u32::from(width), 400, rgba)
+                .context("rendered tile")?;
+            let art_pixels = tile_image
+                .enumerate_pixels()
+                .filter(|&(_, _, pixel)| pixel.0 == art_color);
+            let art_top = art_pixels
+                .clone()
+                .map(|(_, y, _)| y)
+                .min()
+                .context("art top")?;
+            let art_right = art_pixels
+                .map(|(x, _, _)| x)
+                .max()
+                .context("art right edge")?;
+            assert!(f64::from(badge.x) > f64::from(art_right));
+            assert!((f64::from(badge.y) - f64::from(art_top)).abs() < 15.0);
+            let mut frame = ContainerAt {
+                point: badge.center(),
+                width: f32::INFINITY,
+            };
+            widget.operate(&mut tree, layout, &renderer, &mut frame);
+            assert_eq!(frame.width, COPY_BADGE_WIDTH, "count badge was squeezed");
             assert!(!visible.0.contains_key(&app.count(quantity)));
             assert_eq!(visible.0.contains_key("Reference art"), reference_art);
             assert_eq!(visible.0.contains_key("Paper Garden"), collection);

@@ -29,8 +29,9 @@ multicolor card with that color. It uses card colors, not Commander color
 identity. Choose **Tokens** in the rarity filter to find physical tokens.
 They’re marked with a **T**.
 
-The count on each tile is for the copies that match the filters and that
-tile’s finish. Sort by name, matching copy count, or saved per-copy price.
+The number at the top of the icon column counts the copies that match the
+filters and that tile’s finish. Sort by name, matching copy count, or saved
+per-copy price.
 Cards without a quote come last in either price direction. The collection
 defaults to newest additions first, including newly added copies of an
 existing card. Undated entries come after dated ones. Set albums default to
