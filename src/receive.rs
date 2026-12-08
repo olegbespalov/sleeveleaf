@@ -42,6 +42,45 @@ struct Receiver {
     expires: Instant,
 }
 
+// Keep the v1 response independent of fields added to the desktop catalog.
+#[derive(Serialize)]
+struct ScanIndex {
+    code: String,
+    name: String,
+    printings: Vec<ScanPrinting>,
+}
+
+#[derive(Serialize)]
+struct ScanPrinting {
+    id: String,
+    number: String,
+    name: String,
+    printed_name: Option<String>,
+    lang: String,
+    finishes: Vec<String>,
+}
+
+impl From<&Catalog> for ScanIndex {
+    fn from(catalog: &Catalog) -> Self {
+        Self {
+            code: catalog.code.clone(),
+            name: catalog.name.clone(),
+            printings: catalog
+                .printings
+                .iter()
+                .map(|p| ScanPrinting {
+                    id: p.id.clone(),
+                    number: p.number.clone(),
+                    name: p.name.clone(),
+                    printed_name: p.printed_name.clone(),
+                    lang: p.lang.clone(),
+                    finishes: p.finishes.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
 pub struct Session {
     pub pairing: Pairing,
     expires: Instant,
@@ -183,24 +222,9 @@ fn authorize(state: &Receiver, headers: &HeaderMap) -> Result<(), StatusCode> {
 async fn catalog_index(
     State(state): State<Receiver>,
     headers: HeaderMap,
-) -> Result<Json<Catalog>, StatusCode> {
+) -> Result<Json<ScanIndex>, StatusCode> {
     authorize(&state, &headers)?;
-    let mut index = state.catalog.as_ref().clone();
-    index.release_year = None;
-    for p in &mut index.printings {
-        p.image = None;
-        p.marketplace_id = None;
-        p.rarity = None;
-        p.card_types.clear();
-        p.colors = None;
-        p.factions.clear();
-        p.oracle_text = None;
-        p.mana_costs = None;
-        p.classification = Default::default();
-        p.artists.clear();
-        p.release_year = None;
-    }
-    Ok(Json(index))
+    Ok(Json(ScanIndex::from(state.catalog.as_ref())))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -248,7 +272,46 @@ impl std::fmt::Debug for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::{Entry, ManualCard, fixture};
+    use crate::catalog::{Entry, ManualCard, PartKind, RelatedPart, fixture};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn scanner_v1_catalog_only_sends_fields_read_by_android() -> Result<()> {
+        let mut catalog = fixture::catalog();
+        catalog.printings.truncate(1);
+        catalog.printings[0].related_parts = Some(vec![RelatedPart {
+            id: uuid::Uuid::nil(),
+            component: PartKind::Token,
+        }]);
+        let p = &catalog.printings[0];
+        let expected = json!({
+            "code": catalog.code,
+            "name": catalog.name,
+            "printings": [{
+                "id": p.id,
+                "number": p.number,
+                "name": p.name,
+                "printed_name": p.printed_name,
+                "lang": p.lang,
+                "finishes": p.finishes,
+            }]
+        });
+        let receiver = Receiver {
+            catalog: Arc::new(catalog),
+            db: PathBuf::new(),
+            token: Arc::from("test-token"),
+            changed: Arc::new(AtomicBool::new(false)),
+            expires: Instant::now() + TIMEOUT,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer test-token".parse()?);
+
+        let Json(index) = catalog_index(State(receiver), headers)
+            .await
+            .map_err(|status| anyhow::anyhow!("unexpected scanner response: {status}"))?;
+        assert_eq!(serde_json::to_value(index)?, expected);
+        Ok(())
+    }
 
     #[test]
     fn scan_index_uses_set_catalog_not_manually_entered_cards() -> Result<()> {
@@ -276,7 +339,7 @@ mod tests {
                     .ok_or_else(|| anyhow::anyhow!("set not saved"))?;
                 assert_eq!(local.printings.len(), official.printings.len() + 1);
                 let (session, cert) = start_inner(Ipv4Addr::LOCALHOST, local, db).await?;
-                let index: Catalog = reqwest::Client::builder()
+                let index: serde_json::Value = reqwest::Client::builder()
                     .add_root_certificate(reqwest::Certificate::from_der(&cert)?)
                     .timeout(Duration::from_secs(5))
                     .build()?
@@ -287,8 +350,14 @@ mod tests {
                     .error_for_status()?
                     .json()
                     .await?;
-                assert_eq!(index.printings.len(), official.printings.len());
-                assert!(index.printings.iter().all(|p| !p.is_manual()));
+                let ids: Vec<_> = index["printings"]
+                    .as_array()
+                    .context("missing scan printings")?
+                    .iter()
+                    .filter_map(|p| p["id"].as_str())
+                    .collect();
+                let expected: Vec<_> = official.printings.iter().map(|p| p.id.as_str()).collect();
+                assert_eq!(ids, expected);
                 Ok(())
             })
     }
@@ -301,10 +370,7 @@ mod tests {
             .block_on(async {
                 let tmp = tempfile::tempdir()?;
                 let db = tmp.path().join("receive.sqlite3");
-                let mut example = fixture::catalog();
-                example.release_year = Some(1996);
-                example.printings[0].mana_costs = Some(vec!["{X}".into()]);
-                example.printings[0].classification.keywords = Some(vec!["Flying".into()]);
+                let example = fixture::catalog();
                 Store::open(&db)?.cache_full_set(example.clone())?;
                 let (session, cert) = start_inner(Ipv4Addr::LOCALHOST, example, db.clone()).await?;
                 let client = reqwest::Client::builder()
@@ -316,7 +382,7 @@ mod tests {
                     client.get(&index).send().await?.status(),
                     StatusCode::UNAUTHORIZED
                 );
-                let found: Catalog = client
+                let found: serde_json::Value = client
                     .get(&index)
                     .bearer_auth(&session.pairing.token)
                     .send()
@@ -324,21 +390,12 @@ mod tests {
                     .error_for_status()?
                     .json()
                     .await?;
-                assert_eq!(found.release_year, None);
-                assert!(found.printings.iter().all(|p| p.image.is_none()
-                    && p.marketplace_id.is_none()
-                    && p.rarity.is_none()
-                    && p.card_types.is_empty()
-                    && p.colors.is_none()
-                    && p.factions.is_empty()
-                    && p.oracle_text.is_none()
-                    && p.mana_costs.is_none()
-                    && p.classification.is_empty()
-                    && p.artists.is_empty()
-                    && p.release_year.is_none()));
                 let posted = Batch {
                     id: uuid::Uuid::new_v4(),
-                    set: found.code,
+                    set: found["code"]
+                        .as_str()
+                        .context("missing scan set code")?
+                        .into(),
                     entries: vec![Entry {
                         printing_id: "ja-47a".into(),
                         language: "ja".into(),
