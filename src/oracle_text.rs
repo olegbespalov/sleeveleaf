@@ -12,7 +12,6 @@ use iced::{
     alignment::Vertical,
     widget::span,
 };
-use sleeveleaf::catalog::CardColor;
 
 const ICON_SIZE: f32 = 14.;
 type RulesParagraph = <Renderer as text::Renderer>::Paragraph;
@@ -25,22 +24,14 @@ enum Part<'a> {
 }
 
 fn symbol(code: &str) -> Option<Part<'_>> {
-    fn mana(code: &str) -> Option<Option<CardColor>> {
-        CardColor::from_scryfall(code)
-            .map(Some)
-            .or_else(|| (code == "C").then_some(None))
-    }
-
-    use CardColor::{Red, White};
     use GameMark::{
-        Acorn, Chaos, Energy, LandDrop, Legendary, Paw, Planeswalker, Snow, Tap, Ticket, Untap,
+        Acorn, Chaos, Energy, LandDrop, Legendary, Paw, Planeswalker, Tap, Ticket, Untap,
     };
-    use SymbolIcon::{Half, Hybrid, Mana, Mark, Phyrexian, TwoOrColor};
+    use SymbolIcon::Mark;
     Some(Part::Icon(match code {
         "T" => Mark(Tap),
         "Q" => Mark(Untap),
         "E" => Mark(Energy),
-        "S" => Mark(Snow),
         "P" => Mark(Paw),
         "PW" => Mark(Planeswalker),
         "CHAOS" => Mark(Chaos),
@@ -48,29 +39,11 @@ fn symbol(code: &str) -> Option<Part<'_>> {
         "TK" => Mark(Ticket),
         "L" => Mark(Legendary),
         "D" => Mark(LandDrop),
-        "H" => Phyrexian(None),
-        "HW" => Half(White),
-        "HR" => Half(Red),
         "X" | "Y" | "Z" | "½" | "∞" => return Some(Part::Cost(code)),
         _ if !code.is_empty() && code.len() <= 7 && code.bytes().all(|b| b.is_ascii_digit()) => {
             return Some(Part::Cost(code));
         }
-        _ => match code.split_once('/') {
-            None => Mana(mana(code)?),
-            Some((first, "P")) => Phyrexian(mana(first)?),
-            Some(("2", second)) => TwoOrColor(CardColor::from_scryfall(second)?),
-            Some((first, second)) => {
-                let (second, phyrexian) = second
-                    .strip_suffix("/P")
-                    .map_or((second, false), |second| (second, true));
-                let first = mana(first)?;
-                let second = CardColor::from_scryfall(second)?;
-                if first == Some(second) || (phyrexian && first.is_none()) {
-                    return None;
-                }
-                Hybrid(first, second, phyrexian)
-            }
-        },
+        _ => SymbolIcon::from_mana_code(code)?,
     }))
 }
 
@@ -226,23 +199,13 @@ impl<Message> Widget<Message, Theme, Renderer> for RulesText<'_> {
             match part {
                 Part::Plain(_) => {}
                 Part::Icon(icon) => {
-                    let handle = self.icons.oracle(*icon);
+                    let handle = self.icons.symbol(*icon);
                     image::Renderer::draw_image(
                         renderer,
                         image::Image::new(handle),
                         bounds,
                         *viewport,
                     );
-                    if matches!(icon, SymbolIcon::TwoOrColor(_)) {
-                        let offset = self.font.scale(2.7);
-                        draw_label(
-                            renderer,
-                            "2",
-                            center - Vector::new(offset, offset),
-                            self.font.scale(7.),
-                            *viewport,
-                        );
-                    }
                 }
                 Part::Cost(label) => {
                     use iced::advanced::Renderer as _;
@@ -298,6 +261,7 @@ fn draw_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sleeveleaf::catalog::CardColor;
 
     #[test]
     fn oracle_symbols_keep_surrounding_text_and_unknown_notation() {

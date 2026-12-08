@@ -55,7 +55,7 @@ use std::{
 
 use brand::FontSize;
 use sets_view::SetSort;
-use summary_icons::{Badge, Icons};
+use summary_icons::{Badge, Icons, SymbolIcon};
 
 const PAGE: usize = 18;
 const RELATED_PRINTINGS_PREVIEW: usize = 4;
@@ -3575,11 +3575,8 @@ impl App {
                 .unwrap_or(cost)
                 .split("}{")
             {
-                if let Some(badge) = CardColor::from_scryfall(symbol)
-                    .map(|color| Badge::Color(Some(color)))
-                    .or_else(|| (symbol == "C").then_some(Badge::Color(None)))
-                {
-                    chips = chips.push(image(self.summary_icons.get(badge)).width(14).height(14));
+                if let Some(icon) = SymbolIcon::from_mana_code(symbol) {
+                    chips = chips.push(image(self.summary_icons.symbol(icon)).width(14).height(14));
                 } else {
                     chips = chips.push(
                         container(
@@ -6370,7 +6367,8 @@ mod tests {
             let mut visible = VisibleText::default();
             widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
 
-            for symbol in ["X", "U/P", "//", "0"] {
+            assert!(!visible.0.contains_key("U/P"));
+            for symbol in ["X", "//", "0"] {
                 let position = visible.0.get(symbol);
                 assert_eq!(position.is_some(), printing.id == "p" || wrap, "{symbol}");
                 if let Some(position) = position {
@@ -6400,6 +6398,71 @@ mod tests {
                 assert!(reference.height > 0.0 && set.y < reference.y);
                 assert!(set.height > 0.0 && set.y + set.height <= node.bounds().height);
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mana_cost_shows_a_single_split_icon_for_white_or_black() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::{
+            Size,
+            advanced::{
+                layout::{Layout, Limits},
+                renderer::{Headless, Renderer as _, Style},
+                widget::Tree,
+            },
+            mouse,
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let (app, _) = App::open_at(tmp.path().join("copies.db"), tmp.path().join("art"), false);
+        let printing: Printing = serde_json::from_value(serde_json::json!({
+            "id": "p", "set": "demo", "number": "1", "name": "Paper Lantern",
+            "lang": "en", "finishes": ["nonfoil"], "mana_costs": ["{W/B}"]
+        }))?;
+        let mut cost = app.mana_cost_view(&printing).context("mana cost")?;
+        let mut renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let mut tree = Tree::new(cost.as_widget());
+        let widget = cost.as_widget_mut();
+        let size = Size::new(44., 22.);
+        let bounds = Rectangle::with_size(size);
+        let node = widget.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
+        let layout = Layout::new(&node);
+        let mut visible = VisibleText::default();
+        widget.operate(&mut tree, layout, &renderer, &mut visible);
+        assert!(
+            !visible.0.contains_key("W/B"),
+            "hybrid cost fell back to text"
+        );
+        assert!(node.bounds().width <= node.bounds().height + 1.);
+
+        let theme = app.theme();
+        let palette = theme.palette();
+        renderer.reset(bounds);
+        widget.draw(
+            &tree,
+            &mut renderer,
+            &theme,
+            &Style {
+                text_color: palette.text,
+            },
+            layout,
+            mouse::Cursor::Unavailable,
+            &bounds,
+        );
+        let pixels = renderer.screenshot(Size::new(44, 22), 1.0, palette.background);
+        for color in [CardColor::White, CardColor::Black] {
+            let ([r, g, b], _) = summary_icons::mana_palette(Some(color));
+            assert!(
+                pixels.chunks_exact(4).any(|pixel| pixel == [r, g, b, 255]),
+                "missing {color:?} half"
+            );
         }
         Ok(())
     }

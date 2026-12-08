@@ -47,6 +47,39 @@ pub enum SymbolIcon {
     Half(CardColor),
 }
 
+impl SymbolIcon {
+    pub fn from_mana_code(code: &str) -> Option<Self> {
+        fn color(code: &str) -> Option<Option<CardColor>> {
+            CardColor::from_scryfall(code)
+                .map(Some)
+                .or_else(|| (code == "C").then_some(None))
+        }
+
+        Some(match code {
+            "S" => Self::Mark(GameMark::Snow),
+            "H" => Self::Phyrexian(None),
+            "HW" => Self::Half(CardColor::White),
+            "HR" => Self::Half(CardColor::Red),
+            _ => match code.split_once('/') {
+                None => Self::Mana(color(code)?),
+                Some((first, "P")) => Self::Phyrexian(color(first)?),
+                Some(("2", second)) => Self::TwoOrColor(CardColor::from_scryfall(second)?),
+                Some((first, second)) => {
+                    let (second, phyrexian) = second
+                        .strip_suffix("/P")
+                        .map_or((second, false), |second| (second, true));
+                    let first = color(first)?;
+                    let second = CardColor::from_scryfall(second)?;
+                    if first == Some(second) || (phyrexian && first.is_none()) {
+                        return None;
+                    }
+                    Self::Hybrid(first, second, phyrexian)
+                }
+            },
+        })
+    }
+}
+
 fn extra_badges() -> impl Iterator<Item = Badge> {
     CardColor::ALL
         .into_iter()
@@ -69,7 +102,7 @@ fn extra_badges() -> impl Iterator<Item = Badge> {
 pub struct Icons {
     badges: HashMap<Badge, Handle>,
     unknown: Handle,
-    oracle: RefCell<HashMap<SymbolIcon, Handle>>,
+    symbols: RefCell<HashMap<SymbolIcon, Handle>>,
 }
 
 impl Icons {
@@ -84,7 +117,7 @@ impl Icons {
                 .map(|badge| (badge, draw(badge, dark)))
                 .collect(),
             unknown: draw(Badge::Unknown, dark),
-            oracle: RefCell::default(),
+            symbols: RefCell::default(),
         }
     }
 
@@ -92,11 +125,11 @@ impl Icons {
         self.badges.get(&badge).unwrap_or(&self.unknown).clone()
     }
 
-    pub fn oracle(&self, symbol: SymbolIcon) -> Handle {
+    pub fn symbol(&self, symbol: SymbolIcon) -> Handle {
         if let SymbolIcon::Mana(color) = symbol {
             return self.get(Badge::Color(color));
         }
-        self.oracle
+        self.symbols
             .borrow_mut()
             .entry(symbol)
             .or_insert_with(|| to_handle(draw_oracle_symbol(symbol)))
@@ -587,6 +620,19 @@ fn draw_oracle_symbol(symbol: SymbolIcon) -> Pixmap {
         }
         SymbolIcon::TwoOrColor(color) => {
             draw_split_disc(&mut icon, neutral, mana_palette(Some(color)).0);
+            stroke(
+                &mut icon,
+                ink,
+                &[&[
+                    (3.5, 3.9),
+                    (4.4, 3.1),
+                    (5.7, 3.2),
+                    (6.2, 4.),
+                    (5.8, 5.),
+                    (3.5, 6.8),
+                    (6.2, 6.8),
+                ]],
+            );
             place_small_mana(&mut icon, Some(color), 11., 11.);
         }
         SymbolIcon::Half(color) => {
@@ -896,7 +942,7 @@ mod tests {
         let white = Some(CardColor::White);
         let blue = CardColor::Blue;
         assert_eq!(
-            icons.oracle(SymbolIcon::Mana(white)),
+            icons.symbol(SymbolIcon::Mana(white)),
             icons.get(Badge::Color(white))
         );
         let hybrid = draw_oracle_symbol(SymbolIcon::Hybrid(white, blue, false));
