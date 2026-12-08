@@ -38,7 +38,10 @@ The `initialize` response includes workflow guidance for agent runners.
 - **`find_printings`** looks up a plain card `name` on Scryfall without
   requiring a set or changing the collection. Pick a printing using its
   `set`, collector number, language, and supported finishes. If `has_more`
-  is true, pass the next `page`. Results also include `rarity`, `is_token`,
+  is true, pass the next `page`. Use the printing's `release_year` and
+  Scryfall `image_url` to distinguish editions. Either can be `null` when
+  unavailable. The tool supplies the URL without downloading the image.
+  Results also include `rarity`, `is_token`,
   `card_types`, and `colors`. Unknown values are `null`, while `[]` for colors
   means colorless. The source rarity is returned even for tokens. When price sync is enabled,
   the configured source may return `cardmarket_trend` (EUR) or `scryfall_usd` (USD).

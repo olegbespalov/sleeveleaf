@@ -1068,7 +1068,20 @@ impl App {
     }
 
     fn load_art(&mut self) -> Task<Message> {
+        let printing_art = |p: &Printing| p.image.as_ref().map(|url| (p.id.clone(), url.clone()));
+        let lookup_visible = self.refresh_review.is_none()
+            && match self.view {
+                View::FindCard => true,
+                View::Collection => self.copies.is_empty(),
+                View::Album => self.selected_catalog().is_none(),
+                _ => false,
+            };
         let targets = match self.view {
+            _ if lookup_visible => self
+                .card_search
+                .preview_printings()
+                .filter_map(printing_art)
+                .collect(),
             View::Collection | View::Deck | View::Album => {
                 let page = match self.view {
                     View::Collection => self.collection_page,
@@ -1078,18 +1091,13 @@ impl App {
                 self.visible_gallery_rows(self.view, page)
                     .1
                     .into_iter()
-                    .filter_map(|row| {
-                        row.printing
-                            .image
-                            .as_ref()
-                            .map(|url| (row.printing.id.clone(), url.clone()))
-                    })
+                    .filter_map(|row| printing_art(row.printing))
                     .collect::<Vec<_>>()
             }
             View::Details => self
                 .selected_catalog()
                 .and_then(|c| c.printing(&self.detail))
-                .and_then(|p| p.image.as_ref().map(|u| (p.id.clone(), u.clone())))
+                .and_then(printing_art)
                 .into_iter()
                 .collect(),
             _ => vec![],

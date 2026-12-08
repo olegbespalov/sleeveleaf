@@ -1,9 +1,9 @@
 use super::{App, Choice, Message, OptionalChild, View, brand, card_surface, printing_badges};
 use iced::{
-    Alignment, Element, Length, Task,
+    Alignment, ContentFit, Element, Length, Task,
     widget::{
-        Column, Row, button, column, container, pick_list, row, scrollable, text, text_input,
-        toggler,
+        Column, Row, button, column, container, image, pick_list, row, scrollable, sensor, text,
+        text_input, toggler, tooltip,
     },
 };
 use sleeveleaf::{
@@ -12,6 +12,7 @@ use sleeveleaf::{
     sources::{self, CardMatch, PrintingPage},
     store,
 };
+use std::collections::HashSet;
 
 const SEARCH_ID: &str = "collection-card-search";
 const MANUAL_NAME_ID: &str = "manual-card-name";
@@ -66,6 +67,7 @@ pub(super) enum Action {
     Search,
     Page(u32),
     Results(String, u32, Result<PrintingPage, String>),
+    PreviewVisible(String, bool),
     Select(String),
     ChangePrinting,
     MarketplaceProduct(String, String, Option<u64>),
@@ -80,6 +82,7 @@ pub(super) struct CardSearch {
     busy: bool,
     page: u32,
     results: Option<PrintingPage>,
+    visible_previews: HashSet<String>,
     selected: Option<Selection>,
 }
 
@@ -233,6 +236,7 @@ impl App {
         }
         let query = lookup.query.trim().to_owned();
         lookup.busy = true;
+        lookup.visible_previews.clear();
         self.notice = None;
         let name = query.clone();
         Task::perform(
@@ -254,6 +258,7 @@ impl App {
             Action::Query(value) => {
                 lookup.query = value.chars().take(160).collect();
                 lookup.results = None;
+                lookup.visible_previews.clear();
                 lookup.page = 0;
                 self.notice = None;
             }
@@ -276,6 +281,15 @@ impl App {
                             self.notice = Some("printing-search-error");
                         }
                     }
+                }
+            }
+            Action::PreviewVisible(id, visible) => {
+                if visible {
+                    if lookup.visible_previews.insert(id) {
+                        return self.load_art();
+                    }
+                } else {
+                    lookup.visible_previews.remove(&id);
                 }
             }
             Action::Select(id) => {
@@ -328,8 +342,9 @@ impl App {
                         quantity: 1,
                         marketplace_pending,
                     });
+                    lookup.visible_previews.clear();
                     self.notice = None;
-                    return Task::batch([marketplace, self.schedule_prices()]);
+                    return Task::batch([marketplace, self.schedule_prices(), self.load_art()]);
                 }
             }
             Action::ChangePrinting => {
@@ -444,54 +459,7 @@ impl App {
         ]
         .spacing(12);
         let content = if let Some(selection) = &lookup.selected {
-            let p = &selection.card.printing;
-            content
-                .push(
-                    self.font
-                        .text(p.display_name())
-                        .font(brand::TITLE_FONT)
-                        .shaping(text::Shaping::Advanced)
-                        .size(self.font.scale(24.0)),
-                )
-                .push(self.font.text(self.printing_caption(
-                    &selection.card.set_name,
-                    p,
-                    Some(&p.lang),
-                )))
-                .push(
-                    row![
-                        self.review_finish(selection),
-                        column![
-                            self.font.text(self.l.t("printing-quantity")),
-                            row![
-                                self.quiet("copy-remove", Message::Card(Action::Quantity(false))),
-                                self.font.text(selection.quantity.to_string()),
-                                self.quiet("copy-add", Message::Card(Action::Quantity(true)))
-                            ]
-                            .spacing(5)
-                            .align_y(Alignment::Center)
-                        ]
-                        .spacing(4),
-                    ]
-                    .spacing(14)
-                    .wrap(),
-                )
-                .push_maybe(self.review_price(selection))
-                .push_maybe(self.deck_target_picker())
-                .push(
-                    row![
-                        button(self.font.text(self.l.t("printing-save")))
-                            .padding([9, 14])
-                            .on_press_maybe(
-                                (language_key(&p.lang).is_some()
-                                    && self.db.is_some()
-                                    && self.deck_target_is_available())
-                                .then_some(Message::Card(Action::Save))
-                            ),
-                        self.quiet("printing-change", Message::Card(Action::ChangePrinting)),
-                    ]
-                    .spacing(10),
-                )
+            content.push(self.printing_review(selection))
         } else {
             let content = content.push(
                 row![
@@ -535,7 +503,7 @@ impl App {
                     .push(if results.cards.is_empty() {
                         Element::from(self.font.text(self.l.t("printing-search-empty")))
                     } else {
-                        Element::from(scrollable(rows).height(Length::FillPortion(1)))
+                        Element::from(scrollable(rows).spacing(6).height(Length::FillPortion(1)))
                     })
                     .push_maybe((lookup.page > 1 || results.has_more).then_some(pagination))
             } else {
@@ -549,7 +517,68 @@ impl App {
             actions.push(self.quiet("back", Message::View(View::Collection)))
         };
         let content = content.push(actions).max_width(575);
-        container(content).center(Length::Fill).into()
+        let body: Element<'_, Message> = if lookup.selected.is_some() {
+            container(scrollable(content).spacing(6))
+                .max_width(575)
+                .into()
+        } else {
+            content.into()
+        };
+        container(body).center(Length::Fill).into()
+    }
+
+    fn printing_review<'a>(&'a self, selection: &'a Selection) -> Element<'a, Message> {
+        let p = &selection.card.printing;
+        let controls = column![
+            column![
+                self.font
+                    .at(24.0, p.display_name())
+                    .font(brand::TITLE_FONT)
+                    .shaping(text::Shaping::Advanced),
+                self.font.text(self.lookup_caption(&selection.card)),
+            ]
+            .spacing(4),
+            row![
+                self.review_finish(selection),
+                column![
+                    self.font.text(self.l.t("printing-quantity")),
+                    row![
+                        self.quiet("copy-remove", Message::Card(Action::Quantity(false))),
+                        self.font.text(selection.quantity.to_string()),
+                        self.quiet("copy-add", Message::Card(Action::Quantity(true)))
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(4),
+            ]
+            .spacing(14)
+            .wrap(),
+        ]
+        .push_maybe(self.review_price(selection))
+        .push_maybe(self.deck_target_picker())
+        .push(
+            row![
+                button(self.font.text(self.l.t("printing-save")))
+                    .padding([9, 14])
+                    .on_press_maybe(
+                        (language_key(&p.lang).is_some()
+                            && self.db.is_some()
+                            && self.deck_target_is_available())
+                        .then_some(Message::Card(Action::Save))
+                    ),
+                self.quiet("printing-change", Message::Card(Action::ChangePrinting)),
+            ]
+            .spacing(10)
+            .wrap(),
+        )
+        .spacing(12)
+        .width(Length::Fill)
+        .max_width(305);
+        row![self.printing_preview(p, 224.0, 312.0), controls]
+            .spacing(18)
+            .wrap()
+            .into()
     }
 
     fn review_price(&self, selection: &Selection) -> Option<Element<'_, Message>> {
@@ -583,23 +612,70 @@ impl App {
         let badges =
             Row::with_children(printing_badges(p).map(|(badge, label)| self.badge(badge, label)))
                 .spacing(4);
-        button(
-            column![
-                row![self.font.text(p.display_name()).width(Length::Fill), badges,]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                self.font.at(
-                    13.0,
-                    self.printing_caption(&card.set_name, p, Some(&p.lang))
-                ),
+        let result = button(
+            row![
+                self.printing_preview(p, 66.0, 92.0),
+                column![
+                    row![self.font.text(p.display_name()).width(Length::Fill), badges]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    self.font.at(13.0, self.lookup_caption(card)),
+                ]
+                .spacing(4),
             ]
-            .spacing(3),
+            .spacing(12)
+            .align_y(Alignment::Center),
         )
         .width(Length::Fill)
         .padding([6, 9])
         .style(card_surface)
-        .on_press(Message::Card(Action::Select(p.id.clone())))
-        .into()
+        .on_press(Message::Card(Action::Select(p.id.clone())));
+        if p.image.is_none() {
+            return result.into();
+        }
+        sensor(result)
+            .key_ref(p.id.as_str())
+            .on_show(|_| Message::Card(Action::PreviewVisible(p.id.clone(), true)))
+            .on_hide(Message::Card(Action::PreviewVisible(p.id.clone(), false)))
+            .into()
+    }
+
+    fn printing_preview(&self, p: &Printing, width: f32, height: f32) -> Element<'_, Message> {
+        if p.image.is_some()
+            && let Some(handle) = self.art.get(&p.id)
+        {
+            return image(handle.clone())
+                .width(width)
+                .height(height)
+                .content_fit(ContentFit::Contain)
+                .into();
+        }
+        let placeholder = container(text(""))
+            .width(width)
+            .height(height)
+            .style(container::rounded_box);
+        if p.image.is_none() || self.art_unavailable.contains(&p.id) {
+            tooltip(
+                placeholder,
+                self.font.at(13.0, self.l.t("no-card-art")),
+                tooltip::Position::Right,
+            )
+            .style(container::bordered_box)
+            .padding(6)
+            .into()
+        } else {
+            placeholder.into()
+        }
+    }
+
+    fn lookup_caption(&self, card: &CardMatch) -> String {
+        let p = &card.printing;
+        let mut caption = self.printing_caption(&card.set_name, p, Some(&p.lang));
+        if let Some(year) = p.release_year {
+            caption.push_str(" · ");
+            caption.push_str(&year.to_string());
+        }
+        caption
     }
 
     fn review_finish(&self, selection: &Selection) -> Element<'_, Message> {
@@ -657,7 +733,248 @@ impl App {
 }
 
 impl CardSearch {
+    pub(super) fn preview_printings(&self) -> impl Iterator<Item = &Printing> {
+        self.selected.iter().map(|s| &s.card.printing).chain(
+            self.results
+                .iter()
+                .filter(|_| self.selected.is_none() && !self.busy)
+                .flat_map(|page| &page.cards)
+                .map(|card| &card.printing)
+                .filter(|p| self.visible_previews.contains(&p.id)),
+        )
+    }
+
     fn can_search(&self) -> bool {
         self.query.trim().chars().take(2).count() >= 2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn example_printing() -> anyhow::Result<Printing> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "id": "test", "set": "demo", "number": "1", "name": "Paper Lantern",
+            "lang": "en", "finishes": ["nonfoil"],
+        }))?)
+    }
+
+    #[test]
+    fn lookup_caption_uses_each_printings_own_year_when_known() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (app, _) = App::open_at(
+            tmp.path().join("collection.sqlite3"),
+            tmp.path().join("images"),
+            true,
+        );
+        let mut card = CardMatch {
+            set_name: "Paper Garden".into(),
+            printing: example_printing()?,
+        };
+        card.printing.release_year = None;
+        let without_year = app.lookup_caption(&card);
+        card.printing.release_year = Some(1996);
+        assert_eq!(app.lookup_caption(&card), format!("{without_year} · 1996"));
+        card.printing.release_year = Some(2024);
+        assert_eq!(app.lookup_caption(&card), format!("{without_year} · 2024"));
+        Ok(())
+    }
+
+    #[test]
+    fn selected_printing_is_rendered_larger_than_its_search_thumbnail() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::{
+            Rectangle, Size,
+            advanced::{
+                Renderer,
+                layout::{Layout, Limits},
+                renderer::{Headless, Style},
+                widget::Tree,
+            },
+            mouse,
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let (mut app, _) = App::open_at(
+            tmp.path().join("collection.sqlite3"),
+            tmp.path().join("images"),
+            true,
+        );
+        let mut printing = example_printing()?;
+        printing.image = Some("https://cards.scryfall.io/example.jpg".into());
+        let ink = [227, 41, 211, 255];
+        app.art.insert(
+            printing.id.clone(),
+            image::Handle::from_rgba(63, 88, ink.repeat(63 * 88)),
+        );
+        let id = printing.id.clone();
+        let _ = app.update_card_search(Action::Query("Paper Lantern".into()));
+        let _ = app.update_card_search(Action::Results(
+            "Paper Lantern".into(),
+            1,
+            Ok(PrintingPage {
+                cards: vec![CardMatch {
+                    set_name: "Paper Garden".into(),
+                    printing,
+                }],
+                has_more: false,
+            }),
+        ));
+
+        let mut renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let mut image_position = |app: &App| {
+            let mut view = app.view();
+            let mut tree = Tree::new(view.as_widget());
+            let widget = view.as_widget_mut();
+            let bounds = Rectangle::with_size(Size::new(1080.0, 770.0));
+            let node = widget.layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, bounds.size()),
+            );
+            let theme = app.theme();
+            let palette = theme.palette();
+            renderer.reset(bounds);
+            widget.draw(
+                &tree,
+                &mut renderer,
+                &theme,
+                &Style {
+                    text_color: palette.text,
+                },
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &bounds,
+            );
+            let pixels = renderer.screenshot(Size::new(1080, 770), 1.0, palette.background);
+            let rows = pixels
+                .chunks_exact(1080 * 4)
+                .filter_map(|row| row.chunks_exact(4).position(|pixel| pixel == ink));
+            rows.fold((1080, 0), |(left, height), x| (left.min(x), height + 1))
+        };
+        let (thumbnail_left, thumbnail_height) = image_position(&app);
+        assert!(thumbnail_height > 0 && thumbnail_height < 120);
+        let _ = app.update_card_search(Action::Select(id));
+        let (review_left, review_height) = image_position(&app);
+        assert!(review_height >= thumbnail_height * 3);
+        assert!(review_left.abs_diff(thumbnail_left) < 30);
+        Ok(())
+    }
+
+    #[test]
+    fn lookup_only_queues_visible_printings_and_stops_queuing_hidden_ones() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::{
+            Event, Point, Size,
+            advanced::{
+                Shell, clipboard,
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+            mouse, time, window,
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let (mut app, _) = App::open_at(
+            tmp.path().join("collection.sqlite3"),
+            tmp.path().join("images"),
+            true,
+        );
+        let template = example_printing()?;
+        let cards: Vec<_> = (1..=8)
+            .map(|n| {
+                let mut printing = template.clone();
+                printing.id = uuid::Uuid::from_u128(n).to_string();
+                printing.image =
+                    (n != 8).then(|| format!("https://cards.scryfall.io/{}.jpg", printing.id));
+                CardMatch {
+                    set_name: "Paper Garden".into(),
+                    printing,
+                }
+            })
+            .collect();
+        let ids: Vec<_> = cards.iter().map(|card| card.printing.id.clone()).collect();
+        let _ = app.update_card_search(Action::Query("Paper Garden".into()));
+        let _ = app.update_card_search(Action::Results(
+            "Paper Garden".into(),
+            1,
+            Ok(PrintingPage {
+                cards,
+                has_more: false,
+            }),
+        ));
+        assert!(app.art_in_flight.is_empty());
+        {
+            let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+                brand::BODY_FONT,
+                iced::Pixels(16.0),
+                Some("tiny-skia"),
+            ))
+            .context("headless renderer")?;
+            let mut view = app.view();
+            let mut tree = Tree::new(view.as_widget());
+            let widget = view.as_widget_mut();
+            let size = Size::new(1080.0, 770.0);
+            let node = widget.layout(&mut tree, &renderer, &Limits::new(size, size));
+            let mut send = |event| {
+                let mut messages = Vec::new();
+                widget.update(
+                    &mut tree,
+                    &event,
+                    Layout::new(&node),
+                    mouse::Cursor::Available(Point::new(500.0, 490.0)),
+                    &renderer,
+                    &mut clipboard::Null,
+                    &mut Shell::new(&mut messages),
+                    &node.bounds(),
+                );
+                messages
+            };
+            let redraw = || Event::Window(window::Event::RedrawRequested(time::Instant::now()));
+            let saw = |messages: &[Message], id: &str, visible: bool| {
+                messages.iter().any(|message| {
+                    matches!(message,
+                    Message::Card(Action::PreviewVisible(i, v)) if i == id && *v == visible)
+                })
+            };
+            let initial = send(redraw());
+            assert!(saw(&initial, &ids[0], true));
+            assert!(!saw(&initial, &ids[6], true));
+            send(Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -650.0 },
+            }));
+            let scrolled = send(redraw());
+            assert!(saw(&scrolled, &ids[0], false));
+            assert!(saw(&scrolled, &ids[6], true));
+        }
+        for id in &ids[..6] {
+            let _ = app.update_card_search(Action::PreviewVisible(id.clone(), true));
+        }
+        assert_eq!(app.art_in_flight, ids[..5].iter().cloned().collect());
+        let _ = app.update_card_search(Action::PreviewVisible(ids[5].clone(), false));
+        for id in &ids[6..] {
+            let _ = app.update_card_search(Action::PreviewVisible(id.clone(), true));
+        }
+        let _ = app.update(Message::Art(ids[0].clone(), Ok(vec![])));
+        assert!(!app.art_in_flight.contains(&ids[5]));
+        assert!(app.art_in_flight.contains(&ids[6]));
+        let _ = app.update(Message::Art(ids[1].clone(), Err("offline".into())));
+        assert!(!app.art_in_flight.contains(&ids[7]));
+        let _ = app.update_card_search(Action::Select(ids[7].clone()));
+        assert_eq!(
+            app.card_search
+                .selected
+                .as_ref()
+                .map(|s| &s.card.printing.id),
+            Some(&ids[7])
+        );
+        Ok(())
     }
 }

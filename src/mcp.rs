@@ -408,7 +408,7 @@ impl Mcp {
 
     #[tool(
         title = "Look up exact card versions online",
-        description = "Look up physical card printings by name on Scryfall without changing the collection. Use the set, collector number, language, and supported finishes to select the exact version before calling add_printing with the chosen printing ID. Includes known card metadata and cached quotes when price sync is enabled.",
+        description = "Look up physical card printings by name on Scryfall without changing the collection. Use the set, collector number, language, supported finishes, known release year and image URL to select the exact version before calling add_printing with the chosen printing ID. Includes cached quotes when price sync is enabled.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn find_printings(&self, Parameters(input): Parameters<FindPrintings>) -> CallToolResult {
@@ -762,6 +762,7 @@ fn printing_results(page: u32, result: PrintingPage, prices: Option<&SavedPrices
                 "rarity": p.rarity, "card_types": p.card_types, "colors": p.colors,
                 "is_token": p.token_status(),
                 "artists": p.artists, "release_year": p.release_year,
+                "image_url": p.image,
                 "mana_costs": p.mana_costs,
                 "classification": (!p.classification.is_empty()).then_some(&p.classification),
             });
@@ -2654,6 +2655,39 @@ mod tests {
         assert!(second["rarity"].is_null());
         assert_eq!(second["card_types"], json!([]));
         assert!(second["colors"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn find_printings_exposes_the_year_and_image_of_each_exact_version() -> Result<()> {
+        let mut printings = fixture::catalog().printings;
+        let mut illustrated = printings.remove(0);
+        let url =
+            "https://cards.scryfall.io/normal/front/0/0/00000000-0000-0000-0000-000000000001.jpg";
+        illustrated.image = Some(url.into());
+        illustrated.release_year = Some(1996);
+        let mut without_metadata = printings.remove(0);
+        without_metadata.image = None;
+        without_metadata.release_year = None;
+        let result = printing_results(
+            1,
+            PrintingPage {
+                cards: [illustrated, without_metadata]
+                    .into_iter()
+                    .map(|printing| CardMatch {
+                        set_name: "Paper Garden".into(),
+                        printing,
+                    })
+                    .collect(),
+                has_more: false,
+            },
+            None,
+        );
+        let rows = &result["printings"];
+        assert_eq!(rows[0]["release_year"], 1996);
+        assert_eq!(rows[0]["image_url"], url);
+        assert_eq!(rows[1].get("release_year"), Some(&Value::Null));
+        assert_eq!(rows[1].get("image_url"), Some(&Value::Null));
         Ok(())
     }
 

@@ -270,6 +270,7 @@ struct Card {
     reprint: Option<bool>,
     artist: Option<String>,
     released_at: Option<String>,
+    image_status: Option<String>,
     image_uris: Option<Images>,
     #[serde(default)]
     card_faces: Vec<Face>,
@@ -333,11 +334,17 @@ impl Card {
                     .filter_map(|f| f.type_line.as_deref()),
             ),
         );
-        let image = self
-            .image_uris
-            .or_else(|| self.card_faces.into_iter().find_map(|f| f.image_uris))
-            .and_then(|i| i.normal)
-            .filter(|s| Url::parse(s).is_ok_and(|u| trusted(&u, "cards.scryfall.io")));
+        let image = if matches!(
+            self.image_status.as_deref(),
+            Some("missing" | "placeholder")
+        ) {
+            None
+        } else {
+            self.image_uris
+                .or_else(|| self.card_faces.into_iter().find_map(|f| f.image_uris))
+                .and_then(|i| i.normal)
+                .filter(|s| Url::parse(s).is_ok_and(|u| trusted(&u, "cards.scryfall.io")))
+        };
         Some(CardMatch {
             set_name: self.set_name,
             printing: Printing {
@@ -1777,6 +1784,28 @@ mod tests {
                 p.mana_costs,
                 expected.map(|v| v.into_iter().map(str::to_owned).collect())
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn printing_images_do_not_use_scryfall_placeholders() -> Result<()> {
+        let url =
+            "https://cards.scryfall.io/normal/front/0/0/00000000-0000-0000-0000-000000000001.jpg";
+        for (status, expected) in [
+            ("highres_scan", Some(url)),
+            ("lowres", Some(url)),
+            ("placeholder", None),
+            ("missing", None),
+        ] {
+            let card = serde_json::from_value::<Card>(serde_json::json!({
+                "id": "00000000-0000-0000-0000-000000000001",
+                "set": "demo", "set_name": "Paper Garden", "name": "Paper Lantern",
+                "collector_number": "1", "lang": "de", "games": ["paper"],
+                "finishes": ["nonfoil"], "image_status": status, "image_uris": {"normal": url},
+            }))?;
+            let matched = card.paper_printing().context("paper card")?;
+            assert_eq!(matched.printing.image.as_deref(), expected, "{status}");
         }
         Ok(())
     }

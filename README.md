@@ -28,8 +28,8 @@ build from source on Linux, macOS, or Windows.
 
 1. Open **Collection** and search for the card by name. You don't need to load
    its set first.
-2. Pick the version that matches the set, collector number, and language on
-   your card.
+2. Compare the preview and release year when available. Pick the version
+   that matches the set, collector number, and language on your card.
 3. Choose the finish and quantity, then click **Add to collection**.
 
 Can't find the right version, or don't have internet? Choose **Add manually**
