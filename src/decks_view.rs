@@ -1,6 +1,5 @@
 use super::{
-    App, Choice, Filter, Filters, GallerySort, Message, OptionalChild, PAGE, SummaryFilter,
-    SummaryTarget, View, brand,
+    App, Choice, GalleryState, Message, OptionalChild, SummaryFilter, SummaryTarget, View, brand,
 };
 use iced::{
     Alignment, Element, Length, Task,
@@ -39,10 +38,7 @@ enum Form {
 
 pub(super) struct State {
     pub(super) active: Option<Uuid>,
-    pub(super) filters: Filters,
-    pub(super) set: Option<String>,
-    pub(super) sort: GallerySort,
-    pub(super) page: usize,
+    pub(super) gallery: GalleryState,
     target: Option<Uuid>,
     return_to_deck: bool,
     name: String,
@@ -53,13 +49,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             active: None,
-            filters: Filters {
-                scope: Filter::Owned,
-                ..Filters::default()
-            },
-            set: None,
-            sort: GallerySort::Default,
-            page: PAGE,
+            gallery: GalleryState::default(),
             target: None,
             return_to_deck: false,
             name: String::new(),
@@ -153,7 +143,7 @@ impl App {
                     };
                     self.view = View::Deck;
                     if let Action::OpenFiltered(_, filter) = action {
-                        filter.toggle(&mut self.deck_view.filters);
+                        filter.toggle(&mut self.deck_view.gallery.filters);
                     }
                     return self.restart_gallery();
                 }

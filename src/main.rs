@@ -5,6 +5,7 @@ mod card_art;
 mod card_rim;
 mod card_search;
 mod decks_view;
+mod desktop_gallery;
 mod desktop_settings;
 mod desktop_shortcuts;
 mod gallery_title;
@@ -57,6 +58,7 @@ use std::{
 };
 
 use brand::FontSize;
+use desktop_gallery::{GalleryPosition, GalleryState};
 use sets_view::SetSort;
 use summary_icons::{Badge, Icons, SymbolIcon};
 
@@ -595,22 +597,6 @@ impl DetailPanel {
     }
 }
 
-// A projection holds positions in the current inventory snapshot rather than
-// cloning catalog or printing metadata into the UI cache.
-struct GalleryProjection {
-    view: View,
-    rows: Vec<GalleryPosition>,
-}
-
-struct GalleryPosition {
-    set: usize,
-    printing: usize,
-    finish: String,
-    quantity: u32,
-    last_added_at: Option<i64>,
-    reference_art: bool,
-}
-
 struct App {
     l: I18n,
     font: FontSize,
@@ -623,7 +609,6 @@ struct App {
     deck_view: decks_view::State,
     set_coverage: HashMap<String, SetCoverage>,
     owned_set_codes: HashSet<String>,
-    gallery_projection: OnceCell<GalleryProjection>,
     owned_relations: OnceCell<OwnedRelations>,
     set_sort: SetSort,
     set_query: String,
@@ -643,17 +628,12 @@ struct App {
     art: card_art::Cache,
     card_zoom_open: bool,
     view: View,
-    filters: Filters,
-    collection_filters: Filters,
-    collection_set: Option<String>,
-    collection_sort: GallerySort,
-    album_sort: GallerySort,
-    collection_page: usize,
+    collection_gallery: GalleryState,
+    album_gallery: GalleryState,
     faction_labels: FactionOverrides,
     loading: bool,
     refresh_review: Option<RefreshReview>,
     notice: Option<&'static str>,
-    page: usize,
     detail: String,
     detail_finish: String,
     detail_language: Option<String>,
@@ -750,7 +730,6 @@ impl App {
             deck_view: decks_view::State::default(),
             set_coverage: HashMap::new(),
             owned_set_codes: HashSet::new(),
-            gallery_projection: OnceCell::new(),
             owned_relations: OnceCell::new(),
             set_sort: SetSort::default(),
             set_query: String::new(),
@@ -770,23 +749,12 @@ impl App {
             art: card_art::Cache::default(),
             card_zoom_open: false,
             view: View::Collection,
-            filters: Filters {
-                scope: Filter::Owned,
-                ..Filters::default()
-            },
-            collection_filters: Filters {
-                scope: Filter::Owned,
-                ..Filters::default()
-            },
-            collection_set: None,
-            collection_sort: GallerySort::Default,
-            album_sort: GallerySort::Default,
-            collection_page: PAGE,
+            collection_gallery: GalleryState::default(),
+            album_gallery: GalleryState::default(),
             faction_labels: HashMap::new(),
             loading: false,
             refresh_review: None,
             notice,
-            page: PAGE,
             detail: String::new(),
             detail_finish: String::new(),
             detail_language: None,
@@ -919,7 +887,7 @@ impl App {
                 )
             })
             .collect();
-        self.gallery_projection.take();
+        self.invalidate_galleries();
         self.update_album_summary();
         self.deck_after_reload();
         self.rebuild_quick_search();
@@ -959,153 +927,6 @@ impl App {
         self.l.format(key, Some(&args))
     }
 
-    fn album_cards(&self) -> Vec<FinishCard<'_>> {
-        let empty = HashMap::new();
-        let mut cards = self.selected_catalog().map_or_else(Vec::new, |c| {
-            album::finish_cards(
-                c,
-                &self.filters,
-                &self.copies,
-                &self.latest_additions,
-                self.faction_labels.get(&c.code).unwrap_or(&empty),
-            )
-        });
-        self.sort_cards(self.album_sort, &mut cards);
-        cards
-    }
-
-    fn collection_cards(&self) -> Vec<FinishCard<'_>> {
-        self.owned_cards(
-            &self.copies,
-            &self.collection_filters,
-            self.collection_set.as_deref(),
-            self.collection_sort,
-        )
-    }
-
-    fn deck_cards(&self) -> Vec<FinishCard<'_>> {
-        self.active_deck().map_or_else(Vec::new, |deck| {
-            self.owned_cards(
-                &deck.entries,
-                &self.deck_view.filters,
-                self.deck_view.set.as_deref(),
-                self.deck_view.sort,
-            )
-        })
-    }
-
-    fn owned_cards<'a>(
-        &'a self,
-        copies: &'a [Entry],
-        filters: &Filters,
-        set: Option<&str>,
-        sort: GallerySort,
-    ) -> Vec<FinishCard<'a>> {
-        let mut cards = album::collection_cards(
-            self.sets.iter().map(|set| &set.catalog),
-            set,
-            filters,
-            copies,
-            &self.latest_additions,
-            &self.faction_labels,
-        );
-        self.sort_cards(sort, &mut cards);
-        cards
-    }
-
-    fn sort_cards(&self, sort: GallerySort, cards: &mut [FinishCard<'_>]) {
-        sort.apply(cards, |row| {
-            self.prices.finish_cents(row.printing, row.finish)
-        });
-    }
-
-    fn restart_gallery(&mut self) -> Task<Message> {
-        match self.view {
-            View::Collection => self.collection_page = PAGE,
-            View::Deck => self.deck_view.page = PAGE,
-            _ => self.page = PAGE,
-        }
-        Task::batch([self.load_art(), Self::scroll_gallery_to_top()])
-    }
-
-    fn scroll_gallery_to_top() -> Task<Message> {
-        iced::widget::operation::snap_to(GALLERY_ID, iced::widget::operation::RelativeOffset::START)
-    }
-
-    fn apply_gallery_filter(&mut self, update: impl FnOnce(&mut Filters)) -> Task<Message> {
-        let filters = match self.view {
-            View::Collection => &mut self.collection_filters,
-            View::Deck => &mut self.deck_view.filters,
-            _ => &mut self.filters,
-        };
-        update(filters);
-        self.restart_gallery()
-    }
-
-    fn gallery_rows(&self, view: View) -> Vec<FinishCard<'_>> {
-        match view {
-            View::Collection => self.collection_cards(),
-            View::Deck => self.deck_cards(),
-            View::Album => self.album_cards(),
-            _ => Vec::new(),
-        }
-    }
-
-    fn projected_gallery(&self, view: View) -> Option<&GalleryProjection> {
-        let current = if self.view == View::Details {
-            self.detail_back
-        } else {
-            self.view
-        };
-        if view != current {
-            return None;
-        }
-        let gallery = self.gallery_projection.get_or_init(|| {
-            let set_positions: HashMap<_, _> = self
-                .sets
-                .iter()
-                .enumerate()
-                .map(|(i, set)| (set.catalog.code.as_str(), i))
-                .collect();
-            let rows = self
-                .gallery_rows(view)
-                .into_iter()
-                .filter_map(|row| {
-                    Some(GalleryPosition {
-                        set: *set_positions.get(row.catalog.code.as_str())?,
-                        printing: row.printing_index,
-                        finish: row.finish.to_owned(),
-                        quantity: row.quantity,
-                        last_added_at: row.last_added_at,
-                        reference_art: row.reference_art,
-                    })
-                })
-                .collect();
-            GalleryProjection { view, rows }
-        });
-        (gallery.view == view).then_some(gallery)
-    }
-
-    fn visible_gallery_rows(&self, view: View, page: usize) -> (usize, Vec<FinishCard<'_>>) {
-        let Some(gallery) = self.projected_gallery(view) else {
-            let cards = self.gallery_rows(view);
-            return (cards.len(), cards.into_iter().take(page).collect());
-        };
-        let visible = gallery.rows.iter().take(page).filter_map(|row| {
-            let catalog = &self.sets.get(row.set)?.catalog;
-            Some(FinishCard {
-                catalog,
-                printing: catalog.printings.get(row.printing)?,
-                printing_index: row.printing,
-                finish: &row.finish,
-                quantity: row.quantity,
-                last_added_at: row.last_added_at,
-                reference_art: row.reference_art,
-            })
-        });
-        (gallery.rows.len(), visible.collect())
-    }
-
     fn load_art(&mut self) -> Task<Message> {
         use card_art::{Request, Size};
 
@@ -1126,11 +947,7 @@ impl App {
                 .filter_map(|(p, size)| Request::new(p, size, true))
                 .collect(),
             View::Collection | View::Deck | View::Album => {
-                let page = match self.view {
-                    View::Collection => self.collection_page,
-                    View::Deck => self.deck_view.page,
-                    _ => self.page,
-                };
+                let page = self.gallery_state(self.view).page;
                 self.visible_gallery_rows(self.view, page)
                     .1
                     .into_iter()
@@ -1222,13 +1039,23 @@ impl App {
                 .as_ref()
                 .map(|db| db.provider_prices(self.prices.source()))
             {
-                self.prices = prices;
+                self.replace_prices(prices);
                 self.notice = Some("price-refresh-throttled");
             } else {
                 self.notice = Some("storage-error");
             }
         }
         task
+    }
+
+    fn replace_prices(&mut self, prices: SavedPrices) {
+        self.prices = prices;
+        for view in [View::Collection, View::Album, View::Deck] {
+            let gallery = self.gallery_state_mut(view);
+            if gallery.sort.by_price() {
+                gallery.invalidate();
+            }
+        }
     }
 
     fn remember_language(&self, language: &str) {
@@ -1272,12 +1099,7 @@ impl App {
             return false;
         }
         self.selected_set = Some(code.into());
-        self.gallery_projection.take();
-        self.filters = Filters {
-            scope: Filter::Owned,
-            ..Filters::default()
-        };
-        self.page = PAGE;
+        self.album_gallery.reset_filters();
         self.update_album_summary();
         true
     }
@@ -1429,22 +1251,6 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        // Art delivery and paging consume the same sorted rows. Polling only
-        // invalidates them if it actually reloads the inventory snapshot.
-        if !matches!(
-            &message,
-            Message::Art(..)
-                | Message::More
-                | Message::Tick
-                | Message::CheckInventory
-                | Message::QuickSearch(_)
-                | Message::StepCard(_)
-                | Message::OpenCardZoom
-                | Message::CloseCardZoom
-        ) {
-            self.gallery_projection.take();
-        }
-
         match message {
             #[cfg(target_os = "linux")]
             Message::ActivateLink(uri) => {
@@ -1621,12 +1427,7 @@ impl App {
                     self.draft_discard = Some(DraftExit::CollectionHome);
                     return Task::none();
                 }
-                self.collection_set = None;
-                self.collection_filters = Filters {
-                    scope: Filter::Owned,
-                    ..Filters::default()
-                };
-                self.collection_page = PAGE;
+                self.collection_gallery.reset_filters();
                 return Task::batch([
                     self.update(Message::View(View::Collection)),
                     Self::scroll_gallery_to_top(),
@@ -1706,11 +1507,7 @@ impl App {
                 self.view = self.detail_back;
                 self.detail_panel = DetailPanel::Closed;
                 self.notice = None;
-                match self.view {
-                    View::Collection => self.collection_set = None,
-                    View::Deck => self.deck_view.set = None,
-                    _ => {}
-                }
+                self.gallery_state_mut(self.view).set = None;
                 return self.apply_gallery_filter(|f| {
                     *f = Filters {
                         scope: f.scope,
@@ -1722,19 +1519,11 @@ impl App {
             Message::BrowseArtist(_) => {}
             Message::ClearArtist => return self.apply_gallery_filter(|f| f.artist = None),
             Message::CollectionSet(choice) => {
-                if self.view == View::Deck {
-                    self.deck_view.set = choice.key;
-                } else {
-                    self.collection_set = choice.key;
-                }
+                self.gallery_state_mut(self.view).set = choice.key;
                 return self.restart_gallery();
             }
             Message::GallerySort(choice) => {
-                match self.view {
-                    View::Collection => self.collection_sort = choice.key,
-                    View::Deck => self.deck_view.sort = choice.key,
-                    _ => self.album_sort = choice.key,
-                }
+                self.gallery_state_mut(self.view).sort = choice.key;
                 return self.restart_gallery();
             }
             Message::ToggleCardActions => match self.detail_panel {
@@ -1860,6 +1649,7 @@ impl App {
                     } else {
                         labels.insert(number, label.into());
                     }
+                    self.invalidate_galleries();
                     self.detail_panel = DetailPanel::Closed;
                     self.notice = Some("faction-saved");
                 } else {
@@ -1867,11 +1657,7 @@ impl App {
                 }
             }
             Message::ClearFilters => {
-                match self.view {
-                    View::Collection => self.collection_set = None,
-                    View::Deck => self.deck_view.set = None,
-                    _ => {}
-                }
+                self.gallery_state_mut(self.view).set = None;
                 return self.apply_gallery_filter(|f| {
                     *f = Filters {
                         scope: f.scope,
@@ -1889,11 +1675,7 @@ impl App {
             }
             Message::StepCard(step) => return self.step_card(step),
             Message::More => {
-                match self.view {
-                    View::Collection => self.collection_page += PAGE,
-                    View::Deck => self.deck_view.page += PAGE,
-                    _ => self.page += PAGE,
-                }
+                self.gallery_state_mut(self.view).page += PAGE;
                 return self.load_art();
             }
             Message::Art(event) => {
@@ -2023,7 +1805,8 @@ impl App {
                     {
                         self.reset_draft();
                         self.reload_inventory();
-                        self.filters.query.clear();
+                        self.album_gallery.filters.query.clear();
+                        self.album_gallery.invalidate();
                         self.notice = Some("batch-saved");
                         return self.load_art();
                     }
@@ -2138,7 +1921,7 @@ impl App {
                     db.set_price_source(source)?;
                     Ok::<_, anyhow::Error>(prices)
                 }) {
-                    self.prices = prices;
+                    self.replace_prices(prices);
                     self.price_lookup = None;
                     self.notice = None;
                     return Task::batch([self.schedule_prices(), self.load_art()]);
@@ -2155,7 +1938,7 @@ impl App {
                 }
                 match result {
                     Ok(Some(PriceCheck::Saved { prices, changed })) => {
-                        self.prices = prices;
+                        self.replace_prices(prices);
                         if self.price_lookup.is_none() || self.notice != Some("price-loading") {
                             self.notice = Some(
                                 if self.view == View::Details
@@ -2173,9 +1956,8 @@ impl App {
                             );
                         }
                         if changed
-                            && ((self.view == View::Collection && self.collection_sort.by_price())
-                                || (self.view == View::Album && self.album_sort.by_price())
-                                || (self.view == View::Deck && self.deck_view.sort.by_price()))
+                            && matches!(self.view, View::Collection | View::Album | View::Deck)
+                            && self.gallery_state(self.view).sort.by_price()
                         {
                             return self.load_art();
                         }
@@ -2321,7 +2103,7 @@ impl App {
 
     fn detail_neighbors(&self) -> Option<(Option<&GalleryPosition>, Option<&GalleryPosition>)> {
         let (catalog, printing) = self.detail_printing()?;
-        let rows = &self.projected_gallery(self.detail_back)?.rows;
+        let rows = self.projected_gallery(self.detail_back)?;
         let set = self
             .sets
             .iter()
@@ -2364,6 +2146,7 @@ impl App {
         let (id, finish) = (printing.id.clone(), row.finish.clone());
         if self.selected_set.as_deref() != Some(&catalog.code) {
             self.selected_set = Some(catalog.code.clone());
+            self.album_gallery.invalidate();
             self.update_album_summary();
         }
         Task::batch([
@@ -2657,21 +2440,16 @@ impl App {
     }
 
     fn owned_gallery(&self, deck: Option<&DeckContents>) -> Element<'_, Message> {
-        let (copies, filters, set, page) = if let Some(deck) = deck {
-            (
-                &deck.entries,
-                &self.deck_view.filters,
-                &self.deck_view.set,
-                self.deck_view.page,
-            )
+        let view = if deck.is_some() {
+            View::Deck
         } else {
-            (
-                &self.copies,
-                &self.collection_filters,
-                &self.collection_set,
-                self.collection_page,
-            )
+            View::Collection
         };
+        let copies = self.gallery_entries(view);
+        let GalleryState {
+            filters, set, page, ..
+        } = self.gallery_state(view);
+        let page = *page;
         let ids: HashSet<_> = copies.iter().map(|e| e.printing_id.as_str()).collect();
         let catalogs: Vec<_> = self
             .sets
@@ -2697,11 +2475,6 @@ impl App {
         let set_picker = filter_picker(self.font, choices, selected, Message::CollectionSet)
             .placeholder(self.l.t("filter-any-set"))
             .width(self.font.scale(151.0));
-        let view = if deck.is_some() {
-            View::Deck
-        } else {
-            View::Collection
-        };
         let (count, cards) = self.visible_gallery_rows(view, page);
         let active = filters.active() || set.is_some();
         let scoped = catalogs
@@ -2986,11 +2759,7 @@ impl App {
             };
             Choice::with_icon(key, self.l.t(label), icon)
         };
-        let selected = match self.view {
-            View::Collection => self.collection_sort,
-            View::Deck => self.deck_view.sort,
-            _ => self.album_sort,
-        };
+        let selected = self.gallery_state(self.view).sort;
         let options = [
             GallerySort::Default,
             GallerySort::Name,
@@ -3421,8 +3190,9 @@ impl App {
         ]
         .spacing(12)
         .align_y(Alignment::Center);
-        let filters = &self.filters;
-        let (count, cards) = self.visible_gallery_rows(View::Album, self.page);
+        let filters = &self.album_gallery.filters;
+        let page = self.album_gallery.page;
+        let (count, cards) = self.visible_gallery_rows(View::Album, page);
         let cells = cards.into_iter().map(|row| self.tile(row, false));
         column![hero]
             .push_maybe((!c.code.is_empty()).then(|| self.album_coverage(c)))
@@ -3440,7 +3210,7 @@ impl App {
             .push(self.gallery(
                 cells,
                 count,
-                self.page,
+                page,
                 filters.active(),
                 "empty-collection-body",
             ))
@@ -4679,15 +4449,8 @@ impl App {
                 })
                 .collect();
         }
-        let (filters, copies) = match self.detail_back {
-            View::Collection => (&self.collection_filters, self.copies.as_slice()),
-            View::Deck => (
-                &self.deck_view.filters,
-                self.active_deck()
-                    .map_or(&[][..], |deck| deck.entries.as_slice()),
-            ),
-            _ => (&self.filters, self.copies.as_slice()),
-        };
+        let filters = &self.gallery_state(self.detail_back).filters;
+        let copies = self.gallery_entries(self.detail_back);
         let ids: HashSet<_> = c
             .printings
             .iter()
@@ -5733,7 +5496,7 @@ mod tests {
             )?;
         }
         let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
-        app.collection_filters.language = Some("en".into());
+        let _ = app.apply_gallery_filter(|filters| filters.language = Some("en".into()));
         let _ = app.update(Message::InspectCollection(
             "demo".into(),
             caller.to_string(),
@@ -5787,7 +5550,10 @@ mod tests {
             ("moon", "Paper Coin", "foil")
         );
         assert_eq!(app.detail_copies(set, printing)[0].language, "de");
-        assert_eq!(app.collection_filters.language.as_deref(), Some("en"));
+        assert_eq!(
+            app.collection_gallery.filters.language.as_deref(),
+            Some("en")
+        );
         Ok(())
     }
 
@@ -5833,7 +5599,7 @@ mod tests {
             },
         )?;
         let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
-        app.collection_filters.language = Some("en".into());
+        let _ = app.apply_gallery_filter(|filters| filters.language = Some("en".into()));
         let _ = app.update(Message::InspectCollection(
             catalog.code,
             "en-47a".into(),
@@ -5897,7 +5663,10 @@ mod tests {
             ("de", "nonfoil", 2)
         );
         assert_eq!(app.detail_back, View::Collection);
-        assert_eq!(app.collection_filters.language.as_deref(), Some("en"));
+        assert_eq!(
+            app.collection_gallery.filters.language.as_deref(),
+            Some("en")
+        );
         Ok(())
     }
 
@@ -7503,7 +7272,7 @@ mod tests {
             key: Some("en".into()),
             label: String::new(),
         }));
-        app.collection_page = 1;
+        app.collection_gallery.page = 1;
         input(&mut app, None, "Lamp")?;
         current(&app, "lamp", "foil");
 
@@ -7537,7 +7306,10 @@ mod tests {
         current(&app, "desk", "nonfoil");
         input(&mut app, None, "Back")?;
         assert_eq!(app.view, View::Collection);
-        assert_eq!(app.collection_filters.language.as_deref(), Some("en"));
+        assert_eq!(
+            app.collection_gallery.filters.language.as_deref(),
+            Some("en")
+        );
         assert_eq!(app.visible_gallery_rows(View::Collection, 1).0, 4);
 
         let _ = app.update(Message::OpenSavedSet("demo".into()));
@@ -7624,6 +7396,80 @@ mod tests {
         assert_eq!(visible(&app, 1), (2, vec![("en-122".into(), 3)]));
         let _ = app.update(Message::Search("47a".into()));
         assert_eq!(visible(&app, 1), (1, vec![("en-47a".into(), 2)]));
+        Ok(())
+    }
+
+    #[test]
+    fn detail_arrows_follow_repriced_gallery_without_reopening_it() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut writer = Store::open(&path)?;
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "lamp", "set": "demo", "number": "1", "name": "Lamp",
+                 "lang": "en", "finishes": ["nonfoil"], "marketplace_id": 1},
+                {"id": "bell", "set": "demo", "number": "2", "name": "Bell",
+                 "lang": "en", "finishes": ["nonfoil"], "marketplace_id": 2}
+            ]
+        }))?;
+        writer.cache_full_set(catalog.clone())?;
+        writer.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: ["lamp", "bell"]
+                    .map(|id| Entry {
+                        printing_id: id.into(),
+                        language: "en".into(),
+                        finish: "nonfoil".into(),
+                        quantity: 1,
+                    })
+                    .into(),
+            },
+        )?;
+        let guide = |date: &str, lamp, bell| sources::PriceSnapshot {
+            date: date.into(),
+            quotes: [(1, lamp), (2, bell)]
+                .map(|(id, cents)| sources::Quote {
+                    id,
+                    finish: "nonfoil",
+                    cents,
+                })
+                .into(),
+        };
+        writer.set_setting("price-sync", "on")?;
+        writer.save_prices(&guide("2026-01-01", 100, 200))?;
+
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let _ = app.update(Message::GallerySort(Choice {
+            key: GallerySort::PriceAsc,
+            label: String::new(),
+        }));
+        let _ = app.update(Message::InspectCollection(
+            "demo".into(),
+            "lamp".into(),
+            "nonfoil".into(),
+        ));
+        assert!(
+            app.detail_neighbors()
+                .is_some_and(|(prev, next)| prev.is_none() && next.is_some())
+        );
+
+        writer.save_prices(&guide("2026-01-02", 300, 200))?;
+        let _ = app.update(Message::Prices(
+            PriceSource::Cardmarket,
+            Ok(Some(PriceCheck::Saved {
+                prices: writer.prices()?,
+                changed: true,
+            })),
+        ));
+        assert!(
+            app.detail_neighbors()
+                .is_some_and(|(prev, next)| prev.is_some() && next.is_none())
+        );
+        let _ = app.update(Message::StepCard(CardStep::Previous));
+        assert_eq!(app.detail, "bell");
         Ok(())
     }
 
@@ -8994,8 +8840,8 @@ mod tests {
         let _ = app.update(click_summary_label(&app, &renderer, "Sleeveleaf")?);
         assert_eq!(app.view, View::Collection);
         assert_eq!(visible(&app), ["Bell", "Lantern"]);
-        assert_eq!(app.collection_sort, GallerySort::Name);
-        assert_eq!(app.collection_page, PAGE);
+        assert_eq!(app.collection_gallery.sort, GallerySort::Name);
+        assert_eq!(app.collection_gallery.page, PAGE);
 
         let _ = app.update(Message::Search("Bell".into()));
         assert_eq!(visible(&app), ["Bell"]);
@@ -9138,7 +8984,7 @@ mod tests {
         let _ = app.update(Message::Search("Paper".into()));
         for filter in [&red, &spells, &german] {
             let _ = app.update(Message::SummaryFilter(filter.clone()));
-            assert!(filter.is_selected(&app.collection_filters));
+            assert!(filter.is_selected(&app.collection_gallery.filters));
         }
         assert!(rows(&app).is_empty());
         let _ = app.update(Message::SummaryFilter(spells));
@@ -9150,12 +8996,12 @@ mod tests {
             BTreeMap::from([("fox".into(), 4), ("spark".into(), 1)])
         );
         let _ = app.update(Message::SummaryFilter(tokens.clone()));
-        assert!(!rare.is_selected(&app.collection_filters));
+        assert!(!rare.is_selected(&app.collection_gallery.filters));
         assert_eq!(rows(&app), BTreeMap::from([("token".into(), 2)]));
         let _ = app.update(Message::SummaryFilter(tokens));
         assert_eq!(rows(&app).len(), 3);
-        assert!(red.is_selected(&app.collection_filters));
-        assert_eq!(app.collection_filters.query, "Paper");
+        assert!(red.is_selected(&app.collection_gallery.filters));
+        assert_eq!(app.collection_gallery.filters.query, "Paper");
         assert_eq!(app.collection_summary.copies, 7);
 
         let _ = app.update(Message::OpenSavedSet(catalog.code.clone()));
@@ -9173,7 +9019,7 @@ mod tests {
         let _ = app.update(click(&app, "5")?);
         assert_eq!(app.active_deck().map(|deck| deck.deck.id), Some(id));
         assert_eq!(app.deck_cards().len(), 2);
-        assert!(!rare.is_selected(&app.collection_filters));
+        assert!(!rare.is_selected(&app.collection_gallery.filters));
         let _ = app.update(Message::SummaryFilter(rare));
         assert_eq!(app.deck_cards().len(), 3);
         Ok(())
@@ -9290,9 +9136,9 @@ mod tests {
         assert_eq!(app.view, View::Details);
         let _ = app.update(Message::View(app.detail_back));
         assert_eq!(visible(&app), [("demo".into(), 3)]);
-        assert_eq!(app.collection_filters.query, "Papierlaterne");
+        assert_eq!(app.collection_gallery.filters.query, "Papierlaterne");
         let _ = app.update(Message::ClearFilters);
-        assert_eq!(app.collection_set, None);
+        assert_eq!(app.collection_gallery.set, None);
         assert_eq!(visible(&app), [("moon".into(), 1), ("demo".into(), 3)]);
         let _ = app.update(Message::OpenSavedSet("demo".into()));
         assert_eq!(app.view, View::Album);
@@ -10098,7 +9944,7 @@ mod tests {
         }
         let _ = app.update(Message::BrowseArtist("CASEY BELL".into()));
         assert_eq!(app.view, View::Collection);
-        assert!(app.collection_filters.query.is_empty());
+        assert!(app.collection_gallery.filters.query.is_empty());
         let shown = |a: &App| {
             a.collection_cards()
                 .into_iter()
