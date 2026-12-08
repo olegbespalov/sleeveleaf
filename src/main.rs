@@ -1,6 +1,7 @@
 mod about_view;
 mod badge_picker;
 mod brand;
+mod card_art;
 mod card_rim;
 mod card_search;
 mod decks_view;
@@ -17,8 +18,9 @@ use fluent_bundle::FluentArgs;
 use iced::{
     Alignment, Color, Element, Length, Subscription, Task, Theme,
     widget::{
-        Column, Row, button, column, container, grid, image, mouse_area, pick_list, rich_text, row,
-        rule, scrollable, space, span, stack, text, text_editor, text_input, toggler, tooltip,
+        Column, Row, button, column, container, grid, image, mouse_area, opaque, pick_list,
+        rich_text, row, rule, scrollable, space, span, stack, text, text_editor, text_input,
+        toggler, tooltip,
     },
 };
 use sleeveleaf::{
@@ -499,7 +501,9 @@ enum Message {
     Inspect(String, String),
     InspectCollection(String, String, String),
     More,
-    Art(String, Result<Vec<u8>, String>),
+    Art(card_art::Event),
+    OpenCardZoom,
+    CloseCardZoom,
     Query(String),
     SubmitQuery,
     Choose(String),
@@ -610,9 +614,8 @@ struct App {
     summary: CollectionSummary,
     collection_summary: CollectionSummary,
     summary_icons: Icons,
-    art: HashMap<String, image::Handle>,
-    art_in_flight: HashSet<String>,
-    art_unavailable: HashSet<String>,
+    art: card_art::Cache,
+    card_zoom_open: bool,
     view: View,
     filters: Filters,
     collection_filters: Filters,
@@ -738,9 +741,8 @@ impl App {
             summary: CollectionSummary::default(),
             collection_summary: CollectionSummary::default(),
             summary_icons: Icons::new(appearance.dark(system_dark), &CARD_TYPES, &RARITIES),
-            art: HashMap::new(),
-            art_in_flight: HashSet::new(),
-            art_unavailable: HashSet::new(),
+            art: card_art::Cache::default(),
+            card_zoom_open: false,
             view: View::Collection,
             filters: Filters {
                 scope: Filter::Owned,
@@ -1070,7 +1072,11 @@ impl App {
     }
 
     fn load_art(&mut self) -> Task<Message> {
-        let printing_art = |p: &Printing| p.image.as_ref().map(|url| (p.id.clone(), url.clone()));
+        use card_art::{Request, Size};
+
+        // Schedule the quick-search thumbnails first, without allowing the
+        // offline palette to download any new artwork.
+        let mut targets = self.quick_search_art();
         let lookup_visible = self.refresh_review.is_none()
             && match self.view {
                 View::FindCard => true,
@@ -1078,11 +1084,11 @@ impl App {
                 View::Album => self.selected_catalog().is_none(),
                 _ => false,
             };
-        let targets = match self.view {
+        targets.extend(match self.view {
             _ if lookup_visible => self
                 .card_search
                 .preview_printings()
-                .filter_map(printing_art)
+                .filter_map(|(p, size)| Request::new(p, size, true))
                 .collect(),
             View::Collection | View::Deck | View::Album => {
                 let page = match self.view {
@@ -1093,39 +1099,18 @@ impl App {
                 self.visible_gallery_rows(self.view, page)
                     .1
                     .into_iter()
-                    .filter_map(|row| printing_art(row.printing))
+                    .filter_map(|row| Request::new(row.printing, Size::Gallery, true))
                     .collect::<Vec<_>>()
             }
             View::Details => self
                 .selected_catalog()
                 .and_then(|c| c.printing(&self.detail))
-                .and_then(printing_art)
+                .and_then(|p| Request::new(p, Size::Original, true))
                 .into_iter()
                 .collect(),
             _ => vec![],
-        };
-        let mut tasks = vec![];
-        for (id, url) in targets {
-            if self.art_in_flight.len() >= 5 {
-                break;
-            }
-            if self.art.contains_key(&id) || self.art_unavailable.contains(&id) {
-                continue;
-            }
-            if uuid::Uuid::parse_str(&id).is_err() || !self.art_in_flight.insert(id.clone()) {
-                continue;
-            }
-            let file = self.cache.join(format!("{id}.jpg"));
-            tasks.push(Task::perform(
-                async move {
-                    sources::fetch_image(url, file)
-                        .await
-                        .map_err(|e| e.to_string())
-                },
-                move |result| Message::Art(id, result),
-            ));
-        }
-        Task::batch(tasks)
+        });
+        self.art.load(&self.cache, targets)
     }
 
     fn schedule_prices(&mut self) -> Task<Message> {
@@ -1418,6 +1403,8 @@ impl App {
                 | Message::Tick
                 | Message::CheckInventory
                 | Message::QuickSearch(_)
+                | Message::OpenCardZoom
+                | Message::CloseCardZoom
         ) {
             self.gallery_projection.take();
         }
@@ -1611,6 +1598,7 @@ impl App {
                     let _ = self.update_deck(decks_view::Action::CancelEdit);
                 }
                 self.view = view;
+                self.card_zoom_open = false;
                 self.notice = None;
                 if view != View::Details {
                     self.detail_panel = DetailPanel::Closed;
@@ -1848,18 +1836,14 @@ impl App {
                 }
                 return self.load_art();
             }
-            Message::Art(id, bytes) => {
-                self.art_in_flight.remove(&id);
-                match bytes {
-                    Ok(bytes) => {
-                        self.art.insert(id, image::Handle::from_bytes(bytes));
-                    }
-                    Err(_) => {
-                        self.art_unavailable.insert(id);
-                    }
-                }
+            Message::Art(event) => {
+                self.art.complete(event);
                 return self.load_art();
             }
+            Message::OpenCardZoom => {
+                self.card_zoom_open = self.detail_zoom_art().is_some();
+            }
+            Message::CloseCardZoom => self.card_zoom_open = false,
             Message::Query(q) => {
                 self.draft_query = q;
                 self.find_candidates();
@@ -2246,6 +2230,7 @@ impl App {
         self.detail_language = language;
         self.detail_back = back;
         self.view = View::Details;
+        self.card_zoom_open = false;
         self.detail_panel = DetailPanel::Closed;
         self.show_all_related_printings = false;
         match self.read_detail_note() {
@@ -2458,7 +2443,13 @@ impl App {
     }
 
     fn desktop_view(&self) -> Element<'_, Message> {
-        desktop_shortcuts::wrap(self.view(), self.quick_search_overlay())
+        use desktop_shortcuts::Modal;
+
+        let overlay = self
+            .quick_search_overlay()
+            .map(|view| (Modal::QuickSearch, view))
+            .or_else(|| self.card_zoom_overlay().map(|view| (Modal::CardZoom, view)));
+        desktop_shortcuts::wrap(self.view(), overlay)
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -3368,7 +3359,15 @@ impl App {
         motion: card_rim::Motion,
         quantity: Option<u32>,
     ) -> Element<'_, Message> {
-        let art = self.art.get(&p.id);
+        let size = match motion {
+            card_rim::Motion::Hover => card_art::Size::Gallery,
+            card_rim::Motion::Continuous => card_art::Size::Original,
+        };
+        let art = self.art.get(&p.id, size).or_else(|| {
+            (size == card_art::Size::Original)
+                .then(|| self.art.get(&p.id, card_art::Size::Gallery))
+                .flatten()
+        });
         let rarity = p.non_token_rarity();
         card_rim::frame(rarity, finish, motion, height, art, |height| {
             let artwork: Element<'_, Message> = if let Some(image) = art {
@@ -4475,6 +4474,58 @@ impl App {
         Some((c, c.printing(&self.detail)?))
     }
 
+    fn detail_zoom_art(&self) -> Option<&image::Handle> {
+        if self.view != View::Details || self.refresh_review.is_some() {
+            return None;
+        }
+        let (_, printing) = self.detail_printing()?;
+        printing.image.as_ref()?;
+        self.art.get(&printing.id, card_art::Size::Original)
+    }
+
+    fn card_zoom_overlay(&self) -> Option<Element<'_, Message>> {
+        let handle = self
+            .card_zoom_open
+            .then(|| self.detail_zoom_art())
+            .flatten()?;
+        let (catalog, printing) = self.detail_printing()?;
+        let reference_caption = self
+            .detail_copies(catalog, printing)
+            .iter()
+            .any(|entry| entry.language != printing.lang)
+            .then(|| {
+                self.font
+                    .at(13.0, self.image_language_caption(printing))
+                    .color(Color::WHITE)
+            });
+        let backdrop = mouse_area(
+            container(space().width(Length::Fill).height(Length::Fill))
+                .style(|_| container::background(Color::BLACK.scale_alpha(0.78))),
+        )
+        .on_press(Message::CloseCardZoom);
+        let artwork = container(
+            column![]
+                .push_maybe(reference_caption)
+                .push(opaque(image(handle.clone())))
+                .spacing(6)
+                .align_x(Alignment::Center),
+        )
+        .padding(24)
+        .center(Length::Fill);
+        let close = container(self.action("close", Message::CloseCardZoom))
+            .padding(16)
+            .align_x(Alignment::End)
+            .width(Length::Fill);
+        Some(stack![backdrop, artwork, close].into())
+    }
+
+    fn image_language_caption(&self, printing: &Printing) -> String {
+        self.fmt(
+            "representative-image",
+            &[("language", self.l.language(&printing.lang))],
+        )
+    }
+
     fn read_detail_note(&self) -> anyhow::Result<Option<String>> {
         match self.db.as_ref().zip(self.detail_printing()) {
             Some((db, (c, card))) => db.card_note(&c.code, &card.number, &self.detail_finish),
@@ -4926,26 +4977,37 @@ impl App {
             .push_maybe(self.related_cards_view(p))
             .spacing(8)
             .width(Length::Fill);
-        let art = column![self.art_view(
+        let preview = self.art_view(
             p,
             370.0,
             &self.detail_finish,
             card_rim::Motion::Continuous,
-            None
-        )]
-        .push_maybe(self.art_credit(p))
-        .push_maybe(show_image_language.then(|| {
-            self.font.at(
-                12.0,
-                self.fmt(
-                    "representative-image",
-                    &[("language", self.l.language(&p.lang))],
-                ),
+            None,
+        );
+        let preview = if self.detail_zoom_art().is_some() {
+            tooltip(
+                button(preview)
+                    .style(button::text)
+                    .padding(0)
+                    .on_press(Message::OpenCardZoom),
+                self.font.at(13.0, self.l.t("enlarge-card-art")),
+                tooltip::Position::Bottom,
             )
-        }))
-        .spacing(7)
-        .width(270)
-        .align_x(Alignment::Center);
+            .style(container::bordered_box)
+            .padding(6)
+            .delay(Duration::from_millis(300))
+            .into()
+        } else {
+            preview
+        };
+        let art = column![preview]
+            .push_maybe(self.art_credit(p))
+            .push_maybe(
+                show_image_language.then(|| self.font.at(12.0, self.image_language_caption(p))),
+            )
+            .spacing(7)
+            .width(270)
+            .align_x(Alignment::Center);
         let mut details = stack![row![art, right].spacing(24)];
         if matches!(self.detail_panel, DetailPanel::Actions) {
             details =
@@ -6032,6 +6094,55 @@ mod tests {
     }
 
     #[test]
+    fn card_zoom_requires_the_original_and_stays_with_one_details_page() -> anyhow::Result<()> {
+        use card_art::{Key, Size};
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "lamp", "set": "demo", "number": "1", "name": "Paper Lantern",
+                 "lang": "en", "finishes": ["nonfoil"],
+                 "image": "https://cards.scryfall.io/example.jpg"},
+                {"id": "jar", "set": "demo", "number": "2", "name": "Rain Jar",
+                 "lang": "en", "finishes": ["nonfoil"]}
+            ]
+        }))?;
+        Store::open(&path)?.cache_full_set(catalog)?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), false);
+        let inspect =
+            |id: &str| Message::InspectCollection("demo".into(), id.into(), "nonfoil".into());
+        let _ = app.update(inspect("lamp"));
+        app.art.insert(
+            Key("lamp".into(), Size::Gallery),
+            image::Handle::from_rgba(1, 1, vec![0; 4]),
+        );
+        let _ = app.update(Message::OpenCardZoom);
+        assert!(app.card_zoom_overlay().is_none());
+
+        let original = image::Handle::from_rgba(2, 3, vec![0; 24]);
+        app.art
+            .insert(Key("lamp".into(), Size::Original), original.clone());
+        let _ = app.update(Message::OpenCardZoom);
+        assert!(app.card_zoom_overlay().is_some());
+        assert_eq!(
+            app.detail_zoom_art().map(image::Handle::id),
+            Some(original.id())
+        );
+        let _ = app.update(Message::CloseCardZoom);
+        assert!(app.card_zoom_overlay().is_none());
+        assert_eq!(app.view, View::Details);
+
+        let _ = app.update(Message::OpenCardZoom);
+        let _ = app.update(inspect("jar"));
+        let _ = app.update(Message::OpenCardZoom);
+        assert!(app.card_zoom_overlay().is_none());
+        let _ = app.update(inspect("lamp"));
+        assert!(app.card_zoom_overlay().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn gallery_copy_count_stays_in_the_artwork_corner() -> anyhow::Result<()> {
         use iced::advanced::{
             Shell, clipboard,
@@ -6054,7 +6165,7 @@ mod tests {
             .printing("lamp")
             .ok_or_else(|| anyhow::anyhow!("lamp"))?;
         app.art.insert(
-            "lamp".into(),
+            card_art::Key("lamp".into(), card_art::Size::Gallery),
             image::Handle::from_rgba(80, 120, vec![255; 80 * 120 * 4]),
         );
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(

@@ -8,23 +8,29 @@ use iced::{
 
 pub fn wrap<'a>(
     content: Element<'a, Message>,
-    palette: Option<Element<'a, Message>>,
+    overlay: Option<(Modal, Element<'a, Message>)>,
 ) -> Element<'a, Message> {
     // The top layer sees the shortcut before a focused input can insert its
     // punctuation or handle it as an editing command.
-    let open = palette.is_some();
+    let modal = overlay.as_ref().map(|(modal, _)| *modal);
     let mut layers = stack![Element::new(Background {
         content,
-        frozen: open
+        frozen: modal.is_some()
     })];
-    if let Some(palette) = palette {
-        layers = layers.push(palette);
+    if let Some((_, overlay)) = overlay {
+        layers = layers.push(overlay);
     }
-    layers.push(Element::new(Shortcuts { open })).into()
+    layers.push(Element::new(Shortcuts { modal })).into()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Modal {
+    QuickSearch,
+    CardZoom,
 }
 
 struct Shortcuts {
-    open: bool,
+    modal: Option<Modal>,
 }
 
 impl Widget<Message, Theme, Renderer> for Shortcuts {
@@ -59,7 +65,23 @@ impl Widget<Message, Theme, Renderer> for Shortcuts {
         shell: &mut Shell<'_, Message>,
         _: &Rectangle,
     ) {
-        if let Some(action) = quick_search_action(event, self.open) {
+        if self.modal == Some(Modal::CardZoom)
+            && let Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                repeat,
+                ..
+            }) = event
+            && modifiers.is_empty()
+            && matches!(key.as_ref(), Key::Named(key::Named::Escape))
+        {
+            if !repeat {
+                shell.publish(Message::CloseCardZoom);
+            }
+            shell.capture_event();
+        } else if let Some(action) =
+            quick_search_action(event, self.modal == Some(Modal::QuickSearch))
+        {
             if let Some(action) = action {
                 shell.publish(Message::QuickSearch(action));
             }
@@ -271,7 +293,7 @@ mod tests {
             Some("tiny-skia"),
         ))
         .ok_or_else(|| anyhow::anyhow!("could not initialize the software UI renderer"))?;
-        let focus_and_send = |open: bool, event| {
+        let focus_and_send = |modal: Option<Modal>, event| {
             let body = text_input("Underlying edit", "")
                 .id("background-test-edit")
                 .on_input(Message::Query)
@@ -279,7 +301,7 @@ mod tests {
             let bounds = Rectangle::with_size(Size::new(700.0, 500.0));
             let mut view = wrap(
                 body.into(),
-                open.then(|| iced::widget::space().width(Length::Fill).into()),
+                modal.map(|mode| (mode, iced::widget::space().width(Length::Fill).into())),
             );
             let mut tree = Tree::new(&view);
             let widget = view.as_widget_mut();
@@ -318,7 +340,7 @@ mod tests {
         };
         for value in ["k", "л"] {
             let messages = focus_and_send(
-                false,
+                None,
                 key(
                     Key::Character(value.into()),
                     key::Code::KeyK,
@@ -338,7 +360,7 @@ mod tests {
         for modifiers in [other_modifier, Modifiers::COMMAND | Modifiers::SHIFT] {
             assert!(
                 !focus_and_send(
-                    false,
+                    None,
                     key(Key::Character("k".into()), key::Code::KeyK, modifiers),
                 )
                 .iter()
@@ -353,11 +375,11 @@ mod tests {
             )
         };
         assert!(matches!(
-            focus_and_send(false, enter()).as_slice(),
+            focus_and_send(None, enter()).as_slice(),
             [Message::SubmitQuery]
         ));
         assert!(matches!(
-            focus_and_send(true, enter()).as_slice(),
+            focus_and_send(Some(Modal::QuickSearch), enter()).as_slice(),
             [Message::QuickSearch(Action::OpenSelected)]
         ));
         let escape = key(
@@ -366,8 +388,13 @@ mod tests {
             Modifiers::NONE,
         );
         assert!(matches!(
-            focus_and_send(true, escape).as_slice(),
+            focus_and_send(Some(Modal::QuickSearch), escape.clone()).as_slice(),
             [Message::QuickSearch(Action::Close)]
+        ));
+        assert!(focus_and_send(Some(Modal::CardZoom), enter()).is_empty());
+        assert!(matches!(
+            focus_and_send(Some(Modal::CardZoom), escape).as_slice(),
+            [Message::CloseCardZoom]
         ));
         Ok(())
     }

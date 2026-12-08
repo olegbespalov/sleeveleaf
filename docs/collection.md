@@ -111,6 +111,11 @@ reuses an unambiguous exact printing if it’s already cached. Otherwise it
 keeps only the details you entered. Loading the set later doesn’t guess which
 printing you own.
 
+Sleeveleaf saves originals as it displays cards. It also keeps smaller local
+previews for galleries and search results. Quick search shows thumbnails
+only for already cached art and never downloads images itself. If a printing
+has no saved image, you can still find and open the card.
+
 When you’re back online, use the refresh icon in card details to update one
 printing, or **Settings → Card data** to refresh saved printings in the open
 set. Refresh fills gaps and asks before replacing details that changed. It

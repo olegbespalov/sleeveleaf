@@ -17,7 +17,7 @@ flate2 = "1"
 httpdate = "1"
 iced = { version = "0.14", features = ["advanced", "canvas", "image", "tokio"] }
 if-addrs = "0.14"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 percent-encoding = "2"
 qrcode = { version = "0.14", default-features = false }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }

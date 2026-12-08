@@ -1,4 +1,6 @@
-use super::{App, Choice, Message, OptionalChild, View, brand, card_surface, printing_badges};
+use super::{
+    App, Choice, Message, OptionalChild, View, brand, card_art, card_surface, printing_badges,
+};
 use iced::{
     Alignment, ContentFit, Element, Length, Task,
     widget::{
@@ -575,10 +577,13 @@ impl App {
         .spacing(12)
         .width(Length::Fill)
         .max_width(305);
-        row![self.printing_preview(p, 224.0, 312.0), controls]
-            .spacing(18)
-            .wrap()
-            .into()
+        row![
+            self.printing_preview(p, card_art::Size::Original, 224.0, 312.0),
+            controls
+        ]
+        .spacing(18)
+        .wrap()
+        .into()
     }
 
     fn review_price(&self, selection: &Selection) -> Option<Element<'_, Message>> {
@@ -614,7 +619,7 @@ impl App {
                 .spacing(4);
         let result = button(
             row![
-                self.printing_preview(p, 66.0, 92.0),
+                self.printing_preview(p, card_art::Size::Thumb, 66.0, 92.0),
                 column![
                     row![self.font.text(p.display_name()).width(Length::Fill), badges]
                         .spacing(8)
@@ -640,9 +645,15 @@ impl App {
             .into()
     }
 
-    fn printing_preview(&self, p: &Printing, width: f32, height: f32) -> Element<'_, Message> {
+    fn printing_preview(
+        &self,
+        p: &Printing,
+        size: card_art::Size,
+        width: f32,
+        height: f32,
+    ) -> Element<'_, Message> {
         if p.image.is_some()
-            && let Some(handle) = self.art.get(&p.id)
+            && let Some(handle) = self.art.get(&p.id, size)
         {
             return image(handle.clone())
                 .width(width)
@@ -654,7 +665,7 @@ impl App {
             .width(width)
             .height(height)
             .style(container::rounded_box);
-        if p.image.is_none() || self.art_unavailable.contains(&p.id) {
+        if p.image.is_none() || self.art.unavailable(&p.id) {
             tooltip(
                 placeholder,
                 self.font.at(13.0, self.l.t("no-card-art")),
@@ -733,15 +744,19 @@ impl App {
 }
 
 impl CardSearch {
-    pub(super) fn preview_printings(&self) -> impl Iterator<Item = &Printing> {
-        self.selected.iter().map(|s| &s.card.printing).chain(
-            self.results
-                .iter()
-                .filter(|_| self.selected.is_none() && !self.busy)
-                .flat_map(|page| &page.cards)
-                .map(|card| &card.printing)
-                .filter(|p| self.visible_previews.contains(&p.id)),
-        )
+    pub(super) fn preview_printings(&self) -> impl Iterator<Item = (&Printing, card_art::Size)> {
+        self.selected
+            .iter()
+            .map(|s| (&s.card.printing, card_art::Size::Original))
+            .chain(
+                self.results
+                    .iter()
+                    .filter(|_| self.selected.is_none() && !self.busy)
+                    .flat_map(|page| &page.cards)
+                    .map(|card| &card.printing)
+                    .filter(|p| self.visible_previews.contains(&p.id))
+                    .map(|p| (p, card_art::Size::Thumb)),
+            )
     }
 
     fn can_search(&self) -> bool {
@@ -805,8 +820,12 @@ mod tests {
         printing.image = Some("https://cards.scryfall.io/example.jpg".into());
         let ink = [227, 41, 211, 255];
         app.art.insert(
-            printing.id.clone(),
+            card_art::Key(printing.id.clone(), card_art::Size::Thumb),
             image::Handle::from_rgba(63, 88, ink.repeat(63 * 88)),
+        );
+        app.art.insert(
+            card_art::Key(printing.id.clone(), card_art::Size::Original),
+            image::Handle::from_rgba(252, 352, ink.repeat(252 * 352)),
         );
         let id = printing.id.clone();
         let _ = app.update_card_search(Action::Query("Paper Lantern".into()));
@@ -910,7 +929,6 @@ mod tests {
                 has_more: false,
             }),
         ));
-        assert!(app.art_in_flight.is_empty());
         {
             let renderer = iced::futures::executor::block_on(iced::Renderer::new(
                 brand::BODY_FONT,
@@ -957,16 +975,20 @@ mod tests {
         for id in &ids[..6] {
             let _ = app.update_card_search(Action::PreviewVisible(id.clone(), true));
         }
-        assert_eq!(app.art_in_flight, ids[..5].iter().cloned().collect());
         let _ = app.update_card_search(Action::PreviewVisible(ids[5].clone(), false));
         for id in &ids[6..] {
             let _ = app.update_card_search(Action::PreviewVisible(id.clone(), true));
         }
-        let _ = app.update(Message::Art(ids[0].clone(), Ok(vec![])));
-        assert!(!app.art_in_flight.contains(&ids[5]));
-        assert!(app.art_in_flight.contains(&ids[6]));
-        let _ = app.update(Message::Art(ids[1].clone(), Err("offline".into())));
-        assert!(!app.art_in_flight.contains(&ids[7]));
+        let thumb = |i: usize| card_art::Key(ids[i].clone(), card_art::Size::Thumb);
+        for i in 0..7 {
+            let _ = app.update(Message::Art(card_art::Event::Local(thumb(i), None)));
+        }
+        assert_eq!(app.art.downloading, ids[..5].iter().cloned().collect());
+        let _ = app.update(Message::Art(card_art::Event::Download(thumb(0), None)));
+        assert!(!app.art.downloading.contains(&ids[5]));
+        assert!(app.art.downloading.contains(&ids[6]));
+        let _ = app.update(Message::Art(card_art::Event::Download(thumb(1), None)));
+        assert!(!app.art.downloading.contains(&ids[7]));
         let _ = app.update_card_search(Action::Select(ids[7].clone()));
         assert_eq!(
             app.card_search

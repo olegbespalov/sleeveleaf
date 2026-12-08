@@ -1,8 +1,9 @@
-use crate::{App, Message, View, brand, decks_view};
+use crate::{App, Message, View, brand, card_art, decks_view};
 use iced::{
     Alignment, Color, Element, Length, Task, Theme,
     widget::{
-        button, column, container, mouse_area, opaque, row, scrollable, space, stack, text_input,
+        button, column, container, image, mouse_area, opaque, row, scrollable, space, stack,
+        text_input,
     },
 };
 use sleeveleaf::{
@@ -148,6 +149,10 @@ impl Palette {
             .get(*self.results.get(index)?)
             .map(|item| item.target.clone())
     }
+
+    fn result_items(&self) -> impl Iterator<Item = &Item> {
+        self.results.iter().filter_map(|i| self.items.get(*i))
+    }
 }
 
 impl App {
@@ -202,11 +207,15 @@ impl App {
                 "etched" => "etched",
                 _ => "finish",
             });
-            let subtitle = if set_and_number.is_empty() {
+            let mut subtitle = if set_and_number.is_empty() {
                 finish_label
             } else {
                 format!("{set_and_number} · {finish_label}")
             };
+            if row.reference_art && row.printing.image.is_some() {
+                subtitle.push_str(" · ");
+                subtitle.push_str(&self.image_language_caption(row.printing));
+            }
             Some(Item {
                 title: row.display_name().into(),
                 subtitle,
@@ -236,16 +245,35 @@ impl App {
         }));
     }
 
+    pub(super) fn quick_search_art(&self) -> Vec<card_art::Request> {
+        if !self.quick_search.open {
+            return vec![];
+        }
+        self.quick_search
+            .result_items()
+            .filter_map(|item| {
+                let Target::Card { set, printing, .. } = &item.target else {
+                    return None;
+                };
+                let p = Self::find_set(&self.sets, set)?
+                    .catalog
+                    .printing(printing)?;
+                card_art::Request::new(p, card_art::Size::Thumb, false)
+            })
+            .collect()
+    }
+
     pub(super) fn update_quick_search(&mut self, action: Action) -> Task<Message> {
         let search = &mut self.quick_search;
         match action {
             Action::Toggle if !search.open => {
+                self.card_zoom_open = false;
                 search.open = true;
                 search.query.clear();
                 search.selected = 0;
                 search.blocked = false;
                 search.update_results();
-                iced::widget::operation::focus(INPUT)
+                Task::batch([iced::widget::operation::focus(INPUT), self.load_art()])
             }
             Action::Toggle | Action::Close => {
                 search.open = false;
@@ -257,7 +285,8 @@ impl App {
                 search.selected = 0;
                 search.blocked = false;
                 search.update_results();
-                search.highlight()
+                let highlight = search.highlight();
+                Task::batch([highlight, self.load_art()])
             }
             Action::Move(down) => {
                 search.selected = if down {
@@ -305,12 +334,8 @@ impl App {
             return None;
         }
         let mut results = column![];
-        for (index, item) in search
-            .results
-            .iter()
-            .filter_map(|i| search.items.get(*i))
-            .enumerate()
-        {
+        let row_height = self.font.scale(47.0).max(46.0);
+        for (index, item) in search.result_items().enumerate() {
             let mut details = column![
                 self.font
                     .text(item.title.as_str())
@@ -324,14 +349,29 @@ impl App {
                         .wrapping(iced::widget::text::Wrapping::None),
                 );
             }
-            let line = row![details, self.font.at(12.0, self.l.t(item.kind)),]
+            let mut line = row![];
+            if let Target::Card { printing, .. } = &item.target {
+                let thumb: Element<'_, Message> =
+                    match self.art.get(printing, card_art::Size::Thumb) {
+                        Some(handle) => image(handle.clone()).width(30).height(40).into(),
+                        None => container(space())
+                            .width(30)
+                            .height(40)
+                            .style(container::rounded_box)
+                            .into(),
+                    };
+                line = line.push(thumb);
+            }
+            let line = line
+                .push(details)
+                .push(self.font.at(12.0, self.l.t(item.kind)))
                 .align_y(Alignment::Center)
                 .spacing(12);
             results = results.push(
                 button(line)
                     .padding([3, 10])
                     .width(Length::Fill)
-                    .height(self.font.scale(47.0))
+                    .height(row_height)
                     .style(move |theme, status| {
                         if index == search.selected {
                             button::secondary(theme, status)
@@ -348,7 +388,7 @@ impl App {
                 .into()
         } else {
             container(scrollable(results).id(RESULTS).width(Length::Fill))
-                .max_height(self.font.scale(47.0) * 7.0)
+                .max_height(row_height * 7.0)
                 .width(Length::Fill)
                 .into()
         };

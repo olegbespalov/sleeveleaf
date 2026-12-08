@@ -38,6 +38,7 @@ manual-number = Коллекционный номер (необязательн�
 manual-save-error = Карта не сохранена. Проверьте название, код выпуска, язык и количество.
 manual-card-details = Добавлено вручную
 no-card-art = Нет изображения карты
+enlarge-card-art = Увеличить изображение карты
 printing-prev = Предыдущая страница
 printing-next = Следующая страница
 printing-quantity = Количество

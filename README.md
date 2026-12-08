@@ -47,6 +47,9 @@ desktop app to find an owned card finish, set, deck, or section. Search works
 offline and tolerates minor typos. For a specific card, try its set code
 followed by its collector number. Use the arrow keys to select a result,
 **Enter** to open it, or **Esc** to close.
+Card results show thumbnails when the artwork is already cached. Click the
+image in card details to enlarge it, then click outside it or press **Esc**
+to return.
 
 Go to **Settings → Appearance** to change the language, text size, or theme.
 See the [collection guide](docs/collection.md) for filters, notes,

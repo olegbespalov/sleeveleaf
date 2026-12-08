@@ -948,16 +948,13 @@ fn fill_missing_oracle_text(printings: &mut [Printing]) {
     }
 }
 
-pub async fn fetch_image(url: String, path: std::path::PathBuf) -> Result<Vec<u8>> {
+pub const CARD_IMAGE_BYTES: usize = 2_000_000;
+
+pub async fn download_card_image(url: String) -> Result<Vec<u8>> {
     let _parsed = Url::parse(&url)
         .ok()
         .filter(|u| trusted(u, "cards.scryfall.io"))
         .context("invalid image source")?;
-    if let Ok(bytes) = std::fs::read(&path)
-        && bytes.len() <= 2_000_000
-    {
-        return Ok(bytes);
-    }
     let response = client()?
         .get(url)
         .header("Accept", "image/*")
@@ -976,16 +973,7 @@ pub async fn fetch_image(url: String, path: std::path::PathBuf) -> Result<Vec<u8
             .is_some_and(|s| s.starts_with("image/")),
         "not an image"
     );
-    let bytes = read_bounded(response, 2_000_000).await?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!("{}.partial", uuid::Uuid::new_v4()));
-        std::fs::write(&tmp, &bytes)?;
-        if std::fs::rename(&tmp, path).is_err() {
-            let _ = std::fs::remove_file(tmp);
-        }
-    }
-    Ok(bytes)
+    read_bounded(response, CARD_IMAGE_BYTES).await
 }
 
 #[derive(Deserialize)]

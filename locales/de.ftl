@@ -38,6 +38,7 @@ manual-number = Sammlernummer (optional)
 manual-save-error = Die Karte wurde nicht gespeichert. Prüfe Name, Editionscode, Sprache und Anzahl.
 manual-card-details = Manuell erfasst
 no-card-art = Kein Kartenbild
+enlarge-card-art = Kartenbild vergrößern
 printing-prev = Vorherige Seite
 printing-next = Nächste Seite
 printing-quantity = Anzahl

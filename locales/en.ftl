@@ -38,6 +38,7 @@ manual-number = Collector number (optional)
 manual-save-error = The card was not saved. Check the name, set code, language, and quantity.
 manual-card-details = Entered manually
 no-card-art = No card image
+enlarge-card-art = Enlarge card image
 printing-prev = Previous page
 printing-next = Next page
 printing-quantity = Quantity
