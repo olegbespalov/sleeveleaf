@@ -87,6 +87,11 @@ text is separate from the language of your copy. Known rules symbols appear
 inline, like on a card. Saved classification and printing traits remain
 available through [MCP](mcp-reference.md#printing-metadata).
 
+In details for a multi-face card, each face gets its own name, mana cost,
+type line, and Oracle rules when those fields are saved. The faces are
+shown together. The artwork, price, and copy controls still belong to
+the whole printing.
+
 **Related in your collection** appears when you own another printing of the
 same card or a linked card, such as a token or a pair that melds. It looks
 across your whole collection, even when you opened the card from a deck or

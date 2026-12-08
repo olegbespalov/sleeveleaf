@@ -7,6 +7,7 @@ mod card_search;
 mod decks_view;
 mod desktop_settings;
 mod desktop_shortcuts;
+mod gallery_title;
 #[cfg(target_os = "linux")]
 mod link_activation;
 mod oracle_text;
@@ -30,8 +31,8 @@ use sleeveleaf::{
     },
     catalog::{
         ArtistCredit, Batch, CardColor, CardType, Catalog, ClassifiedFace, CollectionSummary,
-        Entry, GalleryMetadata, ManualFinish, PrintTreatment, Printing, Rarity, language_key,
-        normalize,
+        Entry, GalleryMetadata, ManualFinish, OracleSection, PrintTreatment, Printing, Rarity,
+        language_key, normalize,
     },
     decks::{self, DeckContents},
     deep_link::DeepLink,
@@ -3476,10 +3477,7 @@ impl App {
             .center(Length::Fill)
             .into()
         } else {
-            let gallery = grid(cells)
-                .fluid(218)
-                .spacing(15)
-                .height(iced::widget::grid::Sizing::AspectRatio(0.58));
+            let gallery = grid(cells).fluid(218).spacing(15).height(Length::Shrink);
             scrollable(
                 column![gallery]
                     .push_maybe((count > page).then(|| self.action("more", Message::More)))
@@ -3582,26 +3580,32 @@ impl App {
             reference_art,
             ..
         } = card;
-        let mut heading = row![
-            self.font
-                .text(name)
-                .font(brand::TITLE_FONT)
-                .line_height(1.15)
-                .width(Length::Fill)
-        ]
-        .spacing(6)
-        .width(Length::Fill);
-        if let Some(cost) = self.mana_cost_view(p) {
-            heading = heading.push(container(cost).max_width(78).padding(iced::padding::top(2)));
-        }
-        let heading = container(row![space().height(37), heading])
-            .padding([5, 7])
-            .width(Length::Fill)
-            .style(|theme| {
-                let mut style = container::rounded_box(theme);
-                style.border.radius = 6.0.into();
-                style
-            });
+        // Prefer a complete set of face names to guessing which face an unpaired
+        // localized name refers to.
+        let localized = name.split(" // ");
+        let canonical = p.name.split(" // ");
+        let names = if localized.clone().count() < canonical.clone().count() {
+            canonical
+        } else {
+            localized
+        };
+        let raw_costs = p.mana_costs.as_deref().unwrap_or_default();
+        // Preserve empty costs in order so a back-only cost stays on the back.
+        let costs = if raw_costs.len() == names.clone().count() {
+            raw_costs
+        } else {
+            &[]
+        };
+        let faces = names
+            .enumerate()
+            .map(|(index, name)| {
+                let cost = costs.get(index).map_or("", |cost| cost.trim());
+                (name, cost, tile_mana_width(cost))
+            })
+            .collect();
+        let heading = gallery_title::view(faces, self.font, |cost, width| {
+            self.tile_mana_cost(cost, width)
+        });
         let art = self.art_view(p, TILE_ART_HEIGHT, finish, card_rim::Motion::Hover, Some(n));
         let tabs: Vec<_> = gallery_badges(p, finish).collect();
         let art_with_tabs = if tabs.is_empty() {
@@ -3624,12 +3628,7 @@ impl App {
             .push_maybe(quote.map(|(cents, date)| self.tile_price(cents, date)))
             .push_maybe(reference_art.then(|| self.font.at(12.0, self.l.t("tile-reference-art"))))
             .spacing(2);
-        // Fit the art after laying out the heading and captions so a narrow
-        // tile with a wrapped name cannot hide the price or artwork label.
-        let art_with_tabs = container(art_with_tabs)
-            .center_x(Length::Fill)
-            .height(Length::Fill)
-            .max_height(TILE_ART_HEIGHT);
+        let art_with_tabs = container(art_with_tabs).center_x(Length::Fill);
         let view = column![heading, art_with_tabs]
             .push_maybe((collection || quote.is_some() || reference_art).then_some(captions))
             .spacing(5);
@@ -3693,74 +3692,99 @@ impl App {
     }
 
     fn mana_cost_view<'a>(&'a self, p: &'a Printing) -> Option<Element<'a, Message>> {
-        let costs: Vec<_> = p
-            .mana_costs
-            .as_ref()?
-            .iter()
-            .map(|cost| cost.trim())
-            .filter(|cost| !cost.is_empty())
-            .collect();
+        let costs = saved_face_costs(p);
         if costs.is_empty() {
             return None;
         }
-        let rows = costs.iter().enumerate().map(|(i, &cost)| {
-            let mut chips = Row::new().align_y(Alignment::Center).spacing(2);
-            if i > 0 {
-                chips = chips.push(self.font.at(11.0, "//"));
-            }
-            for symbol in cost
-                .strip_prefix('{')
-                .and_then(|cost| cost.strip_suffix('}'))
-                .unwrap_or(cost)
-                .split("}{")
-            {
-                if let Some(icon) = SymbolIcon::from_mana_code(symbol) {
-                    chips = chips.push(image(self.summary_icons.symbol(icon)).width(14).height(14));
-                } else {
-                    chips = chips.push(
-                        container(
-                            self.font
-                                .at(11.0, symbol)
-                                .font(brand::TITLE_FONT)
-                                .line_height(1.0),
-                        )
-                        .width(if symbol.len() == 1 {
-                            Length::Fixed(14.0)
-                        } else {
-                            Length::Shrink
-                        })
-                        .height(14)
-                        .padding([0, 3])
-                        .align_x(Alignment::Center)
-                        .align_y(Alignment::Center)
-                        .style(mana_chip),
-                    );
-                }
-            }
-            chips
-                .wrap()
-                .align_x(iced::alignment::Horizontal::Right)
-                .into()
-        });
+        let rows = costs
+            .iter()
+            .enumerate()
+            .map(|(i, &cost)| self.mana_cost_symbols(cost, 14.0, i > 0));
         Some(
-            tooltip(
+            self.mana_tooltip(
                 Column::with_children(rows)
                     .align_x(Alignment::End)
-                    .spacing(2),
-                column![
-                    self.font
-                        .at(13.0, self.l.t("detail-mana-cost"))
-                        .font(brand::TITLE_FONT),
-                    self.font.at(13.0, costs.join(" // ")),
-                ],
-                tooltip::Position::Bottom,
-            )
-            .gap(5)
-            .padding(7)
-            .delay(Duration::from_millis(220))
-            .style(container::bordered_box)
-            .into(),
+                    .spacing(2)
+                    .into(),
+                costs.join(" // "),
+            ),
         )
+    }
+
+    fn tile_mana_cost<'a>(&'a self, cost: &'a str, width: f32) -> Element<'a, Message> {
+        let nominal = tile_mana_width(cost);
+        let side = (14.0 * width / nominal.max(1.0)).clamp(9.0, 14.0);
+        container(self.mana_tooltip(self.mana_cost_symbols(cost, side, false), cost.to_owned()))
+            .align_right(width)
+            .clip(true)
+            .into()
+    }
+
+    fn mana_cost_symbols<'a>(
+        &'a self,
+        cost: &'a str,
+        side: f32,
+        separator_before: bool,
+    ) -> Element<'a, Message> {
+        let mut chips = Row::new().align_y(Alignment::Center).spacing(2);
+        if separator_before {
+            chips = chips.push(self.font.at(11.0, "//"));
+        }
+        for symbol in mana_symbols(cost) {
+            chips = chips.push(self.mana_symbol(symbol, side));
+        }
+        chips
+            .wrap()
+            .align_x(iced::alignment::Horizontal::Right)
+            .into()
+    }
+
+    fn mana_symbol<'a>(&'a self, symbol: &'a str, side: f32) -> Element<'a, Message> {
+        if let Some(icon) = SymbolIcon::from_mana_code(symbol) {
+            return image(self.summary_icons.symbol(icon))
+                .width(side)
+                .height(side)
+                .into();
+        }
+        container(
+            self.font
+                .at(11.0 * side / 14.0, symbol)
+                .font(brand::TITLE_FONT)
+                .line_height(1.0),
+        )
+        .width(if symbol.len() == 1 {
+            Length::Fixed(side)
+        } else {
+            Length::Shrink
+        })
+        .height(side)
+        .padding([0, 3])
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(mana_chip)
+        .into()
+    }
+
+    fn mana_tooltip<'a>(
+        &'a self,
+        chips: Element<'a, Message>,
+        costs: String,
+    ) -> Element<'a, Message> {
+        tooltip(
+            chips,
+            column![
+                self.font
+                    .at(13.0, self.l.t("detail-mana-cost"))
+                    .font(brand::TITLE_FONT),
+                self.font.at(13.0, costs),
+            ],
+            tooltip::Position::Bottom,
+        )
+        .gap(5)
+        .padding(7)
+        .delay(Duration::from_millis(220))
+        .style(container::bordered_box)
+        .into()
     }
 
     fn badge(&self, badge: Badge, label: &str) -> Element<'_, Message> {
@@ -4470,20 +4494,7 @@ impl App {
             Some([]) => header.push(self.font.at(14.0, self.l.t("oracle-empty"))),
             Some(sections) => {
                 let contents = sections.iter().fold(header, |c, section| {
-                    let body = Column::new()
-                        .push_maybe(
-                            section
-                                .heading
-                                .as_ref()
-                                .map(|name| self.font.at(15.0, name)),
-                        )
-                        .push(oracle_text::view(
-                            &section.text,
-                            &self.summary_icons,
-                            self.font,
-                        ))
-                        .spacing(4);
-                    c.push(body)
+                    c.push(self.oracle_section_view(section))
                 });
                 contents.push(self.font.at(12.0, self.l.t("oracle-source")))
             }
@@ -4493,6 +4504,126 @@ impl App {
             .width(Length::Fill)
             .style(container::rounded_box)
             .into()
+    }
+
+    fn oracle_section_view<'a>(&'a self, section: &'a OracleSection) -> Element<'a, Message> {
+        Column::new()
+            .push_maybe(
+                section
+                    .heading
+                    .as_ref()
+                    .map(|name| self.font.at(15.0, name)),
+            )
+            .push(oracle_text::view(
+                &section.text,
+                &self.summary_icons,
+                self.font,
+            ))
+            .spacing(4)
+            .into()
+    }
+
+    fn face_rules_view<'a>(
+        &'a self,
+        p: &'a Printing,
+        name: &'a str,
+    ) -> Option<Element<'a, Message>> {
+        let canonical: Vec<_> = p.name.split(" // ").collect();
+        if canonical.len() < 2 {
+            return None;
+        }
+        let printed: Vec<_> = name.split(" // ").collect();
+        let names = if printed.len() == canonical.len() {
+            &printed
+        } else {
+            &canonical
+        };
+        let costs = p
+            .mana_costs
+            .as_deref()
+            .filter(|costs| costs.len() == canonical.len());
+        let types = p.classification.faces.as_deref().unwrap_or_default();
+        let ordered_types =
+            types.len() == canonical.len() && types.iter().all(|face| face.name.is_none());
+
+        // The cache omits empty Oracle sections. Match by canonical name, not position.
+        // Keep unnamed or ambiguous text visible once without assigning it to the wrong face.
+        let mut rules = vec![Vec::new(); canonical.len()];
+        let mut shared = Vec::new();
+        for section in p.oracle_text.as_deref().unwrap_or_default() {
+            if let Some(face_rules) = section
+                .heading
+                .as_deref()
+                .and_then(|name| face_index(&canonical, name))
+                .and_then(|index| rules.get_mut(index))
+            {
+                face_rules.push(section);
+            } else {
+                shared.push(section);
+            }
+        }
+
+        let mut view = column![self.font.at(13.0, self.l.t("oracle-heading"))].spacing(8);
+        for (index, ((&name, &canonical_name), sections)) in
+            names.iter().zip(&canonical).zip(rules).enumerate()
+        {
+            let cost = costs
+                .and_then(|costs| costs.get(index))
+                .map(|cost| cost.trim())
+                .filter(|cost| !cost.is_empty());
+            let type_line = if ordered_types {
+                types.get(index)
+            } else if face_index(&canonical, canonical_name) == Some(index) {
+                let mut matching = types
+                    .iter()
+                    .filter(|face| face.name.as_deref() == Some(canonical_name));
+                matching.next().filter(|_| matching.next().is_none())
+            } else {
+                None
+            }
+            .and_then(|face| face.types.as_ref())
+            .map(|types| types.type_line.as_str());
+            let mut heading = row![
+                self.font
+                    .at(23.0, name)
+                    .font(brand::TITLE_FONT)
+                    .shaping(text::Shaping::Advanced)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .width(Length::Fill)
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if let Some(cost) = cost {
+                let mana =
+                    self.mana_tooltip(self.mana_cost_symbols(cost, 14.0, false), cost.to_owned());
+                heading = heading.push(container(mana).max_width(150));
+            }
+            let mut face = column![heading]
+                .push_maybe(type_line.map(|line| self.font.at(14.0, line)))
+                .spacing(5);
+            for section in sections {
+                face = face.push(oracle_text::view(
+                    &section.text,
+                    &self.summary_icons,
+                    self.font,
+                ));
+            }
+            view = view.push(
+                container(face)
+                    .padding([10, 14])
+                    .width(Length::Fill)
+                    .style(container::rounded_box),
+            );
+        }
+        for section in shared {
+            view = view.push(self.oracle_section_view(section));
+        }
+        let footer = match p.oracle_text.as_deref() {
+            None => self.font.at(14.0, self.l.t("oracle-not-cached")),
+            Some([]) => self.font.at(14.0, self.l.t("oracle-empty")),
+            Some(_) => self.font.at(12.0, self.l.t("oracle-source")),
+        };
+        Some(view.push(footer).into())
     }
 
     fn art_credit(&self, p: &Printing) -> Option<Element<'_, Message>> {
@@ -5135,17 +5266,27 @@ impl App {
         } else {
             p.display_name()
         };
-        let mut title = row![
+        let caption_language = if copies.is_empty() {
+            Some(p.lang.as_str())
+        } else {
+            single_language
+        };
+        let caption = || self.detail_caption(c, p, caption_language);
+        let faces = self.face_rules_view(p, name);
+        let is_split = faces.is_some();
+        let heading: Element<'_, Message> = if is_split {
+            container(caption()).width(Length::Fill).into()
+        } else {
             self.font
                 .text(name)
                 .font(brand::TITLE_FONT)
                 .shaping(text::Shaping::Advanced)
                 .size(self.font.scale(30.0))
                 .width(Length::Fill)
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-        if let Some(cost) = self.mana_cost_view(p) {
+                .into()
+        };
+        let mut title = row![heading].spacing(10).align_y(Alignment::Center);
+        if !is_split && let Some(cost) = self.mana_cost_view(p) {
             title = title.push(container(cost).max_width(150));
         }
         if !p.is_manual()
@@ -5156,12 +5297,8 @@ impl App {
         if matches!(self.detail_panel, DetailPanel::Closed) || self.detail_panel.is_menu() {
             title = title.push(self.card_actions_button());
         }
-        let caption_language = if copies.is_empty() {
-            Some(p.lang.as_str())
-        } else {
-            single_language
-        };
-        let right = column![title, self.detail_caption(c, p, caption_language)]
+        let right = column![title]
+            .push_maybe((!is_split).then(caption))
             .push_maybe(
                 p.is_manual()
                     .then(|| self.font.at(13.0, self.l.t("manual-card-details"))),
@@ -5174,7 +5311,7 @@ impl App {
                     || by_number.contains_key(p.number.as_str()))
                 .then(|| tags.wrap()),
             )
-            .push(self.oracle_view(p))
+            .push(faces.unwrap_or_else(|| self.oracle_view(p)))
             .push_maybe(self.detail_note_editor())
             .push_maybe(
                 self.detail_price(p)
@@ -5280,6 +5417,45 @@ fn mana_chip(theme: &Theme) -> container::Style {
         border: iced::border::rounded(7),
         ..Default::default()
     }
+}
+
+fn saved_face_costs(p: &Printing) -> Vec<&str> {
+    p.mana_costs
+        .iter()
+        .flatten()
+        .map(|cost| cost.trim())
+        .filter(|cost| !cost.is_empty())
+        .collect()
+}
+
+fn face_index(names: &[&str], name: &str) -> Option<usize> {
+    let mut matching = names
+        .iter()
+        .enumerate()
+        .filter(|&(_, candidate)| *candidate == name);
+    let (index, _) = matching.next()?;
+    matching.next().is_none().then_some(index)
+}
+
+fn mana_symbols(cost: &str) -> impl Iterator<Item = &str> {
+    cost.strip_prefix('{')
+        .and_then(|cost| cost.strip_suffix('}'))
+        .unwrap_or(cost)
+        .split("}{")
+}
+
+fn tile_mana_width(cost: &str) -> f32 {
+    if cost.is_empty() {
+        return 0.0;
+    }
+    let widths = mana_symbols(cost).map(|symbol| {
+        if symbol.len() > 1 && SymbolIcon::from_mana_code(symbol).is_none() {
+            22.0
+        } else {
+            16.0
+        }
+    });
+    widths.sum::<f32>() - 2.0
 }
 
 fn card_surface(theme: &Theme, status: button::Status) -> button::Style {
@@ -6654,7 +6830,108 @@ mod tests {
     }
 
     #[test]
-    fn gallery_title_shows_cost_symbols_only_when_the_card_has_a_cost() -> anyhow::Result<()> {
+    fn card_details_group_each_named_face_with_its_own_mana_type_and_rules() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::{
+            Size,
+            advanced::{
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [{
+                "id": "split", "set": "demo", "number": "12",
+                "name": "Lantern Keeper // Light the Path", "printed_name": "Laternenwart // Weglicht",
+                "lang": "de", "finishes": ["nonfoil"], "mana_costs": ["{2}{W}", "{1}{R}"],
+                "oracle_text": [
+                    {"heading": "Light the Path", "text": "Light the empty road."},
+                    {"text": "A shared rule."},
+                    {"heading": "Lantern Keeper", "text": "Make a paper lantern."}
+                ],
+                "classification": {"faces": [
+                    {"name": "Light the Path", "types": {"type_line": "Instant — Adventure", "supertypes": [], "subtypes": ["Adventure"]}},
+                    {"name": "Lantern Keeper", "types": {"type_line": "Creature — Wizard", "supertypes": [], "subtypes": ["Wizard"]}}
+                ]}
+            }]
+        }))?;
+        let mut store = Store::open(&path)?;
+        store.cache_full_set(catalog.clone())?;
+        store.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: vec![Entry {
+                    printing_id: "split".into(),
+                    language: "de".into(),
+                    finish: "nonfoil".into(),
+                    quantity: 3,
+                }],
+            },
+        )?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let _ = app.update(Message::InspectCollection(
+            catalog.code,
+            "split".into(),
+            "nonfoil".into(),
+        ));
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let mut detail = app.details();
+        let mut tree = Tree::new(detail.as_widget());
+        let widget = detail.as_widget_mut();
+        let node = widget.layout(
+            &mut tree,
+            &renderer,
+            &Limits::new(Size::ZERO, Size::new(1080.0, 800.0)),
+        );
+        let mut visible = VisibleText::default();
+        widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
+
+        let bounds = |label| {
+            visible
+                .0
+                .get(label)
+                .with_context(|| format!("missing {label}"))
+        };
+        let mut prior = 0.0;
+        for label in [
+            "Laternenwart",
+            "Creature — Wizard",
+            "Make a paper lantern.",
+            "Weglicht",
+            "Instant — Adventure",
+            "Light the empty road.",
+            "A shared rule.",
+        ] {
+            let current = bounds(label)?.y;
+            assert!(current > prior, "{label} is out of order");
+            prior = current;
+        }
+        for (face, cost) in [("Laternenwart", "2"), ("Weglicht", "1")] {
+            let (face, cost) = (bounds(face)?, bounds(cost)?);
+            assert!(
+                cost.x >= face.x + face.width && cost.y >= face.y && cost.y < face.y + face.height
+            );
+        }
+        assert!(visible.0.contains_key(&app.count(3)));
+        assert!(!visible.0.contains_key("Laternenwart // Weglicht"));
+        assert!(!visible.0.contains_key("//"));
+        Ok(())
+    }
+
+    #[test]
+    fn gallery_mana_is_right_aligned_by_face_without_empty_lines() -> anyhow::Result<()> {
+        use anyhow::Context;
         use iced::Size;
         use iced::advanced::{
             layout::{Layout, Limits},
@@ -6666,20 +6943,25 @@ mod tests {
         let (app, _) = App::open_at(tmp.path().join("copies.db"), tmp.path().join("art"), true);
         let catalog: Catalog = serde_json::from_value(serde_json::json!({
             "code": "demo", "name": "Paper Garden", "printings": [
-                {"id": "p", "set": "demo", "number": "1", "name": "Lantern",
-                 "lang": "en", "finishes": ["etched"], "rarity": "rare",
+                {"id": "long-cost", "set": "demo", "number": "1", "name": "Gedankenlaterne",
+                 "lang": "en", "finishes": ["nonfoil"],
                  "card_types": ["artifact", "creature"], "colors": ["red", "blue"],
-                 "mana_costs": ["{X}{R}{U/P}", "{0}"]},
+                 "mana_costs": ["{X}{R}{U/P}{G}{B}{U}{G}{W}{W}{G}{G}{G}{10}"]},
                 {"id": "split", "set": "demo", "number": "2",
-                 "name": "Storm Journal // Sudden Discovery",
-                 "lang": "en", "finishes": ["nonfoil"], "rarity": "rare",
+                 "name": "Storm Journal // Discovery",
+                 "lang": "en", "finishes": ["nonfoil"],
                  "image": "https://cards.scryfall.io/example.jpg",
                  "mana_costs": ["{X}{R}{U/P}", "{0}"]},
                 {"id": "land", "set": "demo", "number": "3", "name": "Hill",
                  "lang": "en", "finishes": ["nonfoil"], "card_types": ["land"],
                  "mana_costs": [""]},
                 {"id": "manual", "set": "demo", "number": "4", "name": "Found Card",
-                 "lang": "en", "finishes": ["nonfoil"]}
+                 "lang": "en", "finishes": ["nonfoil"]},
+                {"id": "back-only", "set": "demo", "number": "5", "name": "Lantern // Beacon",
+                 "printed_name": "Laterne", "lang": "de", "finishes": ["nonfoil"],
+                 "mana_costs": ["", "{7}"]},
+                {"id": "single", "set": "demo", "number": "6", "name": "Marsh Archive",
+                 "lang": "en", "finishes": ["nonfoil"], "mana_costs": ["{2}"]}
             ]
         }))?;
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
@@ -6714,23 +6996,65 @@ mod tests {
             let mut visible = VisibleText::default();
             widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
 
-            assert!(!visible.0.contains_key("U/P"));
-            for symbol in ["X", "//", "0"] {
-                let position = visible.0.get(symbol);
-                assert_eq!(position.is_some(), printing.id == "p" || wrap, "{symbol}");
-                if let Some(position) = position {
-                    let name = visible
+            let bounds = |label| {
+                visible
+                    .0
+                    .get(label)
+                    .with_context(|| format!("missing {label}"))
+            };
+            let art = bounds("3")?;
+            assert!(!visible.0.contains_key("//"));
+            let same_line = |title, symbol| -> anyhow::Result<()> {
+                let (title, symbol) = (bounds(title)?, bounds(symbol)?);
+                assert!(symbol.x >= title.x + title.width);
+                assert!(title.y <= symbol.y && symbol.y + symbol.height <= title.y + title.height);
+                Ok(())
+            };
+            let right_edge = |symbol| -> anyhow::Result<()> {
+                let symbol = bounds(symbol)?;
+                let inset = node.bounds().width - (symbol.x + symbol.width);
+                assert!(
+                    (10.0..19.0).contains(&inset),
+                    "expected right edge, inset: {inset}"
+                );
+                Ok(())
+            };
+            match printing.id.as_str() {
+                "long-cost" => {
+                    let (label, title) = visible
                         .0
-                        .get(&printing.name)
-                        .ok_or_else(|| anyhow::anyhow!("missing title"))?;
-                    let art = visible
-                        .0
-                        .get("3")
-                        .ok_or_else(|| anyhow::anyhow!("missing copy badge"))?;
-                    assert!(
-                        position.x > name.x + name.width && position.y < art.y,
-                        "{symbol} at {position:?}"
-                    );
+                        .iter()
+                        .find(|(label, _)| label.starts_with("Gedank"))
+                        .context("missing long title")?;
+                    assert!(label.ends_with('…'));
+                    let (first, last) = (bounds("X")?, bounds("10")?);
+                    assert!(first.x >= title.x + title.width && last.x >= title.x + title.width);
+                    assert!(last.y > first.y && last.y + last.height < art.y);
+                    right_edge("10")?;
+                    assert!(!visible.0.contains_key("U/P"));
+                }
+                "single" => {
+                    same_line(&printing.name, "2")?;
+                    right_edge("2")?;
+                    let title = bounds(&printing.name)?;
+                    assert!(art.y - (title.y + title.height) < title.height);
+                }
+                "split" => {
+                    same_line("Storm Journal", "X")?;
+                    same_line("Discovery", "0")?;
+                    right_edge("0")?;
+                    assert!(bounds("Storm Journal")?.y < bounds("Discovery")?.y);
+                    assert!(!visible.0.contains_key(&printing.name));
+                }
+                "back-only" => {
+                    same_line("Beacon", "7")?;
+                    right_edge("7")?;
+                    assert!(bounds("Lantern")?.y < bounds("7")?.y);
+                }
+                _ => {
+                    let title = bounds(&printing.name)?;
+                    assert!(!visible.0.contains_key("0"));
+                    assert!(art.y - (title.y + title.height) < title.height);
                 }
             }
             if wrap {
