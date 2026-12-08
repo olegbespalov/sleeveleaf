@@ -108,7 +108,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn long_localized_names_shorten_to_the_available_lines() {
+    fn long_localized_names_shorten_to_the_available_lines() -> anyhow::Result<()> {
+        // Other GUI tests load the same font into Iced's shared font system.
+        // Use the bundled metrics from the first measurement regardless of test order.
+        iced::advanced::graphics::text::font_system()
+            .write()
+            .map_err(|_| anyhow::anyhow!("could not load the bundled test font"))?
+            .load_font(brand::TITLE_FONT_BYTES.into());
         let size = Pixels(20.0);
         let name = "Страж сада у далёкой лесной реки";
         let fit = |name: &str, width, lines| {
@@ -132,5 +138,6 @@ mod tests {
         let shortened = fit(compound, 135.0, 2.0);
         assert!(shortened.ends_with('…') && compound.starts_with(shortened.trim_end_matches('…')));
         assert_eq!(shortened, fit(compound, 135.0, 1.0));
+        Ok(())
     }
 }
