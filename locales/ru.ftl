@@ -1,4 +1,5 @@
 app-name = Sleeveleaf
+collection-home = Открыть коллекцию без фильтров
 collection = Коллекция
 sets = Выпуски
 decks = Колоды

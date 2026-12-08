@@ -1,4 +1,5 @@
 app-name = Sleeveleaf
+collection-home = Open collection without filters
 collection = Collection
 sets = Sets
 decks = Decks

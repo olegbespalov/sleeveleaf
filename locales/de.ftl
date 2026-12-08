@@ -1,4 +1,5 @@
 app-name = Sleeveleaf
+collection-home = Sammlung ohne Filter öffnen
 collection = Sammlung
 sets = Editionen
 decks = Decks

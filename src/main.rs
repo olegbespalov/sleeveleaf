@@ -507,6 +507,7 @@ enum Message {
     FactionLabel(String),
     SaveFaction,
     View(View),
+    CollectionHome,
     Inspect(String, String),
     InspectCollection(String, String, String),
     StepCard(CardStep),
@@ -568,6 +569,11 @@ impl std::fmt::Debug for View {
 struct RefreshReview {
     fetched: Catalog,
     conflicts: Vec<DetailConflict>,
+}
+
+enum DraftExit {
+    Album,
+    CollectionHome,
 }
 
 #[derive(Default)]
@@ -658,7 +664,7 @@ struct App {
     custom_lang: String,
     draft_finish: String,
     draft: Vec<Entry>,
-    draft_discard: bool,
+    draft_discard: Option<DraftExit>,
     prices_on: bool,
     prices_loading: bool,
     price_lookup: Option<String>,
@@ -791,7 +797,7 @@ impl App {
             custom_lang: String::new(),
             draft_finish: "nonfoil".into(),
             draft: vec![],
-            draft_discard: false,
+            draft_discard: None,
             prices_on,
             prices_loading: false,
             price_lookup: None,
@@ -1016,13 +1022,11 @@ impl App {
             View::Deck => self.deck_view.page = PAGE,
             _ => self.page = PAGE,
         }
-        Task::batch([
-            self.load_art(),
-            iced::widget::operation::snap_to(
-                GALLERY_ID,
-                iced::widget::operation::RelativeOffset::START,
-            ),
-        ])
+        Task::batch([self.load_art(), Self::scroll_gallery_to_top()])
+    }
+
+    fn scroll_gallery_to_top() -> Task<Message> {
+        iced::widget::operation::snap_to(GALLERY_ID, iced::widget::operation::RelativeOffset::START)
     }
 
     fn apply_gallery_filter(&mut self, update: impl FnOnce(&mut Filters)) -> Task<Message> {
@@ -1609,9 +1613,25 @@ impl App {
                     return self.finish_refresh(fetched, Some(&conflicts));
                 }
             }
+            Message::CollectionHome => {
+                if self.view == View::Draft && !self.draft.is_empty() {
+                    self.draft_discard = Some(DraftExit::CollectionHome);
+                    return Task::none();
+                }
+                self.collection_set = None;
+                self.collection_filters = Filters {
+                    scope: Filter::Owned,
+                    ..Filters::default()
+                };
+                self.collection_page = PAGE;
+                return Task::batch([
+                    self.update(Message::View(View::Collection)),
+                    Self::scroll_gallery_to_top(),
+                ]);
+            }
             Message::View(view) => {
                 if self.view == View::Draft && view != View::Draft && !self.draft.is_empty() {
-                    self.draft_discard = true;
+                    self.draft_discard = Some(DraftExit::Album);
                     return Task::none();
                 }
                 if self.view == View::Pair && view != View::Pair {
@@ -1966,14 +1986,19 @@ impl App {
                 }
             }
             Message::Discard => {
-                self.draft_discard = !self.draft.is_empty();
-                if !self.draft_discard {
+                if self.draft.is_empty() {
                     self.reset_draft();
+                } else {
+                    self.draft_discard = Some(DraftExit::Album);
                 }
             }
-            Message::KeepEditing => self.draft_discard = false,
+            Message::KeepEditing => self.draft_discard = None,
             Message::ConfirmDiscard => {
+                let go_home = matches!(self.draft_discard, Some(DraftExit::CollectionHome));
                 self.reset_draft();
+                if go_home {
+                    return self.update(Message::CollectionHome);
+                }
             }
             Message::Save => {
                 if let Some(c) = self
@@ -2439,7 +2464,7 @@ impl App {
         self.draft.clear();
         self.draft_query.clear();
         self.candidates.clear();
-        self.draft_discard = false;
+        self.draft_discard = None;
         self.view = View::Album;
         self.notice = None;
     }
@@ -2521,15 +2546,29 @@ impl App {
 
     fn header(&self) -> Element<'_, Message> {
         let active = self.active_section();
+        let home = tooltip(
+            button(
+                row![
+                    brand::header_logo(),
+                    self.font
+                        .at(24.0, self.l.t("app-name"))
+                        .font(brand::TITLE_FONT)
+                ]
+                .spacing(9)
+                .align_y(Alignment::Center),
+            )
+            .padding(0)
+            .style(button::text)
+            .on_press(Message::CollectionHome),
+            self.font.at(13.0, self.l.t("collection-home")),
+            tooltip::Position::Bottom,
+        )
+        .gap(5)
+        .padding(7)
+        .delay(Duration::from_millis(300))
+        .style(container::bordered_box);
         row![
-            row![
-                brand::header_logo(),
-                self.font
-                    .at(24.0, self.l.t("app-name"))
-                    .font(brand::TITLE_FONT)
-            ]
-            .spacing(9)
-            .align_y(Alignment::Center),
+            home,
             space().width(Length::Fill),
             self.nav_tab("collection", View::Collection, active),
             self.nav_tab("sets", View::Sets, active),
@@ -3814,7 +3853,7 @@ impl App {
     }
 
     fn draft(&self) -> Element<'_, Message> {
-        if self.draft_discard {
+        if self.draft_discard.is_some() {
             return self.panel(
                 "draft-title",
                 column![
@@ -8474,6 +8513,99 @@ mod tests {
             catalog.code
         );
         assert_eq!(app.album_cards().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn logo_opens_the_unfiltered_collection_without_changing_sort() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::advanced::renderer::Headless;
+        use sleeveleaf::catalog::ManualCard;
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        Store::open(&path)?.add_manual_cards(
+            uuid::Uuid::new_v4(),
+            &[("Bell", "demo", "en"), ("Lantern", "moon", "de")].map(|(name, set, language)| {
+                ManualCard {
+                    name: name.into(),
+                    set: Some(set.into()),
+                    language: language.into(),
+                    quantity: 1,
+                    ..ManualCard::default()
+                }
+            }),
+        )?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let visible = |app: &App| {
+            app.collection_cards()
+                .iter()
+                .map(|row| row.display_name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let _ = app.update(Message::GallerySort(Choice {
+            key: GallerySort::Name,
+            label: String::new(),
+        }));
+        let _ = app.update(Message::CollectionSet(Choice {
+            key: Some("moon".into()),
+            label: String::new(),
+        }));
+        let _ = app.update(Message::GalleryLanguage(Choice {
+            key: Some("de".into()),
+            label: String::new(),
+        }));
+        let _ = app.update(Message::Search("Lantern".into()));
+        assert_eq!(visible(&app), ["Lantern"]);
+        let _ = app.update(Message::More);
+
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let _ = app.update(Message::View(View::Settings));
+        let _ = app.update(click_summary_label(&app, &renderer, "Collection")?);
+        assert_eq!(visible(&app), ["Lantern"]);
+        let _ = app.update(Message::View(View::Settings));
+        let _ = app.update(click_summary_label(&app, &renderer, "Sleeveleaf")?);
+        assert_eq!(app.view, View::Collection);
+        assert_eq!(visible(&app), ["Bell", "Lantern"]);
+        assert_eq!(app.collection_sort, GallerySort::Name);
+        assert_eq!(app.collection_page, PAGE);
+
+        let _ = app.update(Message::Search("Bell".into()));
+        assert_eq!(visible(&app), ["Bell"]);
+        let _ = app.update(click_summary_label(&app, &renderer, "Sleeveleaf")?);
+        assert_eq!(visible(&app), ["Bell", "Lantern"]);
+        Ok(())
+    }
+
+    #[test]
+    fn logo_asks_before_discarding_an_unsaved_batch() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let catalog = deck_fixture()?;
+        Store::open(&path)?.cache_full_set(catalog.clone())?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let _ = app.update(Message::OpenSavedSet(catalog.code));
+        let _ = app.update(Message::View(View::Draft));
+        let _ = app.update(Message::Choose("en-47a".into()));
+        assert_eq!(app.draft.len(), 1);
+
+        let _ = app.update(Message::CollectionHome);
+        assert_eq!(app.view, View::Draft);
+        assert!(app.draft_discard.is_some());
+        let _ = app.update(Message::KeepEditing);
+        assert!(app.draft_discard.is_none());
+        assert_eq!(app.draft.len(), 1);
+
+        let _ = app.update(Message::CollectionHome);
+        let _ = app.update(Message::ConfirmDiscard);
+        assert_eq!(app.view, View::Collection);
+        assert!(app.draft.is_empty());
+        assert!(app.copies.is_empty());
         Ok(())
     }
 
