@@ -111,7 +111,9 @@ by Juan Pablo del Peral for Huerta Tipográfica under the
 [SIL Open Font License 1.1](assets/fonts/alegreya/OFL.txt). Include its notice
 with any distributed desktop binary. The Android scanner uses English and
 German [tessdata_fast models](https://github.com/tesseract-ocr/tessdata_fast/tree/87416418657359cb625c412a48b6e1d6d41c29bd)
-under Apache 2.0. Bundled licenses are available offline in **About**.
+under Apache 2.0. The GitHub icon comes from [Octicons](https://github.com/primer/octicons/blob/main/icons/mark-github-16.svg)
+under the [MIT License](assets/octicons/LICENSE). Bundled licenses are available
+offline in **About**.
 
 Sleeveleaf is unofficial Fan Content permitted under the
 [Fan Content Policy](https://company.wizards.com/en/legal/fancontentpolicy).

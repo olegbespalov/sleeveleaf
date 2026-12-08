@@ -2,14 +2,48 @@ use crate::{Message, View, brand};
 use fluent_bundle::FluentArgs;
 use iced::{
     Alignment, Element, Length,
-    widget::{Column, button, column, container, row, rule, scrollable, space},
+    widget::{Column, button, column, container, image, row, rule, scrollable, space},
 };
 use sleeveleaf::i18n::I18n;
+use std::{process::Command, sync::LazyLock};
 
 const ALEGREYA_LICENSE: &str = include_str!("../assets/fonts/alegreya/OFL.txt");
 const OCR_LICENSE: &str = include_str!("../android/app/src/main/assets/tessdata/LICENSE");
+const OCTICONS_LICENSE: &str = include_str!("../assets/octicons/LICENSE");
+const PROJECT_URL: &str = env!("CARGO_PKG_REPOSITORY");
 
-pub fn overview(l: &I18n, font: brand::FontSize) -> Element<'_, Message> {
+pub fn open_project() -> bool {
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = Command::new("xdg-open");
+    #[cfg(windows)]
+    let mut command = {
+        // The only argument after `start`'s empty title is the fixed repository URL.
+        let mut command = Command::new("cmd.exe");
+        command.args(["/C", "start", ""]);
+        command
+    };
+    command.arg(PROJECT_URL).status().is_ok_and(|s| s.success())
+}
+
+fn github_icon(dark: bool, size: f32) -> image::Image {
+    static BLACK: LazyLock<image::Handle> = LazyLock::new(|| {
+        image::Handle::from_bytes(
+            include_bytes!("../assets/octicons/mark-github-black.png").as_slice(),
+        )
+    });
+    static WHITE: LazyLock<image::Handle> = LazyLock::new(|| {
+        image::Handle::from_bytes(
+            include_bytes!("../assets/octicons/mark-github-white.png").as_slice(),
+        )
+    });
+    image(if dark { WHITE.clone() } else { BLACK.clone() })
+        .width(size)
+        .height(size)
+}
+
+pub fn overview(l: &I18n, font: brand::FontSize, dark: bool) -> Element<'_, Message> {
     let mut args = FluentArgs::new();
     args.set("version", env!("CARGO_PKG_VERSION"));
     let hero = container(
@@ -19,7 +53,19 @@ pub fn overview(l: &I18n, font: brand::FontSize) -> Element<'_, Message> {
                 column![
                     font.at(32.0, l.t("app-name")).font(brand::TITLE_FONT),
                     font.at(14.0, l.format("about-version", Some(&args))),
-                ]
+                ],
+                space::horizontal(),
+                button(
+                    row![
+                        github_icon(dark, font.scale(16.0)),
+                        font.at(14.0, l.t("about-github")),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center),
+                )
+                .style(button::background)
+                .padding([6, 12])
+                .on_press(Message::OpenProject),
             ]
             .spacing(14)
             .align_y(Alignment::Center),
@@ -96,6 +142,8 @@ pub fn licenses(l: &I18n, font: brand::FontSize) -> Element<'_, Message> {
                 license("about-font-license", ALEGREYA_LICENSE),
                 rule::horizontal(1),
                 license("about-ocr-license", OCR_LICENSE),
+                rule::horizontal(1),
+                license("about-octicons-license", OCTICONS_LICENSE),
             ]
             .spacing(18),
         ),

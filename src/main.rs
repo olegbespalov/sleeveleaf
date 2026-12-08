@@ -513,6 +513,8 @@ enum Message {
     FactionLabel(String),
     SaveFaction,
     View(View),
+    OpenProject,
+    ProjectLinkFinished(bool),
     CollectionHome,
     Inspect(String, String, String),
     InspectCollection(String, String, String, String),
@@ -1410,6 +1412,24 @@ impl App {
             Message::ReplaceSavedDetails => {
                 if let Some(RefreshReview { fetched, conflicts }) = self.refresh_review.take() {
                     return self.finish_refresh(fetched, Some(&conflicts));
+                }
+            }
+            Message::OpenProject => {
+                if self.notice == Some("about-github-open-failed") {
+                    self.notice = None;
+                }
+                return Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(about_view::open_project)
+                            .await
+                            .unwrap_or(false)
+                    },
+                    Message::ProjectLinkFinished,
+                );
+            }
+            Message::ProjectLinkFinished(opened) => {
+                if !opened && self.view == View::About {
+                    self.notice = Some("about-github-open-failed");
                 }
             }
             Message::CollectionHome => {
@@ -2382,7 +2402,9 @@ impl App {
             },
             View::Draft => self.draft(),
             View::Settings => self.settings(),
-            View::About => about_view::overview(&self.l, self.font),
+            View::About => {
+                about_view::overview(&self.l, self.font, self.appearance.dark(self.system_dark))
+            }
             View::AboutLicenses => about_view::licenses(&self.l, self.font),
             View::Pair => self.pair_view(),
             View::Details => self.details(),
@@ -5331,8 +5353,8 @@ mod tests {
         heading_precedes(&app, "1 unique card")
     }
 
-    #[test]
-    fn rightmost_about_tab_explains_the_app_and_opens_offline_licenses() -> anyhow::Result<()> {
+    fn about_clicker()
+    -> anyhow::Result<impl Fn(&App, &str) -> anyhow::Result<(VisibleText, Message)>> {
         use anyhow::Context;
         use iced::{
             Event, Size,
@@ -5345,15 +5367,13 @@ mod tests {
             mouse,
         };
 
-        let tmp = tempfile::tempdir()?;
-        let (mut app, _) = App::open_at(tmp.path().join("copies.db"), tmp.path().join("art"), true);
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             brand::BODY_FONT,
             iced::Pixels(16.0),
             Some("tiny-skia"),
         ))
         .context("headless renderer")?;
-        let click = |app: &App, label: &str| -> anyhow::Result<(VisibleText, Message)> {
+        Ok(move |app: &App, label: &str| {
             let mut view = app.view();
             let mut tree = Tree::new(view.as_widget());
             let widget = view.as_widget_mut();
@@ -5381,7 +5401,16 @@ mod tests {
             }
             assert_eq!(messages.len(), 1, "clicking {label}");
             Ok((visible, messages.pop().context("page navigation")?))
-        };
+        })
+    }
+
+    #[test]
+    fn rightmost_about_tab_explains_the_app_and_opens_offline_licenses() -> anyhow::Result<()> {
+        use anyhow::Context;
+
+        let tmp = tempfile::tempdir()?;
+        let (mut app, _) = App::open_at(tmp.path().join("copies.db"), tmp.path().join("art"), true);
+        let click = about_clicker()?;
 
         let (home, open_about) = click(&app, "About")?;
         let about = home.0.get("About").context("About tab")?;
@@ -5417,6 +5446,27 @@ mod tests {
         )));
         let _ = app.update(back);
         assert!(click(&app, "Read bundled licenses").is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn about_offers_a_localized_github_button_in_both_themes() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (mut app, _) = App::open_at(tmp.path().join("copies.db"), tmp.path().join("art"), true);
+        let _ = app.update(Message::View(View::About));
+        let click = about_clicker()?;
+        for (language, label) in [
+            (UiLanguage::English, "Project on GitHub"),
+            (UiLanguage::German, "Projekt auf GitHub"),
+            (UiLanguage::Russian, "Проект на GitHub"),
+        ] {
+            app.l = I18n::new(language);
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                app.appearance = appearance;
+                let (_, open_project) = click(&app, label)?;
+                assert!(matches!(open_project, Message::OpenProject));
+            }
+        }
         Ok(())
     }
 
