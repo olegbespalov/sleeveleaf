@@ -2,8 +2,59 @@ use super::{
     App, Filter, Filters, FinishCard, GALLERY_ID, GallerySort, Message, PAGE, View, album,
 };
 use iced::{Task, widget::operation};
-use sleeveleaf::catalog::Entry;
-use std::{cell::OnceCell, collections::HashMap};
+use sleeveleaf::catalog::{CardType, Entry, Rarity, normalize};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, HashMap, HashSet},
+};
+
+#[derive(Default)]
+pub(super) struct CatalogFacets {
+    pub(super) rarities: HashSet<Rarity>,
+    pub(super) types: HashSet<CardType>,
+    pub(super) tokens: bool,
+    pub(super) colors: bool,
+    pub(super) factions: BTreeMap<String, String>,
+}
+
+impl App {
+    pub(super) fn cached_catalog_facets(&self) -> &HashMap<String, CatalogFacets> {
+        self.catalog_facets.get_or_init(|| {
+            let empty = HashMap::new();
+            self.sets
+                .iter()
+                .map(|saved| {
+                    let c = &saved.catalog;
+                    let mut facets = CatalogFacets::default();
+                    for p in &c.printings {
+                        facets.rarities.extend(p.non_token_rarity());
+                        facets.types.extend(&p.card_types);
+                        facets.tokens |= p.token_status() == Some(true);
+                        facets.colors |= p.colors.is_some();
+                    }
+                    for label in album::factions_by_number(
+                        c,
+                        self.faction_labels.get(&c.code).unwrap_or(&empty),
+                    )
+                    .into_values()
+                    .flatten()
+                    {
+                        facets
+                            .factions
+                            .entry(normalize(label))
+                            .and_modify(|saved| {
+                                if label < saved.as_str() {
+                                    label.clone_into(saved);
+                                }
+                            })
+                            .or_insert_with(|| label.to_owned());
+                    }
+                    (c.code.clone(), facets)
+                })
+                .collect()
+        })
+    }
+}
 
 pub(super) struct GalleryState {
     pub(super) filters: Filters,
@@ -108,7 +159,7 @@ impl App {
         let state = self.gallery_state(view);
         let copies = self.gallery_entries(view);
         let mut rows = match view {
-            View::Collection | View::Deck => album::collection_cards(
+            View::Collection | View::Deck => self.owned_printings.collection_cards(
                 self.sets.iter().map(|set| &set.catalog),
                 state.set.as_deref(),
                 &state.filters,
@@ -121,7 +172,7 @@ impl App {
                     return Vec::new();
                 };
                 let empty = HashMap::new();
-                album::finish_cards(
+                self.owned_printings.set_cards(
                     catalog,
                     &state.filters,
                     copies,

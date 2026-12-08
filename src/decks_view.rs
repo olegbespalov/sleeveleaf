@@ -128,7 +128,7 @@ impl App {
                     .as_mut()
                     .map(|db| db.create_deck(&self.deck_view.name))
                 {
-                    Some(Ok(deck)) if self.reload_inventory() => {
+                    Some(Ok(deck)) if self.reload_copies() => {
                         self.deck_view.name.clear();
                         return self.update_deck(Action::Open(deck.id));
                     }
@@ -214,7 +214,7 @@ impl App {
         {
             self.deck_view.form = Form::None;
             self.deck_view.name.clear();
-            if self.reload_inventory() {
+            if self.reload_copies() {
                 self.notice = Some("deck-updated");
             }
         } else {

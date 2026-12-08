@@ -7,7 +7,7 @@ use iced::{
     },
 };
 use sleeveleaf::{
-    album::{self, Filters, Scope},
+    album::{Filters, Scope},
     quick_search::{CardKey, Query, Rank, TextKey},
 };
 use std::sync::Arc;
@@ -186,7 +186,7 @@ impl App {
                 Target::Deck(d.deck.id),
             )
         }));
-        let rows = album::collection_cards(
+        let rows = self.owned_printings.collection_cards(
             self.sets.iter().map(|s| &s.catalog),
             None,
             &Filters {
@@ -197,7 +197,7 @@ impl App {
             &self.latest_additions,
             &self.faction_labels,
         );
-        let keys = CardKey::for_rows(&rows);
+        let keys = CardKey::for_rows(&rows, &self.owned_printings);
         items.extend(rows.into_iter().zip(keys).filter_map(|(row, key)| {
             let code = row.catalog.code.to_ascii_uppercase();
             let set_and_number = match (code.is_empty(), row.printing.collector_number()) {

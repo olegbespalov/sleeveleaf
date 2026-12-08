@@ -1,6 +1,6 @@
 //! Offline, ranked search over pre-normalized labels and owned card finishes.
 use crate::{
-    album::FinishCard,
+    album::{FinishCard, OwnedPrintings},
     catalog::{Catalog, normalize, number_key},
 };
 use std::{
@@ -131,7 +131,7 @@ impl CardKey {
     /// Build keys in the same order as the finish rows, sharing aliases among
     /// finishes. Visit each cached set only once, keeping only names for its
     /// matched owned positions. Known printed names need not be owned.
-    pub fn for_rows<'a>(rows: &[FinishCard<'a>]) -> Vec<Option<Arc<Self>>> {
+    pub fn for_rows<'a>(rows: &[FinishCard<'a>], index: &OwnedPrintings) -> Vec<Option<Arc<Self>>> {
         type Names<'a> = HashMap<&'a str, (&'a FinishCard<'a>, HashSet<&'a str>)>;
         let mut sets = HashMap::<&str, (&Catalog, Names<'_>)>::new();
         for row in rows {
@@ -143,7 +143,7 @@ impl CardKey {
         }
         let mut keys = HashMap::new();
         for (code, (catalog, mut numbers)) in sets {
-            for printing in &catalog.printings {
+            for printing in index.printings(catalog) {
                 if let Some((_, names)) = numbers.get_mut(printing.number.as_str()) {
                     names.insert(printing.name.as_str());
                     names.extend(printing.printed_name.as_deref());

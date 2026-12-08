@@ -1,5 +1,6 @@
 use crate::catalog::{
-    CardColor, CardType, Catalog, Entry, Printing, Rarity, is_foil_finish, normalize,
+    CardColor, CardType, Catalog, Entry, Printing, Rarity, SearchNames, is_foil_finish, normalize,
+    number_key,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -137,37 +138,58 @@ impl Filters {
                 .map(|p| p.number.as_str())
                 .collect::<HashSet<_>>()
         });
-        let factions =
-            (self.faction != FactionFilter::Any).then(|| factions_by_number(catalog, overrides));
-        catalog.numbers_where("en", |p| {
-            let labels = factions
-                .as_ref()
-                .and_then(|rows| rows.get(p.number.as_str()));
-            let faction_matches = match &self.faction {
-                FactionFilter::Any => true,
-                FactionFilter::Unassigned => labels.is_none(),
-                FactionFilter::Named(key) => {
-                    labels.is_some_and(|names| names.iter().any(|label| normalize(label) == *key))
-                }
-            };
-            let has = owned.contains_key(&p.number);
-            let scope_matches = match (self.scope, self.has_copy_filter()) {
-                (Scope::Owned, _) | (Scope::All, true) => has,
-                (Scope::All, false) => true,
-                (Scope::Missing, false) => !has && !p.is_manual(),
-                (Scope::Missing, true) => false,
-            };
-            scope_matches
-                && matching
+        self.cards_matching(
+            catalog.printings.iter(),
+            owned,
+            overrides,
+            matching.as_ref(),
+        )
+    }
+
+    fn cards_matching<'a, 'b>(
+        &self,
+        printings: impl Iterator<Item = &'a Printing> + Clone,
+        owned: &HashMap<String, u32>,
+        overrides: &'b HashMap<String, String>,
+        matching: Option<&HashSet<&str>>,
+    ) -> Vec<&'a Printing>
+    where
+        'a: 'b,
+    {
+        let factions = (self.faction != FactionFilter::Any).then(|| {
+            printing_factions(printings.clone().map(|p| -> &'b Printing { p }), overrides)
+        });
+        Catalog::representative_numbers(
+            "en",
+            printings.filter(|p| {
+                let labels = factions
                     .as_ref()
-                    .is_none_or(|m| m.contains(p.number.as_str()))
-                && (!self.tokens_only || p.token_status() == Some(true))
-                && self.rarity.is_none_or(|r| p.non_token_rarity() == Some(r))
-                && self.card_type.accepts(&p.card_types)
-                && self.color.accepts(p.colors.as_deref())
-                && faction_matches
-                && self.matches_artist(p)
-        })
+                    .and_then(|rows| rows.get(p.number.as_str()));
+                let faction_matches = match &self.faction {
+                    FactionFilter::Any => true,
+                    FactionFilter::Unassigned => labels.is_none(),
+                    FactionFilter::Named(key) => labels
+                        .is_some_and(|names| names.iter().any(|label| normalize(label) == *key)),
+                };
+                let has = owned.contains_key(&p.number);
+                let scope_matches = match (self.scope, self.has_copy_filter()) {
+                    (Scope::Owned, _) | (Scope::All, true) => has,
+                    (Scope::All, false) => true,
+                    (Scope::Missing, false) => !has && !p.is_manual(),
+                    (Scope::Missing, true) => false,
+                };
+                scope_matches
+                    && matching
+                        .as_ref()
+                        .is_none_or(|m| m.contains(p.number.as_str()))
+                    && (!self.tokens_only || p.token_status() == Some(true))
+                    && self.rarity.is_none_or(|r| p.non_token_rarity() == Some(r))
+                    && self.card_type.accepts(&p.card_types)
+                    && self.color.accepts(p.colors.as_deref())
+                    && faction_matches
+                    && self.matches_artist(p)
+            }),
+        )
     }
 }
 
@@ -199,12 +221,24 @@ impl SetCoverage {
         set_numbers: Option<&HashSet<String>>,
         owned_ids: &HashSet<&str>,
     ) -> Self {
-        let owned_numbers: HashSet<_> = catalog
-            .printings
-            .iter()
-            .filter(|p| owned_ids.contains(p.id.as_str()))
-            .map(|p| p.number.as_str())
-            .collect();
+        Self::from_owned_printings(
+            catalog,
+            complete,
+            set_numbers,
+            catalog
+                .printings
+                .iter()
+                .filter(|p| owned_ids.contains(p.id.as_str())),
+        )
+    }
+
+    pub fn from_owned_printings<'a>(
+        catalog: &Catalog,
+        complete: bool,
+        set_numbers: Option<&HashSet<String>>,
+        printings: impl Iterator<Item = &'a Printing>,
+    ) -> Self {
+        let owned_numbers: HashSet<_> = printings.map(|p| p.number.as_str()).collect();
         let (owned, total) = if let Some(set_numbers) = set_numbers {
             (
                 owned_numbers
@@ -328,13 +362,118 @@ pub fn finish_cards<'a>(
     dates: &FinishDates,
     overrides: &HashMap<String, String>,
 ) -> Vec<FinishCard<'a>> {
-    finish_cards_indexed(
-        catalog,
-        filters,
-        &index_inventory(entries, filters),
-        dates,
-        overrides,
-    )
+    let index = OwnedPrintings::new(std::iter::once(catalog), entries);
+    index.set_cards(catalog, filters, entries, dates, overrides)
+}
+
+/// One entry per cached language/printing of an owned collector number.
+/// Search can match a localized alias even when only another language is owned.
+#[derive(Default)]
+pub struct OwnedPrintings {
+    sets: HashMap<String, Vec<(usize, SearchNames)>>,
+}
+
+impl OwnedPrintings {
+    pub fn new<'a>(catalogs: impl IntoIterator<Item = &'a Catalog>, entries: &[Entry]) -> Self {
+        let owned: HashSet<_> = entries
+            .iter()
+            .filter(|e| e.quantity > 0)
+            .map(|e| e.printing_id.as_str())
+            .collect();
+        let mut sets = HashMap::new();
+        for catalog in catalogs {
+            let numbers: HashSet<_> = catalog
+                .printings
+                .iter()
+                .filter(|p| owned.contains(p.id.as_str()))
+                .map(|p| p.number.as_str())
+                .collect();
+            if !numbers.is_empty() {
+                let variants = catalog
+                    .printings
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| numbers.contains(p.number.as_str()))
+                    .map(|(i, p)| (i, SearchNames::new(p)))
+                    .collect();
+                sets.insert(catalog.code.clone(), variants);
+            }
+        }
+        Self { sets }
+    }
+
+    pub fn has_set(&self, code: &str) -> bool {
+        self.sets.contains_key(code)
+    }
+
+    fn positions(&self, catalog: &Catalog) -> &[(usize, SearchNames)] {
+        self.sets
+            .get(catalog.code.as_str())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn printings<'a>(
+        &'a self,
+        catalog: &'a Catalog,
+    ) -> impl Iterator<Item = &'a Printing> + Clone {
+        self.positions(catalog)
+            .iter()
+            .filter_map(|(i, _)| catalog.printings.get(*i))
+    }
+
+    pub fn set_cards<'a>(
+        &self,
+        catalog: &'a Catalog,
+        filters: &Filters,
+        entries: &'a [Entry],
+        dates: &FinishDates,
+        overrides: &HashMap<String, String>,
+    ) -> Vec<FinishCard<'a>> {
+        let query = normalize(&filters.query);
+        let number = number_key(&query);
+        finish_cards_indexed(
+            catalog,
+            filters,
+            &index_inventory(entries, filters),
+            dates,
+            overrides,
+            self.positions(catalog),
+            (&query, &number),
+        )
+    }
+
+    pub fn collection_cards<'a>(
+        &self,
+        catalogs: impl IntoIterator<Item = &'a Catalog>,
+        set: Option<&str>,
+        filters: &Filters,
+        entries: &'a [Entry],
+        dates: &FinishDates,
+        overrides: &FactionOverrides,
+    ) -> Vec<FinishCard<'a>> {
+        let empty = HashMap::new();
+        let inventory = index_inventory(entries, filters);
+        let query = normalize(&filters.query);
+        let number = number_key(&query);
+        let mut rows: Vec<_> = catalogs
+            .into_iter()
+            .filter(|c| set.is_none_or(|s| s == c.code))
+            .flat_map(|c| {
+                finish_cards_indexed(
+                    c,
+                    filters,
+                    &inventory,
+                    dates,
+                    overrides.get(&c.code).unwrap_or(&empty),
+                    self.positions(c),
+                    (&query, &number),
+                )
+            })
+            .collect();
+        // The album's collector-number order breaks ties inside a set.
+        rows.sort_by_key(|row| (Reverse(row.last_added_at), row.catalog.code.as_str()));
+        rows
+    }
 }
 
 /// Owned gallery rows distinguish the actual language and finish of each
@@ -345,12 +484,17 @@ fn finish_cards_indexed<'a>(
     inventory: &Inventory<'a>,
     dates: &FinishDates,
     overrides: &HashMap<String, String>,
+    printings: &[(usize, SearchNames)],
+    (query, number): (&str, &str),
 ) -> Vec<FinishCard<'a>> {
     let mut quantities = HashMap::<String, u32>::new();
     let mut groups = HashMap::<&str, BTreeMap<(&str, &str), FinishCard<'_>>>::new();
     let rank =
         |p: &Printing, language: &str| (p.lang != language, p.image.is_none(), p.lang != "en");
-    for (printing_index, printing) in catalog.printings.iter().enumerate() {
+    for &(printing_index, _) in printings {
+        let Some(printing) = catalog.printings.get(printing_index) else {
+            continue;
+        };
         let Some(copies) = inventory.get(printing.id.as_str()) else {
             continue;
         };
@@ -389,8 +533,28 @@ fn finish_cards_indexed<'a>(
             row.quantity = row.quantity.saturating_add(copy.quantity);
         }
     }
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    let matching = (!query.is_empty()).then(|| {
+        printings
+            .iter()
+            .filter_map(|(i, key)| {
+                let p = catalog.printings.get(*i)?;
+                (quantities.contains_key(p.number.as_str()) && key.matches(query, number).is_some())
+                    .then_some(p.number.as_str())
+            })
+            .collect::<HashSet<_>>()
+    });
     filters
-        .cards(catalog, &quantities, overrides)
+        .cards_matching(
+            printings
+                .iter()
+                .filter_map(|(i, _)| catalog.printings.get(*i)),
+            &quantities,
+            overrides,
+            matching.as_ref(),
+        )
         .into_iter()
         .filter_map(|p| groups.remove(p.number.as_str()))
         .flat_map(|group| {
@@ -413,35 +577,30 @@ pub fn collection_cards<'a>(
     dates: &FinishDates,
     overrides: &FactionOverrides,
 ) -> Vec<FinishCard<'a>> {
-    let empty = HashMap::new();
-    let inventory = index_inventory(entries, filters);
-    let mut rows: Vec<_> = catalogs
+    let catalogs: Vec<_> = catalogs
         .into_iter()
         .filter(|c| set.is_none_or(|s| s == c.code))
-        .flat_map(|c| {
-            finish_cards_indexed(
-                c,
-                filters,
-                &inventory,
-                dates,
-                overrides.get(&c.code).unwrap_or(&empty),
-            )
-        })
         .collect();
-    // The album's collector-number order breaks ties inside a set.
-    rows.sort_by_key(|row| (Reverse(row.last_added_at), row.catalog.code.as_str()));
-    rows
+    OwnedPrintings::new(catalogs.iter().copied(), entries)
+        .collection_cards(catalogs, None, filters, entries, dates, overrides)
 }
 
 pub fn factions_by_number<'a>(
     catalog: &'a Catalog,
     overrides: &'a HashMap<String, String>,
 ) -> HashMap<&'a str, Vec<&'a str>> {
+    printing_factions(catalog.printings.iter(), overrides)
+}
+
+fn printing_factions<'a>(
+    printings: impl Iterator<Item = &'a Printing>,
+    overrides: &'a HashMap<String, String>,
+) -> HashMap<&'a str, Vec<&'a str>> {
     let mut by_number: HashMap<&str, Vec<&str>> = overrides
         .iter()
         .map(|(number, label)| (number.as_str(), vec![label.as_str()]))
         .collect();
-    for p in &catalog.printings {
+    for p in printings {
         if overrides.contains_key(&p.number) || p.factions.is_empty() {
             continue;
         }

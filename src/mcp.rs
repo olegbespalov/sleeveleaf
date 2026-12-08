@@ -1012,7 +1012,8 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
     };
     let overrides = db.all_faction_labels()?;
     let inventory = album::index_inventory(copies, &filters);
-    let mut matches = album::collection_cards(
+    let owned_printings = album::OwnedPrintings::new(sets.iter().map(|s| &s.catalog), copies);
+    let mut matches = owned_printings.collection_cards(
         sets.iter().map(|s| &s.catalog),
         set,
         &filters,
@@ -1031,7 +1032,7 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
     });
     if fuzzy && !query.trim().is_empty() {
         let query = Query::new(&query);
-        let keys = CardKey::for_rows(&matches);
+        let keys = CardKey::for_rows(&matches, &owned_printings);
         let mut ranked: Vec<_> = matches
             .into_iter()
             .zip(keys)

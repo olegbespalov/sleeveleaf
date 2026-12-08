@@ -28,7 +28,7 @@ use iced::{
 use sleeveleaf::{
     album::{
         self, ColorFilter, FactionFilter, FactionOverrides, Filters, FinishCard, FinishDates,
-        GallerySort, Scope as Filter, SetCoverage, TypeFilter,
+        GallerySort, OwnedPrintings, Scope as Filter, SetCoverage, TypeFilter,
     },
     catalog::{
         ArtistCredit, Batch, CardColor, CardType, Catalog, ClassifiedFace, CollectionSummary,
@@ -43,8 +43,8 @@ use sleeveleaf::{
     relations::{OwnedRelations, Relation, other_variants, owned_variants},
     sources,
     store::{
-        self, DetailConflict, DetailField, DetailRefresh, PriceTotals, SavedPrices, SavedSet,
-        Store, ValueEstimate,
+        self, DesktopCatalogs, DetailConflict, DetailField, DetailRefresh, PriceTotals,
+        SavedPrices, SavedSet, Store, ValueEstimate,
     },
 };
 #[cfg(test)]
@@ -608,11 +608,13 @@ struct App {
     cache: PathBuf,
     selected_set: Option<String>,
     sets: Vec<SavedSet>,
+    set_numbers: HashMap<String, HashSet<String>>,
     decks: Vec<DeckContents>,
     deck_view: decks_view::State,
     set_coverage: HashMap<String, SetCoverage>,
     owned_set_codes: HashSet<String>,
     owned_relations: OnceCell<OwnedRelations>,
+    catalog_facets: OnceCell<HashMap<String, desktop_gallery::CatalogFacets>>,
     set_sort: SetSort,
     set_query: String,
     unavailable_set_catalogs: HashSet<String>,
@@ -623,6 +625,7 @@ struct App {
     manual_card: card_search::ManualDraft,
     manual_back: View,
     copies: Vec<Entry>,
+    owned_printings: OwnedPrintings,
     latest_additions: FinishDates,
     data_version: Option<i64>,
     summary: CollectionSummary,
@@ -688,7 +691,6 @@ impl App {
             std::fs::create_dir_all(p).ok()?;
             Store::open(&db_path).ok()
         });
-        let data_version = db.as_ref().and_then(|d| d.data_version().ok());
         let mut notice = db.is_none().then_some("storage-error");
         let selected_set = db.as_ref().and_then(|d| {
             d.default_set_code()
@@ -730,11 +732,13 @@ impl App {
             cache,
             selected_set,
             sets: vec![],
+            set_numbers: HashMap::new(),
             decks: vec![],
             deck_view: decks_view::State::default(),
             set_coverage: HashMap::new(),
             owned_set_codes: HashSet::new(),
             owned_relations: OnceCell::new(),
+            catalog_facets: OnceCell::new(),
             set_sort: SetSort::default(),
             set_query: String::new(),
             unavailable_set_catalogs: HashSet::new(),
@@ -745,8 +749,9 @@ impl App {
             manual_card: card_search::ManualDraft::default(),
             manual_back: View::Collection,
             copies: vec![],
+            owned_printings: OwnedPrintings::default(),
             latest_additions: HashMap::new(),
-            data_version,
+            data_version: None,
             summary: CollectionSummary::default(),
             collection_summary: CollectionSummary::default(),
             summary_icons: Icons::new(appearance.dark(system_dark), &CARD_TYPES, &RARITIES),
@@ -842,56 +847,105 @@ impl App {
     }
 
     fn reload_inventory(&mut self) -> bool {
-        let mut set_numbers = HashMap::new();
-        if let Some(db) = &self.db {
-            match db.desktop_snapshot() {
-                Ok(snapshot) => {
-                    self.copies = snapshot.copies;
-                    self.sets = snapshot.sets;
-                    self.owned_relations.take();
-                    self.decks = snapshot.decks;
-                    self.latest_additions = snapshot.dates;
-                    self.faction_labels = snapshot.factions;
-                    set_numbers = snapshot.set_numbers;
-                }
-                Err(_) => {
-                    self.notice = Some("storage-error");
-                    return false;
-                }
+        self.refresh_inventory(None, None)
+    }
+
+    fn reload_copies(&mut self) -> bool {
+        self.refresh_inventory(self.data_version, None)
+    }
+
+    fn reload_set(&mut self, code: &str) -> bool {
+        self.refresh_inventory(self.data_version, Some(code))
+    }
+
+    fn refresh_inventory(
+        &mut self,
+        cached_version: Option<i64>,
+        changed_set: Option<&str>,
+    ) -> bool {
+        let Some(db) = &self.db else {
+            return true;
+        };
+        let Ok(update) = db.desktop_update(cached_version, changed_set) else {
+            self.data_version = None;
+            self.notice = Some("storage-error");
+            return false;
+        };
+        self.data_version = Some(update.data_version);
+        let catalogs_changed = !matches!(&update.catalogs, DesktopCatalogs::Unchanged);
+        match update.catalogs {
+            DesktopCatalogs::All { sets, set_numbers } => {
+                self.sets = sets;
+                self.set_numbers = set_numbers;
             }
+            DesktopCatalogs::Updated { set, numbers } => {
+                if let Some(numbers) = numbers {
+                    self.set_numbers.insert(set.catalog.code.clone(), numbers);
+                } else {
+                    self.set_numbers.remove(&set.catalog.code);
+                }
+                self.sets.retain(|s| s.catalog.code != set.catalog.code);
+                self.sets.push(set);
+                self.sets.sort_by(|a, b| {
+                    a.catalog
+                        .name
+                        .cmp(&b.catalog.name)
+                        .then(a.catalog.code.cmp(&b.catalog.code))
+                });
+            }
+            DesktopCatalogs::Unchanged => {}
         }
+        let inventory = update.inventory;
+        fn owned_ids(copies: &[Entry]) -> HashSet<&str> {
+            copies
+                .iter()
+                .filter(|e| e.quantity > 0)
+                .map(|e| e.printing_id.as_str())
+                .collect()
+        }
+        let new_ids = owned_ids(&inventory.copies);
+        if catalogs_changed || new_ids != owned_ids(&self.copies) {
+            self.owned_printings =
+                OwnedPrintings::new(self.sets.iter().map(|s| &s.catalog), &inventory.copies);
+            self.owned_set_codes = self
+                .sets
+                .iter()
+                .filter(|s| {
+                    !s.catalog.code.is_empty() && self.owned_printings.has_set(&s.catalog.code)
+                })
+                .map(|s| s.catalog.code.clone())
+                .collect();
+            self.set_coverage = self
+                .sets
+                .iter()
+                .map(|set| {
+                    let c = &set.catalog;
+                    let coverage = SetCoverage::from_owned_printings(
+                        c,
+                        set.complete,
+                        self.set_numbers.get(&c.code),
+                        self.owned_printings
+                            .printings(c)
+                            .filter(|p| new_ids.contains(p.id.as_str())),
+                    );
+                    (c.code.clone(), coverage)
+                })
+                .collect();
+        }
+        self.copies = inventory.copies;
+        self.decks = inventory.decks;
+        self.latest_additions = inventory.dates;
+        if catalogs_changed || self.faction_labels != inventory.factions {
+            self.catalog_facets.take();
+        }
+        self.faction_labels = inventory.factions;
+        self.owned_relations.take();
         self.collection_summary = CollectionSummary::from_printings(
-            self.sets.iter().flat_map(|s| &s.catalog.printings),
+            self.sets
+                .iter()
+                .flat_map(|s| self.owned_printings.printings(&s.catalog)),
             &self.copies,
         );
-        let owned_ids = self
-            .copies
-            .iter()
-            .filter(|entry| entry.quantity > 0)
-            .map(|entry| entry.printing_id.as_str())
-            .collect();
-        self.owned_set_codes = self
-            .sets
-            .iter()
-            .map(|set| &set.catalog)
-            .filter(|catalog| catalog.has_owned_printing(&owned_ids))
-            .map(|catalog| catalog.code.clone())
-            .collect();
-        self.set_coverage = self
-            .sets
-            .iter()
-            .map(|set| {
-                (
-                    set.catalog.code.clone(),
-                    SetCoverage::from_catalog(
-                        &set.catalog,
-                        set.complete,
-                        set_numbers.get(&set.catalog.code),
-                        &owned_ids,
-                    ),
-                )
-            })
-            .collect();
         self.invalidate_galleries();
         self.update_album_summary();
         self.deck_after_reload();
@@ -903,14 +957,15 @@ impl App {
         self.summary = self
             .selected_catalog()
             .map_or_else(CollectionSummary::default, |c| {
-                let ids: HashSet<_> = c.printings.iter().map(|p| p.id.as_str()).collect();
+                let printings = self.owned_printings.printings(c);
+                let ids: HashSet<_> = printings.clone().map(|p| p.id.as_str()).collect();
                 let copies: Vec<_> = self
                     .copies
                     .iter()
                     .filter(|entry| ids.contains(entry.printing_id.as_str()))
                     .cloned()
                     .collect();
-                CollectionSummary::from_entries(c, &copies)
+                CollectionSummary::from_printings(printings, &copies)
             });
     }
 
@@ -1236,7 +1291,7 @@ impl App {
                 changed, conflicts, ..
             })) => {
                 self.notice = None;
-                if changed && !self.reload_inventory() {
+                if changed && !self.reload_set(&fetched.code) {
                     self.notice = Some("filter-refresh-error");
                 } else if conflicts.is_empty() {
                     self.notice = Some(if changed {
@@ -1305,8 +1360,14 @@ impl App {
                             .as_mut()
                             .map_or(Ok(false), |db| db.complete_owned_set(catalog))
                             .map_err(|error| error.to_string());
-                        if cached.is_ok() {
-                            self.reload_inventory();
+                        match &cached {
+                            Ok(true) => {
+                                self.reload_set(&code);
+                            }
+                            Ok(false) => {
+                                self.reload_copies();
+                            }
+                            Err(_) => {}
                         }
                         cached
                     }
@@ -1569,7 +1630,13 @@ impl App {
                             .as_mut()
                             .map(|db| db.fill_marketplace_id(&set, &id, product))
                         {
-                            Some(Ok(_)) if self.reload_inventory() => {
+                            Some(Ok(changed))
+                                if if changed {
+                                    self.reload_set(&set)
+                                } else {
+                                    self.reload_copies()
+                                } =>
+                            {
                                 return if current {
                                     self.refresh_guide_for_detail()
                                 } else {
@@ -1663,6 +1730,7 @@ impl App {
                     } else {
                         labels.insert(number, label.into());
                     }
+                    self.catalog_facets.take();
                     self.invalidate_galleries();
                     self.detail_panel = DetailPanel::Closed;
                     self.notice = Some("faction-saved");
@@ -1818,7 +1886,7 @@ impl App {
                         .is_some_and(|db| db.apply_album_batch_to(c, b, deck).is_ok())
                     {
                         self.reset_draft();
-                        self.reload_inventory();
+                        self.reload_copies();
                         self.album_gallery.filters.query.clear();
                         self.album_gallery.invalidate();
                         self.notice = Some("batch-saved");
@@ -1835,7 +1903,7 @@ impl App {
                 {
                     self.notice = Some("storage-error");
                 }
-                if self.reload_inventory()
+                if self.reload_copies()
                     && !plus
                     && self.view == View::Details
                     && self
@@ -1990,7 +2058,7 @@ impl App {
                 if let Some(s) = &self.pairing
                     && s.take_changed()
                 {
-                    self.reload_inventory();
+                    self.reload_copies();
                     self.notice = Some("android-received");
                 }
                 if self.pairing.as_ref().is_some_and(|s| s.expired()) {
@@ -2003,9 +2071,8 @@ impl App {
             Message::CheckInventory => {
                 if let Some(version) = self.db.as_ref().and_then(|db| db.data_version().ok())
                     && self.data_version != Some(version)
-                    && self.reload_inventory()
+                    && self.reload_copies()
                 {
-                    self.data_version = Some(version);
                     return Task::batch([self.load_art(), self.backfill_set_catalogs()]);
                 }
                 return self.backfill_set_catalogs();
@@ -2059,7 +2126,7 @@ impl App {
             Message::StopPair => {
                 self.pairing = None;
                 self.qr = None;
-                self.reload_inventory();
+                self.reload_copies();
             }
         }
         Task::none()
@@ -2198,7 +2265,7 @@ impl App {
             self.notice = Some("storage-error");
             return Task::none();
         }
-        if !self.reload_inventory() {
+        if !self.reload_copies() {
             return Task::none();
         }
         self.follow_link(link)
@@ -2472,14 +2539,26 @@ impl App {
             filters, set, page, ..
         } = self.gallery_state(view);
         let page = *page;
-        let ids: HashSet<_> = copies.iter().map(|e| e.printing_id.as_str()).collect();
+        let deck_ids = deck.map(|_| {
+            copies
+                .iter()
+                .map(|e| e.printing_id.as_str())
+                .collect::<HashSet<_>>()
+        });
         let catalogs: Vec<_> = self
             .sets
             .iter()
             .map(|s| &s.catalog)
             .filter(|c| {
                 set.as_deref() == Some(&c.code)
-                    || c.printings.iter().any(|p| ids.contains(p.id.as_str()))
+                    || deck_ids.as_ref().map_or_else(
+                        || self.owned_printings.has_set(&c.code),
+                        |ids| {
+                            self.owned_printings
+                                .printings(c)
+                                .any(|p| ids.contains(p.id.as_str()))
+                        },
+                    )
             })
             .collect();
         let choice = |catalog: Option<&Catalog>| {
@@ -2596,22 +2675,20 @@ impl App {
         result_count: usize,
     ) -> Element<'a, Message> {
         let printings = || catalogs.clone().flat_map(|c| &c.printings);
+        let cached_facets = self.cached_catalog_facets();
+        let facets = || catalogs.clone().filter_map(|c| cached_facets.get(&c.code));
         let options: Vec<_> = RARITIES
             .into_iter()
-            .filter(|&r| {
-                filters.rarity == Some(r) || printings().any(|p| p.non_token_rarity() == Some(r))
-            })
+            .filter(|&r| filters.rarity == Some(r) || facets().any(|f| f.rarities.contains(&r)))
             .map(|r| RarityChoice::Rarity(Some(r)))
             .chain(
-                (filters.tokens_only || printings().any(|p| p.token_status() == Some(true)))
-                    .then_some(RarityChoice::Tokens),
+                (filters.tokens_only || facets().any(|f| f.tokens)).then_some(RarityChoice::Tokens),
             )
             .collect();
         let types: Vec<_> = CARD_TYPES
             .into_iter()
             .filter(|&t| {
-                filters.card_type == TypeFilter::Exact(t)
-                    || printings().any(|p| p.card_types.contains(&t))
+                filters.card_type == TypeFilter::Exact(t) || facets().any(|f| f.types.contains(&t))
             })
             .collect();
         let spells = filters.card_type == TypeFilter::InstantOrSorcery
@@ -2665,7 +2742,7 @@ impl App {
                 ),
             );
         }
-        if filters.color != ColorFilter::Any || printings().any(|p| p.colors.is_some()) {
+        if filters.color != ColorFilter::Any || facets().any(|f| f.colors) {
             controls = controls.push(
                 self.badge_filter(
                     std::iter::once(ColorFilter::Any)
@@ -2677,15 +2754,10 @@ impl App {
                 ),
             );
         }
-        let mut labels = BTreeMap::<String, &str>::new();
-        let empty = HashMap::new();
-        for name in catalogs.clone().flat_map(|c| {
-            album::factions_by_number(c, self.faction_labels.get(&c.code).unwrap_or(&empty))
-                .into_values()
-                .flatten()
-        }) {
+        let mut labels = BTreeMap::<&str, &str>::new();
+        for (key, name) in facets().flat_map(|f| f.factions.iter()) {
             labels
-                .entry(normalize(name))
+                .entry(key.as_str())
                 .and_modify(|saved| *saved = (*saved).min(name))
                 .or_insert(name);
         }
@@ -2694,14 +2766,14 @@ impl App {
                 FactionFilter::Any => (self.l.t("filter-any-faction"), "⚑"),
                 FactionFilter::Unassigned => (self.l.t("filter-no-faction"), "⚐"),
                 FactionFilter::Named(key) => labels
-                    .get(key)
+                    .get(key.as_str())
                     .map_or_else(|| (key.clone(), "⚑"), |name| ((*name).to_owned(), "⚑")),
             };
             Choice::with_icon(key, label, icon)
         };
         let options: Vec<_> = [FactionFilter::Any, FactionFilter::Unassigned]
             .into_iter()
-            .chain(labels.keys().cloned().map(FactionFilter::Named))
+            .chain(labels.keys().map(|k| FactionFilter::Named((*k).to_owned())))
             .map(choice)
             .collect();
         controls = controls.push(
@@ -3181,7 +3253,7 @@ impl App {
         let printings: HashMap<_, _> = self
             .sets
             .iter()
-            .flat_map(|s| &s.catalog.printings)
+            .flat_map(|s| self.owned_printings.printings(&s.catalog))
             .map(|p| (p.id.as_str(), p))
             .collect();
         self.price_total_label(
@@ -7589,6 +7661,57 @@ mod tests {
         assert_eq!(visible(&app, 1), (2, vec![("en-122".into(), 3)]));
         let _ = app.update(Message::Search("47a".into()));
         assert_eq!(visible(&app, 1), (1, vec![("en-47a".into(), 2)]));
+        Ok(())
+    }
+
+    #[test]
+    fn gallery_keeps_unowned_language_aliases_across_copy_edits_and_catalog_updates()
+    -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut writer = Store::open(&path)?;
+        let mut catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "en-47a", "set": "demo", "number": "47a", "name": "Lamp",
+                 "lang": "en", "finishes": ["nonfoil"]},
+                {"id": "de-47a", "set": "demo", "number": "47a", "name": "Lamp",
+                 "printed_name": "Papierlaterne", "lang": "de", "finishes": ["nonfoil"]}
+            ]
+        }))?;
+        writer.cache_full_set(catalog.clone())?;
+        let copy = Entry {
+            printing_id: "en-47a".into(),
+            language: "en".into(),
+            finish: "nonfoil".into(),
+            quantity: 1,
+        };
+        writer.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: vec![copy.clone()],
+            },
+        )?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("images"), true);
+        let visible = |app: &App| {
+            app.collection_cards()
+                .into_iter()
+                .map(|r| (r.printing.id.clone(), r.quantity))
+                .collect::<Vec<_>>()
+        };
+        let _ = app.update(Message::Search("Papierlaterne".into()));
+        assert_eq!(visible(&app), [("en-47a".into(), 1)]);
+        let _ = app.update(Message::CopyQty(copy, true));
+        assert_eq!(visible(&app), [("en-47a".into(), 2)]);
+        assert_eq!(app.collection_summary.copies, 2);
+
+        catalog.printings[1].printed_name = Some("Gartenlaterne".into());
+        writer.cache_full_set(catalog)?;
+        let _ = app.update(Message::CheckInventory);
+        assert!(visible(&app).is_empty());
+        let _ = app.update(Message::Search("Gartenlaterne".into()));
+        assert_eq!(visible(&app), [("en-47a".into(), 2)]);
         Ok(())
     }
 

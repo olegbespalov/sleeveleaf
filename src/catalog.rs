@@ -486,6 +486,36 @@ pub enum Match {
     PartialName,
 }
 
+pub(crate) struct SearchNames {
+    name: String,
+    printed: Option<String>,
+    number: Option<String>,
+}
+
+impl SearchNames {
+    pub(crate) fn new(printing: &Printing) -> Self {
+        Self {
+            name: normalize(&printing.name),
+            printed: printing.printed_name.as_deref().map(normalize),
+            number: printing.collector_number().map(number_key),
+        }
+    }
+
+    pub(crate) fn matches(&self, query: &str, number: &str) -> Option<Match> {
+        if self.number.as_deref() == Some(number) {
+            Some(Match::ExactNumber)
+        } else if self.name == query || self.printed.as_deref() == Some(query) {
+            Some(Match::ExactName)
+        } else if self.name.contains(query)
+            || self.printed.as_ref().is_some_and(|p| p.contains(query))
+        {
+            Some(Match::PartialName)
+        } else {
+            None
+        }
+    }
+}
+
 pub fn normalize(s: &str) -> String {
     s.trim().nfkc().flat_map(char::to_lowercase).collect()
 }
@@ -555,20 +585,7 @@ impl Printing {
         if query.is_empty() {
             return Some(Match::PartialName);
         }
-        let name = normalize(&self.name);
-        let printed = normalize(self.display_name());
-        if self
-            .collector_number()
-            .is_some_and(|number| number_key(number) == number_key(query))
-        {
-            Some(Match::ExactNumber)
-        } else if name == query || printed == query {
-            Some(Match::ExactName)
-        } else if name.contains(query) || printed.contains(query) {
-            Some(Match::PartialName)
-        } else {
-            None
-        }
+        SearchNames::new(self).matches(query, &number_key(query))
     }
 }
 
@@ -604,9 +621,16 @@ impl Catalog {
         language: &str,
         include: impl Fn(&Printing) -> bool,
     ) -> Vec<&Printing> {
+        Self::representative_numbers(language, self.printings.iter().filter(|p| include(p)))
+    }
+
+    pub(crate) fn representative_numbers<'a>(
+        language: &str,
+        printings: impl Iterator<Item = &'a Printing>,
+    ) -> Vec<&'a Printing> {
         let mut best = std::collections::BTreeMap::<&str, &Printing>::new();
         let rank = |p: &Printing| (p.lang != language, p.lang != "en", p.image.is_none());
-        for p in self.printings.iter().filter(|p| include(p)) {
+        for p in printings {
             best.entry(&p.number)
                 .and_modify(|q| {
                     if rank(p) < rank(q) {

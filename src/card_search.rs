@@ -384,7 +384,7 @@ impl App {
                         db.fill_marketplace_id(&set, &id, product)
                             .unwrap_or_default()
                     }) {
-                        self.reload_inventory();
+                        self.reload_set(&set);
                     }
                 }
             }
@@ -428,7 +428,7 @@ impl App {
                 }) {
                     self.card_search = CardSearch::default();
                     self.view = self.finish_deck_add();
-                    if self.reload_inventory() {
+                    if self.reload_set(&set) {
                         self.notice = Some("printing-saved");
                     }
                     let year = if Self::find_set(&self.sets, &set).is_some_and(|set| set.complete) {

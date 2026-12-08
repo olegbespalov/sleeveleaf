@@ -214,11 +214,33 @@ pub struct SavedSet {
 
 pub struct DesktopSnapshot {
     pub sets: Vec<SavedSet>,
+    pub set_numbers: HashMap<String, HashSet<String>>,
+    pub inventory: DesktopInventory,
+}
+
+pub struct DesktopInventory {
     pub copies: Vec<Entry>,
     pub decks: Vec<DeckContents>,
     pub dates: FinishDates,
     pub factions: crate::album::FactionOverrides,
-    pub set_numbers: HashMap<String, HashSet<String>>,
+}
+
+pub enum DesktopCatalogs {
+    All {
+        sets: Vec<SavedSet>,
+        set_numbers: HashMap<String, HashSet<String>>,
+    },
+    Updated {
+        set: SavedSet,
+        numbers: Option<HashSet<String>>,
+    },
+    Unchanged,
+}
+
+pub struct DesktopUpdate {
+    pub data_version: i64,
+    pub catalogs: DesktopCatalogs,
+    pub inventory: DesktopInventory,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1170,12 +1192,70 @@ impl Store {
         self.read_snapshot(|db| {
             Ok(DesktopSnapshot {
                 sets: db.sets()?,
-                copies: db.copies()?,
-                decks: db.decks()?,
-                dates: db.latest_finish_additions()?,
-                factions: db.all_faction_labels()?,
                 set_numbers: db.set_numbers()?,
+                inventory: db.read_desktop_inventory()?,
             })
+        })
+    }
+
+    /// Reuse desktop catalogs after a known local write. An external writer can
+    /// change any catalog, including when it uses an older Sleeveleaf version.
+    pub fn desktop_update(
+        &self,
+        cached_version: Option<i64>,
+        changed_set: Option<&str>,
+    ) -> Result<DesktopUpdate> {
+        let version = self.data_version()?;
+        if cached_version == Some(version) {
+            let (catalogs, inventory) = self.read_snapshot(|db| {
+                let catalogs = match changed_set {
+                    Some(code) => {
+                        let numbers: Option<String> = db
+                            .0
+                            .query_row("SELECT body FROM set_numbers WHERE code=?", [code], |row| {
+                                row.get(0)
+                            })
+                            .optional()?;
+                        DesktopCatalogs::Updated {
+                            set: db.set_catalog(code)?.context("updated set is missing")?,
+                            numbers: numbers.as_deref().map(serde_json::from_str).transpose()?,
+                        }
+                    }
+                    None => DesktopCatalogs::Unchanged,
+                };
+                Ok((catalogs, db.read_desktop_inventory()?))
+            })?;
+            // Do not mix the cached catalogs with the new inventory if another
+            // connection committed between the version check and the snapshot.
+            if self.data_version()? == version {
+                return Ok(DesktopUpdate {
+                    data_version: version,
+                    catalogs,
+                    inventory,
+                });
+            }
+        }
+        let data_version = self.data_version()?;
+        let DesktopSnapshot {
+            sets,
+            set_numbers,
+            inventory,
+        } = self.desktop_snapshot()?;
+        // If a writer committed while the snapshot was being read, the next
+        // poll can see its newer version and retry.
+        Ok(DesktopUpdate {
+            data_version,
+            catalogs: DesktopCatalogs::All { sets, set_numbers },
+            inventory,
+        })
+    }
+
+    fn read_desktop_inventory(&self) -> Result<DesktopInventory> {
+        Ok(DesktopInventory {
+            copies: self.copies()?,
+            decks: self.decks()?,
+            dates: self.latest_finish_additions()?,
+            factions: self.all_faction_labels()?,
         })
     }
 
@@ -1745,6 +1825,51 @@ pub fn progress(catalog: &Catalog, entries: &[Entry]) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_update_returns_only_the_catalogs_invalidated_by_the_write() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut desktop = Store::open(&path)?;
+        let mut external = Store::open(&path)?;
+        let mut demo = crate::catalog::fixture::catalog();
+        desktop.cache_full_set(demo.clone())?;
+        let entry = Entry {
+            printing_id: "en-47a".into(),
+            language: "en".into(),
+            finish: "nonfoil".into(),
+            quantity: 1,
+        };
+        desktop.apply(
+            &demo,
+            &Batch {
+                id: Uuid::new_v4(),
+                set: demo.code.clone(),
+                entries: vec![entry.clone()],
+            },
+        )?;
+        let loaded = desktop.desktop_update(None, None)?;
+
+        desktop.adjust_quantity(&entry, true)?;
+        let copies = desktop.desktop_update(Some(loaded.data_version), None)?;
+        assert!(matches!(copies.catalogs, DesktopCatalogs::Unchanged));
+        assert_eq!(copies.inventory.copies[0].quantity, 2);
+
+        demo.name = "Revised Paper Garden".into();
+        desktop.cache_full_set(demo.clone())?;
+        let metadata = desktop.desktop_update(Some(copies.data_version), Some(&demo.code))?;
+        assert!(matches!(metadata.catalogs,
+            DesktopCatalogs::Updated { set, .. } if set.catalog.name == "Revised Paper Garden"));
+
+        demo.name = "External Paper Garden".into();
+        external.cache_full_set(demo)?;
+        external.adjust_quantity(&entry, true)?;
+        let refreshed = desktop.desktop_update(Some(metadata.data_version), None)?;
+        assert!(matches!(refreshed.catalogs,
+            DesktopCatalogs::All { sets, .. } if sets[0].catalog.name == "External Paper Garden"));
+        assert_eq!(refreshed.inventory.copies[0].quantity, 3);
+        Ok(())
+    }
 
     #[test]
     fn read_snapshot_keeps_catalog_inventory_and_targeted_quotes_on_one_version() -> Result<()> {
