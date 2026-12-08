@@ -1328,7 +1328,11 @@ impl App {
                 }
             }
             Message::InspectRelated(uri) if self.view == View::Details => {
-                return self.open_link(&uri);
+                // These links were rendered from the current collection snapshot.
+                let Some(link) = self.checked_link(&uri) else {
+                    return Task::none();
+                };
+                return self.follow_link(link);
             }
             Message::InspectRelated(_) => {}
             Message::ToggleRelatedPrintings => {
@@ -2174,15 +2178,22 @@ impl App {
         ])
     }
 
-    fn open_link(&mut self, uri: &str) -> Task<Message> {
+    fn checked_link(&mut self, uri: &str) -> Option<DeepLink> {
         let Some(link) = DeepLink::parse(uri) else {
             self.notice = Some("link-invalid");
-            return Task::none();
+            return None;
         };
         if self.navigation_busy() {
             self.notice = Some("link-busy");
-            return Task::none();
+            return None;
         }
+        Some(link)
+    }
+
+    fn open_link(&mut self, uri: &str) -> Task<Message> {
+        let Some(link) = self.checked_link(uri) else {
+            return Task::none();
+        };
         if self.db.is_none() {
             self.notice = Some("storage-error");
             return Task::none();
@@ -2190,6 +2201,10 @@ impl App {
         if !self.reload_inventory() {
             return Task::none();
         }
+        self.follow_link(link)
+    }
+
+    fn follow_link(&mut self, link: DeepLink) -> Task<Message> {
         match link {
             DeepLink::Set(code) => {
                 if self.sets.iter().any(|set| set.catalog.code == code) {
@@ -5781,6 +5796,59 @@ mod tests {
             app.collection_gallery.filters.language.as_deref(),
             Some("en")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn internal_variant_links_use_the_displayed_snapshot_but_external_links_refresh()
+    -> anyhow::Result<()> {
+        use anyhow::Context;
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let mut external = Store::open(&path)?;
+        let catalog = deck_fixture()?;
+        external.cache_full_set(catalog.clone())?;
+        let add = |external: &mut Store, finishes: &[&str]| {
+            external.apply(
+                &catalog,
+                &Batch {
+                    id: uuid::Uuid::new_v4(),
+                    set: catalog.code.clone(),
+                    entries: finishes
+                        .iter()
+                        .map(|&finish| Entry {
+                            printing_id: "en-47a".into(),
+                            language: "en".into(),
+                            finish: finish.into(),
+                            quantity: 1,
+                        })
+                        .collect(),
+                },
+            )
+        };
+        add(&mut external, &["nonfoil", "foil"])?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let _ = app.open_link("sleeveleaf://variant/demo/47a/nonfoil/en");
+        assert_eq!(app.detail_finish, "nonfoil");
+
+        // Simulate an MCP write before the next inventory poll.
+        add(&mut external, &["foil"])?;
+        let foil_link = "sleeveleaf://variant/demo/47a/foil/en";
+        let quantity = |app: &App| -> anyhow::Result<u32> {
+            let (catalog, printing) = app.detail_printing().context("variant details")?;
+            Ok(app
+                .detail_copies(catalog, printing)
+                .iter()
+                .map(|e| e.quantity)
+                .sum())
+        };
+        let _ = app.update(Message::InspectRelated(foil_link.into()));
+        assert_eq!(app.detail_finish, "foil");
+        assert_eq!(quantity(&app)?, 1);
+
+        let _ = app.open_link(foil_link);
+        assert_eq!(quantity(&app)?, 2);
         Ok(())
     }
 
