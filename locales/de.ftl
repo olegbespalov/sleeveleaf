@@ -316,6 +316,7 @@ summary-unknown-type = Unbekannter Kartentyp
 summary-unknown-rarity = Unbekannte Seltenheit
 summary-unknown-color = Unbekannte Farbe
 summary-count = { $count }
+summary-foil-finishes = Foil und Etched
 summary-bucket = { $category } · { $count }
 summary-apply-filter = { summary-bucket } — Zum Filtern klicken
 summary-clear-filter = { summary-bucket } — Zum Entfernen dieses Filters klicken

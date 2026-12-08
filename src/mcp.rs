@@ -74,6 +74,8 @@ struct SearchCards {
     /// Actual owned-copy language code or custom label. Includes only matching
     /// owned copies, independently of the languages available in the catalog.
     language: Option<String>,
+    /// Include only owned Foil and Etched copies, excluding nonfoil and unowned finishes.
+    foils_only: bool,
     /// Optional order: default, name, quantity_asc, quantity_desc, price_asc or price_desc.
     /// Non-default values require collection: true. Unquoted finishes sort last.
     sort: GallerySort,
@@ -100,6 +102,7 @@ impl Default for SearchCards {
             no_faction: false,
             artist: None,
             language: None,
+            foils_only: false,
             sort: GallerySort::Default,
             offset: 0,
             limit: 20,
@@ -388,7 +391,7 @@ impl Mcp {
 
     #[tool(
         title = "Search the collection or a saved set",
-        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Use fuzzy: true with a collection or deck for typo-tolerant offline ranking. Owned gallery results are split by finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, exact artist name and actual owned-copy language. Returns printing IDs, owned copies, and local Sleeveleaf links to saved set albums and owned card finishes.",
+        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Use fuzzy: true with a collection or deck for typo-tolerant offline ranking. Owned gallery results are split by finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, exact artist name, actual owned-copy language and foils_only (owned Foil and Etched). Returns printing IDs, owned copies, and local Sleeveleaf links to saved set albums and owned card finishes.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
@@ -928,6 +931,7 @@ fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
             .as_deref()
             .map(|language| language_key(language).context("invalid language"))
             .transpose()?,
+        foils_only: input.foils_only,
     };
     if input.collection || input.deck.is_some() {
         ensure!(
@@ -943,10 +947,7 @@ fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
     let catalog = set_catalog(db, input.set.as_deref())?;
     let copies = db.copies()?;
     let overrides = db.faction_labels(&catalog.code)?;
-    let owned = album::owned_by_number(
-        &catalog,
-        copies.iter().filter(|e| filters.matches_language(e)),
-    );
+    let owned = album::owned_by_number(&catalog, copies.iter().filter(|e| filters.matches_copy(e)));
     let matches = filters.cards(&catalog, &owned, &overrides);
     let factions = album::factions_by_number(&catalog, &overrides);
     let mut variants = HashMap::<&str, Vec<&Printing>>::new();
@@ -2161,6 +2162,87 @@ mod tests {
                 .context("missing cards")?;
             assert!(!cards.is_empty());
             assert!(cards.iter().all(|card| card["card_urls"] == json!({})));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn protocol_foils_only_filters_owned_quantities_finishes_and_links() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut db = Store::open(&path)?;
+            let catalog: Catalog = serde_json::from_value(json!({
+                "code":"demo", "name":"Paper Garden", "printings":[{
+                    "id":"kite", "set":"demo", "number":"1", "name":"Paper Kite",
+                    "lang":"en", "finishes":["nonfoil", "foil", "etched"]
+                }, {
+                    "id":"lantern", "set":"demo", "number":"2", "name":"Paper Lantern",
+                    "lang":"en", "finishes":["foil"]
+                }]
+            }))?;
+            db.cache_full_set(catalog.clone())?;
+            db.apply_album_batch_to(
+                &catalog,
+                Batch {
+                    id: Uuid::new_v4(),
+                    set: catalog.code.clone(),
+                    entries: [
+                        ("de", "nonfoil", 1),
+                        ("de", "foil", 2),
+                        ("en", "foil", 3),
+                        ("de", "etched", 4),
+                    ]
+                    .map(|(language, finish, quantity)| Entry {
+                        printing_id: "kite".into(),
+                        language: language.into(),
+                        finish: finish.into(),
+                        quantity,
+                    })
+                    .to_vec(),
+                },
+                Some(DeckTarget::Name("Travel")),
+            )?;
+
+            for args in [
+                json!({"collection": true, "foils_only": true, "language": "DE", "limit": 1}),
+                json!({"deck": "Travel", "foils_only": true, "language": "DE", "limit": 1}),
+            ] {
+                let result = client.call("search_cards", args.clone()).await?;
+                let page = &result["structuredContent"];
+                assert_eq!(page["total"], 2);
+                let mut next = args;
+                next["offset"] = page["next_offset"].clone();
+                let result = client.call("search_cards", next).await?;
+                let mut rows = [&page["cards"][0], &result["structuredContent"]["cards"][0]];
+                rows.sort_by_key(|row| row["finish"].as_str());
+                for (row, (finish, quantity)) in rows.into_iter().zip([("etched", 4), ("foil", 2)])
+                {
+                    assert_eq!(row["finish"], finish);
+                    assert_eq!(row["owned_quantity"], quantity);
+                    assert_eq!(
+                        row["owned_copies"],
+                        json!([{
+                            "printing_id":"kite", "language":"de", "finish":finish, "quantity":quantity
+                        }])
+                    );
+                    assert_eq!(
+                        row["card_urls"],
+                        json!({(finish): format!("sleeveleaf://card/demo/1/{finish}")})
+                    );
+                }
+            }
+
+            let result = client
+                .call("search_cards", json!({"set":"demo", "foils_only":true}))
+                .await?;
+            let page = &result["structuredContent"];
+            assert_eq!(page["total"], 1);
+            assert_eq!(page["cards"][0]["owned_quantity"], 9);
+            assert_eq!(
+                page["cards"][0]["card_urls"],
+                json!({
+                    "foil":"sleeveleaf://card/demo/1/foil", "etched":"sleeveleaf://card/demo/1/etched"
+                })
+            );
             Ok(())
         })
     }

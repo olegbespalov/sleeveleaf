@@ -316,6 +316,7 @@ summary-unknown-type = Unknown type
 summary-unknown-rarity = Unknown rarity
 summary-unknown-color = Unknown color
 summary-count = { $count }
+summary-foil-finishes = Foil and Etched
 summary-bucket = { $category } · { $count }
 summary-apply-filter = { summary-bucket } — Click to filter
 summary-clear-filter = { summary-bucket } — Click to remove this filter

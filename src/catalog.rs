@@ -369,6 +369,10 @@ impl ManualFinish {
     }
 }
 
+pub(crate) fn is_foil_finish(finish: &str) -> bool {
+    matches!(finish, "foil" | "etched")
+}
+
 /// The album's owned copies, independently of gallery filters or set progress.
 #[derive(Debug, Default, Serialize)]
 pub struct CollectionSummary {
@@ -410,9 +414,7 @@ impl CollectionSummary {
                 .by_language
                 .entry(entry.language.clone())
                 .or_default() += quantity;
-            if entry.finish == ManualFinish::Foil.key()
-                || entry.finish == ManualFinish::Etched.key()
-            {
+            if is_foil_finish(&entry.finish) {
                 summary.foils += quantity;
             }
             let printing = printings.get(entry.printing_id.as_str());

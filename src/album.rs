@@ -1,4 +1,6 @@
-use crate::catalog::{CardColor, CardType, Catalog, Entry, Printing, Rarity, normalize};
+use crate::catalog::{
+    CardColor, CardType, Catalog, Entry, Printing, Rarity, is_foil_finish, normalize,
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::{
@@ -84,6 +86,8 @@ pub struct Filters {
     pub artist: Option<String>,
     /// Actual owned-copy language, not the language of its cached printing.
     pub language: Option<String>,
+    /// Only owned Foil and Etched copies.
+    pub foils_only: bool,
 }
 
 impl Filters {
@@ -95,7 +99,7 @@ impl Filters {
             || self.color != ColorFilter::Any
             || self.faction != FactionFilter::Any
             || self.artist.is_some()
-            || self.language.is_some()
+            || self.has_copy_filter()
     }
 
     pub fn matches_artist(&self, printing: &Printing) -> bool {
@@ -108,6 +112,14 @@ impl Filters {
         self.language
             .as_ref()
             .is_none_or(|key| entry.language == *key)
+    }
+
+    pub(crate) fn matches_copy(&self, entry: &Entry) -> bool {
+        self.matches_language(entry) && (!self.foils_only || is_foil_finish(&entry.finish))
+    }
+
+    fn has_copy_filter(&self) -> bool {
+        self.language.is_some() || self.foils_only
     }
 
     pub fn cards<'a>(
@@ -139,7 +151,7 @@ impl Filters {
                 }
             };
             let has = owned.contains_key(&p.number);
-            let scope_matches = match (self.scope, self.language.is_some()) {
+            let scope_matches = match (self.scope, self.has_copy_filter()) {
                 (Scope::Owned, _) | (Scope::All, true) => has,
                 (Scope::All, false) => true,
                 (Scope::Missing, false) => !has && !p.is_manual(),
@@ -302,7 +314,7 @@ pub(crate) type Inventory<'a> = HashMap<&'a str, Vec<&'a Entry>>;
 
 pub(crate) fn index_inventory<'a>(entries: &'a [Entry], filters: &Filters) -> Inventory<'a> {
     let mut inventory = Inventory::new();
-    for entry in entries.iter().filter(|e| filters.matches_language(e)) {
+    for entry in entries.iter().filter(|e| filters.matches_copy(e)) {
         inventory.entry(&entry.printing_id).or_default().push(entry);
     }
     inventory
@@ -358,7 +370,7 @@ fn finish_cards_indexed<'a>(
         for finish in finishes {
             let matching = || copies.iter().filter(|e| e.finish == finish);
             let quantity = matching().fold(0_u32, |n, e| n.saturating_add(e.quantity));
-            if (filters.scope == Scope::Owned || filters.language.is_some()) && quantity == 0 {
+            if (filters.scope == Scope::Owned || filters.has_copy_filter()) && quantity == 0 {
                 continue;
             }
             let last_added_at = dates

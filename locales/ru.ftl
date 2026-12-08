@@ -326,6 +326,7 @@ summary-unknown-type = Неизвестный тип
 summary-unknown-rarity = Неизвестная редкость
 summary-unknown-color = Неизвестный цвет
 summary-count = { $count }
+summary-foil-finishes = Фольга и травлёная фольга
 summary-bucket = { $category } · { $count }
 summary-apply-filter = { summary-bucket } — Нажмите, чтобы применить фильтр
 summary-clear-filter = { summary-bucket } — Нажмите, чтобы снять этот фильтр

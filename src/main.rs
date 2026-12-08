@@ -244,6 +244,7 @@ impl RarityChoice {
 
 #[derive(Clone, Debug)]
 enum SummaryFilter {
+    Foils,
     Rarity(RarityChoice),
     Type(TypeFilter),
     Color(ColorFilter),
@@ -259,6 +260,7 @@ enum SummaryTarget<'a> {
 impl SummaryFilter {
     fn is_selected(&self, filters: &Filters) -> bool {
         match self {
+            Self::Foils => filters.foils_only,
             Self::Rarity(value) => RarityChoice::selected(filters) == *value,
             Self::Type(value) => filters.card_type == *value,
             Self::Color(value) => filters.color == *value,
@@ -269,6 +271,7 @@ impl SummaryFilter {
     fn toggle(self, filters: &mut Filters) {
         let enable = !self.is_selected(filters);
         match self {
+            Self::Foils => filters.foils_only = enable,
             Self::Rarity(value) => {
                 let choice = if enable {
                     value
@@ -2500,11 +2503,16 @@ impl App {
             .map(|summary| (summary.counts, summary.estimate))
             .unwrap_or_default();
             let value = self.saved_value_label(estimate.as_ref(), counts.copies);
-            column![self.deck_header(deck), self.summary_facts(&counts, value)]
-                .push_maybe((counts.copies > 0).then(|| {
+            column![
+                self.deck_header(deck),
+                self.summary_facts(&counts, value, filters)
+            ]
+            .push_maybe(
+                (counts.copies > 0).then(|| {
                     self.summary_breakdown(&counts, SummaryTarget::Gallery(filters), true)
-                }))
-                .spacing(11)
+                }),
+            )
+            .spacing(11)
         } else {
             let summary = &self.collection_summary;
             let value = self.collection_value_label();
@@ -2514,7 +2522,7 @@ impl App {
                 self.action("add-cards", Message::View(View::FindCard)),
             ]
             .align_y(Alignment::Center);
-            let overview = column![heading, self.summary_facts(summary, value)].spacing(5);
+            let overview = column![heading, self.summary_facts(summary, value, filters)].spacing(5);
             column![
                 overview,
                 self.summary_breakdown(summary, SummaryTarget::Gallery(filters), false)
@@ -3083,17 +3091,32 @@ impl App {
         &self,
         summary: &CollectionSummary,
         value: Option<String>,
+        filters: &Filters,
     ) -> Element<'_, Message> {
-        Row::with_children(
-            self.summary_counts(summary)
-                .into_iter()
-                .chain(value)
-                .map(|fact| self.font.at(14.0, fact).into()),
-        )
-        .spacing(14)
-        .wrap()
-        .vertical_spacing(3)
-        .into()
+        let [unique, total, foils] = self.summary_counts(summary);
+        let mut args = FluentArgs::new();
+        args.set("category", self.l.t("summary-foil-finishes"));
+        args.set("count", summary.foils);
+        let facts = row![
+            self.font.at(14.0, unique),
+            self.font.at(14.0, total),
+            self.summary_chip(
+                self.font.at(14.0, foils),
+                &args,
+                Some(SummaryFilter::Foils),
+                SummaryTarget::Gallery(filters),
+            ),
+        ];
+        let facts = match value {
+            Some(fact) => facts.push(self.font.at(14.0, fact)),
+            None => facts,
+        };
+        facts
+            .align_y(Alignment::Center)
+            .spacing(14)
+            .wrap()
+            .vertical_spacing(3)
+            .into()
     }
 
     fn saved_value_label(
@@ -3158,6 +3181,7 @@ impl App {
     fn album<'a>(&'a self, c: &'a Catalog) -> Element<'a, Message> {
         let complete = self.album_complete();
         let value = self.set_value_label(c);
+        let filters = &self.album_gallery.filters;
         let may_load_reference = !complete && self.owned_set_codes.contains(&c.code);
         let hero = row![
             column![
@@ -3167,7 +3191,7 @@ impl App {
                     .font(brand::TITLE_FONT)
                     .shaping(text::Shaping::Advanced)
                     .size(self.font.scale(37.0)),
-                self.summary_facts(&self.summary, value),
+                self.summary_facts(&self.summary, value, filters),
             ]
             .spacing(4),
             space().width(Length::Fill),
@@ -3190,7 +3214,6 @@ impl App {
         ]
         .spacing(12)
         .align_y(Alignment::Center);
-        let filters = &self.album_gallery.filters;
         let page = self.album_gallery.page;
         let (count, cards) = self.visible_gallery_rows(View::Album, page);
         let cells = cards.into_iter().map(|row| self.tile(row, false));
@@ -8880,16 +8903,7 @@ mod tests {
     #[test]
     fn summary_shortcuts_toggle_one_gallery_filter_at_a_time() -> anyhow::Result<()> {
         use anyhow::Context;
-        use iced::{
-            Event, Size,
-            advanced::{
-                Shell, clipboard,
-                layout::{Layout, Limits},
-                renderer::Headless,
-                widget::Tree,
-            },
-            mouse,
-        };
+        use iced::advanced::renderer::Headless;
 
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("collection.sqlite3");
@@ -8936,40 +8950,6 @@ mod tests {
             Some("tiny-skia"),
         ))
         .context("initialize the software UI renderer")?;
-        let click = |app: &App, label: &str| -> anyhow::Result<Message> {
-            let mut view = app.view();
-            let mut tree = Tree::new(view.as_widget());
-            let widget = view.as_widget_mut();
-            let size = Size::new(1080., 770.);
-            let node = widget.layout(&mut tree, &renderer, &Limits::new(size, size));
-            let layout = Layout::new(&node);
-            let mut visible = VisibleText::default();
-            widget.operate(&mut tree, layout, &renderer, &mut visible);
-            let bounds = visible
-                .0
-                .iter()
-                .find(|(text, _)| text.replace(['\u{2068}', '\u{2069}'], "") == label)
-                .map(|(_, bounds)| bounds)
-                .with_context(|| label.to_owned())?;
-            let mut messages = Vec::new();
-            for event in [
-                mouse::Event::ButtonPressed(mouse::Button::Left),
-                mouse::Event::ButtonReleased(mouse::Button::Left),
-            ] {
-                widget.update(
-                    &mut tree,
-                    &Event::Mouse(event),
-                    layout,
-                    mouse::Cursor::Available(bounds.center()),
-                    &renderer,
-                    &mut clipboard::Null,
-                    &mut Shell::new(&mut messages),
-                    &node.bounds(),
-                );
-            }
-            assert_eq!(messages.len(), 1, "clicking {label} should emit one action");
-            messages.pop().context("summary button click")
-        };
         let rows = |app: &App| {
             app.collection_cards()
                 .into_iter()
@@ -8989,8 +8969,8 @@ mod tests {
         assert!(rows(&app).is_empty());
         let _ = app.update(Message::SummaryFilter(spells));
         assert_eq!(rows(&app), BTreeMap::from([("fox".into(), 1)]));
-        let _ = app.update(click(&app, "German · 1")?);
-        let _ = app.update(click(&app, "5")?);
+        let _ = app.update(click_summary_label(&app, &renderer, "German · 1")?);
+        let _ = app.update(click_summary_label(&app, &renderer, "5")?);
         assert_eq!(
             rows(&app),
             BTreeMap::from([("fox".into(), 4), ("spark".into(), 1)])
@@ -9016,12 +8996,93 @@ mod tests {
 
         let id = store.deck_named("Night Watch")?.deck.id;
         let _ = app.update(Message::View(View::Decks));
-        let _ = app.update(click(&app, "5")?);
+        let _ = app.update(click_summary_label(&app, &renderer, "5")?);
         assert_eq!(app.active_deck().map(|deck| deck.deck.id), Some(id));
         assert_eq!(app.deck_cards().len(), 2);
         assert!(!rare.is_selected(&app.collection_gallery.filters));
         let _ = app.update(Message::SummaryFilter(rare));
         assert_eq!(app.deck_cards().len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn foil_count_toggles_owned_foils_and_etched_in_each_gallery() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::advanced::renderer::Headless;
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let mut store = Store::open(&path)?;
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code":"demo", "name":"Paper Garden", "printings":[{
+                "id":"kite", "set":"demo", "number":"1", "name":"Paper Kite",
+                "lang":"en", "finishes":["nonfoil", "foil", "etched"]
+            }]
+        }))?;
+        store.cache_full_set(catalog.clone())?;
+        store.apply_album_batch_to(
+            &catalog,
+            Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: [
+                    ("de", "nonfoil", 1),
+                    ("de", "foil", 2),
+                    ("en", "foil", 3),
+                    ("de", "etched", 4),
+                ]
+                .map(|(language, finish, quantity)| Entry {
+                    printing_id: "kite".into(),
+                    language: language.into(),
+                    finish: finish.into(),
+                    quantity,
+                })
+                .to_vec(),
+            },
+            Some(decks::DeckTarget::Name("Travel")),
+        )?;
+        let deck = store.deck_named("Travel")?.deck.id;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.),
+            Some("tiny-skia"),
+        ))
+        .context("initialize the software UI renderer")?;
+        let rows = |app: &App| {
+            app.visible_gallery_rows(app.view, PAGE)
+                .1
+                .into_iter()
+                .map(|card| (card.finish.to_owned(), card.quantity))
+                .collect::<BTreeMap<_, _>>()
+        };
+        for open in [
+            Message::View(View::Collection),
+            Message::OpenSavedSet(catalog.code.clone()),
+            Message::Deck(decks_view::Action::Open(deck)),
+        ] {
+            let _ = app.update(open);
+            let _ = app.update(Message::SummaryFilter(SummaryFilter::Language("de".into())));
+            let unfiltered = rows(&app);
+            assert_eq!(unfiltered.get("nonfoil"), Some(&1));
+            let _ = app.update(click_summary_label(&app, &renderer, "9 foils")?);
+            assert_eq!(
+                rows(&app),
+                BTreeMap::from([("etched".into(), 4), ("foil".into(), 2)])
+            );
+            let _ = app.update(click_summary_label(&app, &renderer, "9 foils")?);
+            assert_eq!(rows(&app), unfiltered);
+        }
+        let _ = app.update(click_summary_label(&app, &renderer, "9 foils")?);
+        let _ = app.update(click_summary_label(&app, &renderer, "Clear filters")?);
+        assert_eq!(
+            rows(&app),
+            BTreeMap::from([
+                ("etched".into(), 4),
+                ("foil".into(), 5),
+                ("nonfoil".into(), 1)
+            ])
+        );
         Ok(())
     }
 

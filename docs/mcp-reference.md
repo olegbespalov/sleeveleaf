@@ -92,6 +92,11 @@ The `initialize` response includes workflow guidance for agent runners.
   (`null` if not known).
   Quantities and addition times then reflect only those copies. Catalog printing
   options remain available, and `scope: "missing"` has no matches with a language.
+  Use `foils_only: true` to include only owned Foil and Etched copies, even
+  when the same card also has nonfoil copies. It combines with other filters,
+  including `language`, and returns no matches with `scope: "missing"`.
+  For example, `{"collection":true,"language":"de","foils_only":true}`
+  finds your German foils across sets.
   Use `next_offset` as `offset` to fetch the next page. The
   default page size is 20 and the maximum is 100. Results omit art, prices,
   and Oracle text.
