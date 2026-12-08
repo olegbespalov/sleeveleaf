@@ -1118,28 +1118,33 @@ impl Store {
         }
     }
 
-    pub fn desktop_snapshot(&self) -> Result<DesktopSnapshot> {
-        // These reads share a connection and therefore the same snapshot,
-        // even while another process commits an MCP or Android batch.
+    // A group of reads can reuse the connection's active transaction, or
+    // take a short snapshot when called on its own. No writes in the callback.
+    pub(crate) fn read_snapshot<T>(&self, read: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        if !self.0.is_autocommit() {
+            return read(self);
+        }
         let tx = self.0.unchecked_transaction()?;
-        let snapshot = DesktopSnapshot {
-            sets: self.sets()?,
-            copies: self.copies()?,
-            decks: self.decks()?,
-            dates: self.latest_finish_additions()?,
-            factions: self.all_faction_labels()?,
-            set_numbers: self.set_numbers()?,
-        };
+        let value = read(self)?;
         tx.commit()?;
-        Ok(snapshot)
+        Ok(value)
     }
 
-    pub(crate) fn collection_snapshot(&mut self) -> Result<(Vec<SavedSet>, Vec<Entry>)> {
-        let tx = self.0.transaction()?;
-        let sets = Self::read_sets(&tx)?;
-        let copies = Self::read_copies(&tx)?;
-        tx.commit()?;
-        Ok((sets, copies))
+    pub fn desktop_snapshot(&self) -> Result<DesktopSnapshot> {
+        self.read_snapshot(|db| {
+            Ok(DesktopSnapshot {
+                sets: db.sets()?,
+                copies: db.copies()?,
+                decks: db.decks()?,
+                dates: db.latest_finish_additions()?,
+                factions: db.all_faction_labels()?,
+                set_numbers: db.set_numbers()?,
+            })
+        })
+    }
+
+    pub(crate) fn collection_snapshot(&self) -> Result<(Vec<SavedSet>, Vec<Entry>)> {
+        self.read_snapshot(|db| Ok((db.sets()?, db.copies()?)))
     }
 
     pub fn copies(&self) -> Result<Vec<Entry>> {
@@ -1617,32 +1622,32 @@ impl Store {
     }
 
     fn read_prices(&self, products: Option<&HashSet<i64>>) -> Result<SavedPrices> {
-        // Read the guide date and its quotes from the same SQLite snapshot.
-        let tx = self.0.unchecked_transaction()?;
-        let Some(date) = self.setting("last-price-guide")? else {
-            return Ok(SavedPrices::default());
-        };
-        let mut saved = SavedPrices {
-            date,
-            ..SavedPrices::default()
-        };
-        if let Some(products) = products {
-            let mut query = tx.prepare(
-                "SELECT product_id,finish,cents FROM quotes WHERE product_id=? AND recorded_at=?",
-            )?;
-            for product in products {
-                Self::read_quotes(
-                    query.query(params![product, saved.date])?,
-                    &mut saved.products,
+        self.read_snapshot(|db| {
+            let Some(date) = db.setting("last-price-guide")? else {
+                return Ok(SavedPrices::default());
+            };
+            let mut saved = SavedPrices {
+                date,
+                ..SavedPrices::default()
+            };
+            if let Some(products) = products {
+                let mut query = db.0.prepare(
+                    "SELECT product_id,finish,cents FROM quotes WHERE product_id=? AND recorded_at=?",
                 )?;
+                for product in products {
+                    Self::read_quotes(
+                        query.query(params![product, saved.date])?,
+                        &mut saved.products,
+                    )?;
+                }
+            } else {
+                let mut query = db
+                    .0
+                    .prepare("SELECT product_id,finish,cents FROM quotes WHERE recorded_at=?")?;
+                Self::read_quotes(query.query([&saved.date])?, &mut saved.products)?;
             }
-        } else {
-            let mut query =
-                tx.prepare("SELECT product_id,finish,cents FROM quotes WHERE recorded_at=?")?;
-            Self::read_quotes(query.query([&saved.date])?, &mut saved.products)?;
-        }
-        tx.commit()?;
-        Ok(saved)
+            Ok(saved)
+        })
     }
 
     fn read_quotes(
@@ -1660,39 +1665,40 @@ impl Store {
     }
 
     fn read_usd_prices(&self, ids: Option<&HashSet<Uuid>>) -> Result<SavedPrices> {
-        let tx = self.0.unchecked_transaction()?;
-        let source = PriceSource::Scryfall;
-        let Some(date) = self.setting("last-scryfall-price-guide")? else {
-            return Ok(SavedPrices::empty(source));
-        };
-        let mut saved = SavedPrices {
-            date,
-            ..SavedPrices::empty(source)
-        };
-        let mut read = |mut rows: rusqlite::Rows<'_>| -> Result<()> {
-            while let Some(row) = rows.next()? {
-                let id = Uuid::from_slice(row.get_ref(0)?.as_blob()?)?;
-                saved
-                    .printings
-                    .entry(id)
-                    .or_default()
-                    .set(row.get_ref(1)?.as_str()?, row.get(2)?);
+        self.read_snapshot(|db| {
+            let source = PriceSource::Scryfall;
+            let Some(date) = db.setting("last-scryfall-price-guide")? else {
+                return Ok(SavedPrices::empty(source));
+            };
+            let mut saved = SavedPrices {
+                date,
+                ..SavedPrices::empty(source)
+            };
+            let mut read = |mut rows: rusqlite::Rows<'_>| -> Result<()> {
+                while let Some(row) = rows.next()? {
+                    let id = Uuid::from_slice(row.get_ref(0)?.as_blob()?)?;
+                    saved
+                        .printings
+                        .entry(id)
+                        .or_default()
+                        .set(row.get_ref(1)?.as_str()?, row.get(2)?);
+                }
+                Ok(())
+            };
+            if let Some(ids) = ids {
+                let mut query = db.0.prepare(
+                    "SELECT printing_id,finish,cents FROM scryfall_quotes WHERE printing_id=?",
+                )?;
+                for id in ids {
+                    read(query.query([id.as_bytes().as_slice()])?)?;
+                }
+            } else {
+                let mut query =
+                    db.0.prepare("SELECT printing_id,finish,cents FROM scryfall_quotes")?;
+                read(query.query([])?)?;
             }
-            Ok(())
-        };
-        if let Some(ids) = ids {
-            let mut query = tx.prepare(
-                "SELECT printing_id,finish,cents FROM scryfall_quotes WHERE printing_id=?",
-            )?;
-            for id in ids {
-                read(query.query([id.as_bytes().as_slice()])?)?;
-            }
-        } else {
-            let mut query = tx.prepare("SELECT printing_id,finish,cents FROM scryfall_quotes")?;
-            read(query.query([])?)?;
-        }
-        tx.commit()?;
-        Ok(saved)
+            Ok(saved)
+        })
     }
 }
 
@@ -1703,6 +1709,60 @@ pub fn progress(catalog: &Catalog, entries: &[Entry]) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_snapshot_keeps_catalog_inventory_and_targeted_quotes_on_one_version() -> Result<()> {
+        use crate::sources::{PriceSnapshot, Quote};
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut writer = Store::open(&path)?;
+        // Let the test commit between the reader's queries without a thread or
+        // timeout. This doesn't change journal mode in the application.
+        writer.0.pragma_update(None, "journal_mode", "WAL")?;
+        let price = |date: &str, cents| PriceSnapshot {
+            date: date.into(),
+            quotes: vec![Quote {
+                id: 19,
+                finish: "nonfoil",
+                cents,
+            }],
+        };
+        writer.save_prices(&price("2026-01-01", 100))?;
+        let reader = Store::open_existing(&path, false)?;
+        reader.read_snapshot(|db| {
+            assert!(db.sets()?.is_empty());
+            let catalog = crate::catalog::fixture::catalog();
+            writer.cache_full_set(catalog.clone())?;
+            writer.apply(
+                &catalog,
+                &Batch {
+                    id: Uuid::new_v4(),
+                    set: catalog.code.clone(),
+                    entries: vec![Entry {
+                        printing_id: "en-47a".into(),
+                        language: "en".into(),
+                        finish: "nonfoil".into(),
+                        quantity: 1,
+                    }],
+                },
+            )?;
+            writer.save_prices(&price("2026-01-02", 200))?;
+            assert!(db.copies()?.is_empty());
+            assert_eq!(
+                db.prices_for([19])?.quote(19, "nonfoil"),
+                Some((100, "2026-01-01"))
+            );
+            Ok(())
+        })?;
+        assert_eq!(reader.sets()?.len(), 1);
+        assert_eq!(reader.copies()?.len(), 1);
+        assert_eq!(
+            reader.prices_for([19])?.quote(19, "nonfoil"),
+            Some((200, "2026-01-02"))
+        );
+        Ok(())
+    }
 
     #[test]
     fn adding_usd_to_existing_database_preserves_eur_and_keeps_each_cache_independent() -> Result<()>

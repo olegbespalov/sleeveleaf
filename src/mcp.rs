@@ -392,7 +392,8 @@ impl Mcp {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
-        self.with_store(false, move |db| search(db, input)).await
+        self.with_store(false, move |db| db.read_snapshot(|db| search(db, input)))
+            .await
     }
 
     #[tool(
@@ -829,7 +830,7 @@ fn set_catalog(db: &Store, code: Option<&str>) -> Result<Catalog> {
     }
 }
 
-fn list_related(db: &mut Store, input: ListRelatedCards) -> Result<Value> {
+fn list_related(db: &Store, input: ListRelatedCards) -> Result<Value> {
     let (sets, copies) = db.collection_snapshot()?;
     let set = input.set.to_ascii_lowercase();
     let language = input
