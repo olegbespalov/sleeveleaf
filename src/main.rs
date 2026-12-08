@@ -7116,12 +7116,10 @@ mod tests {
             &bounds,
         );
         let pixels = renderer.screenshot(Size::new(44, 22), 1.0, palette.background);
+        let (pixels, _) = pixels.as_chunks::<4>();
         for color in [CardColor::White, CardColor::Black] {
             let ([r, g, b], _) = summary_icons::mana_palette(Some(color));
-            assert!(
-                pixels.chunks_exact(4).any(|pixel| pixel == [r, g, b, 255]),
-                "missing {color:?} half"
-            );
+            assert!(pixels.contains(&[r, g, b, 255]), "missing {color:?} half");
         }
         Ok(())
     }

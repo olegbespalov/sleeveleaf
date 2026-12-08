@@ -887,9 +887,13 @@ mod tests {
                 &bounds,
             );
             let pixels = renderer.screenshot(Size::new(1080, 770), 1.0, palette.background);
-            let rows = pixels
-                .chunks_exact(1080 * 4)
-                .filter_map(|row| row.chunks_exact(4).position(|pixel| pixel == ink));
+            let (rows, _) = pixels.as_chunks::<{ 1080 * 4 }>();
+            let rows = rows.iter().filter_map(|row| {
+                row.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .position(|pixel| *pixel == ink)
+            });
             rows.fold((1080, 0), |(left, height), x| (left.min(x), height + 1))
         };
         let (thumbnail_left, thumbnail_height) = image_position(&app);
