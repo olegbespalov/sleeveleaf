@@ -12,6 +12,7 @@ deck-add-target = Deck (optional)
 deck-no-target = No deck
 deck-target-removed = Deck removed
 deck-attach = Add to deck…
+deck-attach-choose = Choose a deck…
 deck-detach = Remove from deck
 deck-rename = Rename
 deck-save-name = Save name

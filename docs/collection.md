@@ -65,8 +65,11 @@ arrow keys. They follow the current collection, set album, or deck in its
 filtered, sorted order, including cards beyond **Load more**. Each finish
 is a separate step. Navigation stops at the first and last cards.
 
+Click the set name in card details to open its album. The copy counts and
+quantity controls are below the artwork.
+
 Create a deck before or after adding cards. Choose it on an add screen or use
-**Add to deck…** beside an existing copy count. A deck links to a specific
+**Add to deck…** in the card’s **⋯** menu. A deck links to a specific
 printing, language, and finish, and shows all the copies you own of that
 combination. Decks can overlap. **Remove from deck** and deleting a deck leave
 your inventory alone.

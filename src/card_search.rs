@@ -724,6 +724,19 @@ impl App {
         p: &Printing,
         language: Option<&str>,
     ) -> String {
+        self.printing_caption_parts(set, p, language)
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
+    pub(super) fn printing_caption_parts(
+        &self,
+        set: &str,
+        p: &Printing,
+        language: Option<&str>,
+    ) -> [Option<String>; 3] {
         let code = p.set.to_ascii_uppercase();
         let set = if p.set.is_empty() || set.is_empty() {
             code
@@ -736,10 +749,6 @@ impl App {
                 .map(|n| self.fmt("card-number", &[("number", n.to_owned())])),
             language.map(|language| self.l.language(language)),
         ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ")
     }
 }
 

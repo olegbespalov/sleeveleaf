@@ -496,6 +496,7 @@ enum Message {
     GallerySort(Choice<GallerySort>),
     ClearFilters,
     ToggleCardActions,
+    ToggleDetailDeckPicker,
     OpenCardNote,
     OpenCustomFaction,
     RefreshCardPrice,
@@ -574,8 +575,15 @@ enum DetailPanel {
     #[default]
     Closed,
     Actions,
+    DeckPicker,
     Note(text_editor::Content),
     Faction(String),
+}
+
+impl DetailPanel {
+    fn is_menu(&self) -> bool {
+        matches!(self, Self::Actions | Self::DeckPicker)
+    }
 }
 
 // A projection holds positions in the current inventory snapshot rather than
@@ -1708,7 +1716,14 @@ impl App {
             }
             Message::ToggleCardActions => match self.detail_panel {
                 DetailPanel::Closed => self.detail_panel = DetailPanel::Actions,
-                DetailPanel::Actions => self.detail_panel = DetailPanel::Closed,
+                DetailPanel::Actions | DetailPanel::DeckPicker => {
+                    self.detail_panel = DetailPanel::Closed;
+                }
+                _ => {}
+            },
+            Message::ToggleDetailDeckPicker => match self.detail_panel {
+                DetailPanel::Actions => self.detail_panel = DetailPanel::DeckPicker,
+                DetailPanel::DeckPicker => self.detail_panel = DetailPanel::Actions,
                 _ => {}
             },
             Message::RefreshCardPrice => return self.refresh_detail_price(),
@@ -4640,7 +4655,7 @@ impl App {
             .padding([3, 10])
             .height(34)
             .on_press(Message::ToggleCardActions);
-        if matches!(self.detail_panel, DetailPanel::Actions) {
+        if self.detail_panel.is_menu() {
             return trigger.into();
         }
         tooltip(
@@ -4659,6 +4674,8 @@ impl App {
         &self,
         can_edit_faction: bool,
         can_refresh_price: bool,
+        copies: &[&Entry],
+        single_language: Option<&str>,
     ) -> Element<'_, Message> {
         let action = |key, message| {
             self.quiet(key, message)
@@ -4670,24 +4687,57 @@ impl App {
         } else {
             "note-add"
         };
-        let list = column![action(note_label, Message::OpenCardNote)]
-            .push_maybe(
-                can_edit_faction.then(|| action("faction-input", Message::OpenCustomFaction)),
-            )
-            .push_maybe(can_refresh_price.then(|| {
-                button(self.font.at(14.0, self.l.t("price-refresh-action")))
-                    .style(button::text)
-                    .width(Length::Fill)
-                    .padding([7, 12])
-                    .on_press_maybe(
-                        self.price_lookup
-                            .is_none()
-                            .then_some(Message::RefreshCardPrice),
+        let deck_pickers: Vec<_> = copies
+            .iter()
+            .copied()
+            .filter(|_| self.detail_back != View::Deck)
+            .filter_map(|entry| {
+                Some(
+                    column![]
+                        .push_maybe(
+                            single_language
+                                .is_none()
+                                .then(|| self.font.at(13.0, self.l.language(&entry.language))),
+                        )
+                        .push(self.attach_to_deck_picker(entry)?)
+                        .spacing(4),
+                )
+            })
+            .collect();
+        let list = if matches!(self.detail_panel, DetailPanel::DeckPicker) {
+            column![action("back", Message::ToggleDetailDeckPicker)]
+                .push(
+                    scrollable(
+                        Column::with_children(deck_pickers.into_iter().map(Into::into)).spacing(8),
                     )
-            }));
+                    .height(Length::Shrink),
+                )
+                .spacing(5)
+        } else {
+            column![action(note_label, Message::OpenCardNote)]
+                .push_maybe(
+                    (!deck_pickers.is_empty())
+                        .then(|| action("deck-attach", Message::ToggleDetailDeckPicker)),
+                )
+                .push_maybe(
+                    can_edit_faction.then(|| action("faction-input", Message::OpenCustomFaction)),
+                )
+                .push_maybe(can_refresh_price.then(|| {
+                    button(self.font.at(14.0, self.l.t("price-refresh-action")))
+                        .style(button::text)
+                        .width(Length::Fill)
+                        .padding([7, 12])
+                        .on_press_maybe(
+                            self.price_lookup
+                                .is_none()
+                                .then_some(Message::RefreshCardPrice),
+                        )
+                }))
+        };
         container(
             container(list)
-                .max_width(190)
+                .max_width(225)
+                .max_height(280)
                 .padding(4)
                 .style(container::bordered_box),
         )
@@ -4699,7 +4749,7 @@ impl App {
         .into()
     }
 
-    fn detail_note_view(&self) -> Option<Element<'_, Message>> {
+    fn detail_note_editor(&self) -> Option<Element<'_, Message>> {
         if let DetailPanel::Note(content) = &self.detail_panel {
             let original = self.detail_note.as_deref().unwrap_or_default();
             return Some(
@@ -4728,7 +4778,12 @@ impl App {
                 .into(),
             );
         }
-        self.detail_note.as_ref().map(|note| {
+        None
+    }
+
+    fn detail_saved_note(&self) -> Option<Element<'_, Message>> {
+        let note = self.detail_note.as_ref()?;
+        (!matches!(self.detail_panel, DetailPanel::Note(_))).then(|| {
             column![
                 self.font.at(12.0, self.l.t("note-label")),
                 self.font
@@ -4968,6 +5023,36 @@ impl App {
         )
     }
 
+    fn detail_caption(
+        &self,
+        c: &Catalog,
+        p: &Printing,
+        language: Option<&str>,
+    ) -> Element<'_, Message> {
+        let [set, number, language] = self.printing_caption_parts(&c.name, p, language);
+        let mut spans = Vec::new();
+        if let Some(set) = set {
+            let link = !c.code.is_empty()
+                && self.owned_set_codes.contains(&c.code)
+                && !self.navigation_busy();
+            spans.push(
+                span(set)
+                    .underline(link)
+                    .link_maybe(link.then(|| c.code.clone())),
+            );
+        }
+        for value in [number, language].into_iter().flatten() {
+            if !spans.is_empty() {
+                spans.push(span(" · "));
+            }
+            spans.push(span(value));
+        }
+        rich_text(spans)
+            .size(self.font.base())
+            .on_link_click(Message::OpenSavedSet)
+            .into()
+    }
+
     fn details(&self) -> Element<'_, Message> {
         let Some((c, p)) = self.detail_printing() else {
             return self.welcome();
@@ -5029,10 +5114,7 @@ impl App {
         {
             title = title.push(self.refresh_details_button(Some(id)));
         }
-        if matches!(
-            self.detail_panel,
-            DetailPanel::Closed | DetailPanel::Actions
-        ) {
+        if matches!(self.detail_panel, DetailPanel::Closed) || self.detail_panel.is_menu() {
             title = title.push(self.card_actions_button());
         }
         let caption_language = if copies.is_empty() {
@@ -5040,25 +5122,31 @@ impl App {
         } else {
             single_language
         };
-        let details = column![
-            title,
-            self.font
-                .text(self.printing_caption(&c.name, p, caption_language)),
-        ]
-        .push_maybe(
-            p.is_manual()
-                .then(|| self.font.at(13.0, self.l.t("manual-card-details"))),
-        )
-        .push_maybe(
-            (printing_rarity_badge(p).is_some()
-                || !p.card_types.is_empty()
-                || p.colors.is_some()
-                || matches!(self.detail_finish.as_str(), "foil" | "etched")
-                || by_number.contains_key(p.number.as_str()))
-            .then(|| tags.wrap()),
-        )
-        .push(self.oracle_view(p));
-        let copies_view = copies.into_iter().fold(details, |c, e| {
+        let right = column![title, self.detail_caption(c, p, caption_language)]
+            .push_maybe(
+                p.is_manual()
+                    .then(|| self.font.at(13.0, self.l.t("manual-card-details"))),
+            )
+            .push_maybe(
+                (printing_rarity_badge(p).is_some()
+                    || !p.card_types.is_empty()
+                    || p.colors.is_some()
+                    || matches!(self.detail_finish.as_str(), "foil" | "etched")
+                    || by_number.contains_key(p.number.as_str()))
+                .then(|| tags.wrap()),
+            )
+            .push(self.oracle_view(p))
+            .push_maybe(self.detail_note_editor())
+            .push_maybe(
+                self.detail_price(p)
+                    .map(|(cents, date)| self.dated_quote_view(cents, date)),
+            )
+            .push_maybe(self.detail_faction_editor(c, p))
+            .push_maybe(self.printing_variants_view(c, p, single_language))
+            .push_maybe(self.related_cards_view(p))
+            .spacing(8)
+            .width(Length::Fill);
+        let copy_rows = copies.iter().copied().map(|e| {
             let mut quantity = Row::new().spacing(10).align_y(Alignment::Center);
             if single_language.is_none() {
                 quantity = quantity.push(self.font.text(self.l.language(&e.language)));
@@ -5074,28 +5162,12 @@ impl App {
                     quantity
                 }
             } else {
-                let quantity = quantity
+                quantity
                     .push(self.quiet("copy-remove", Message::CopyQty(e.clone(), false)))
-                    .push(self.quiet("copy-add", Message::CopyQty(e.clone(), true)));
-                if let Some(picker) = self.attach_to_deck_picker(e) {
-                    quantity.push(picker)
-                } else {
-                    quantity
-                }
+                    .push(self.quiet("copy-add", Message::CopyQty(e.clone(), true)))
             };
-            c.push(quantity.wrap())
+            quantity.wrap().into()
         });
-        let right = copies_view
-            .push_maybe(self.detail_note_view())
-            .push_maybe(
-                self.detail_price(p)
-                    .map(|(cents, date)| self.dated_quote_view(cents, date)),
-            )
-            .push_maybe(self.detail_faction_editor(c, p))
-            .push_maybe(self.printing_variants_view(c, p, single_language))
-            .push_maybe(self.related_cards_view(p))
-            .spacing(8)
-            .width(Length::Fill);
         let preview = self.art_view(
             p,
             370.0,
@@ -5124,21 +5196,24 @@ impl App {
             .push_maybe(
                 show_image_language.then(|| self.font.at(12.0, self.image_language_caption(p))),
             )
+            .push_maybe((!copies.is_empty()).then(|| Column::with_children(copy_rows).spacing(4)))
+            .push_maybe(self.detail_saved_note())
             .spacing(7)
             .width(270)
             .align_x(Alignment::Center);
         let mut details = stack![row![art, right].spacing(24)];
-        if matches!(self.detail_panel, DetailPanel::Actions) {
-            details =
-                details
-                    .push(
-                        mouse_area(space().width(Length::Fill).height(Length::Fill))
-                            .on_press(Message::CloseDetailPanel),
-                    )
-                    .push(self.detail_actions(
-                        Self::can_edit_faction(c, p),
-                        self.can_refresh_card_price(p),
-                    ));
+        if self.detail_panel.is_menu() {
+            details = details
+                .push(
+                    mouse_area(space().width(Length::Fill).height(Length::Fill))
+                        .on_press(Message::CloseDetailPanel),
+                )
+                .push(self.detail_actions(
+                    Self::can_edit_faction(c, p),
+                    self.can_refresh_card_price(p),
+                    &copies,
+                    single_language,
+                ));
         }
         self.panel(
             if self.detail_back == View::Deck {
@@ -8230,6 +8305,175 @@ mod tests {
         assert_eq!(app.summary.of_color(CardColor::Red), 1);
         assert_eq!(app.summary.colorless, 0);
         let _ = app.view();
+        Ok(())
+    }
+
+    fn click_summary_label(
+        app: &App,
+        renderer: &iced::Renderer,
+        label: &str,
+    ) -> anyhow::Result<Message> {
+        use anyhow::Context;
+        use iced::{
+            Event, Size,
+            advanced::{
+                Shell, clipboard,
+                layout::{Layout, Limits},
+                widget::Tree,
+            },
+            mouse,
+        };
+
+        let mut view = app.view();
+        let mut tree = Tree::new(view.as_widget());
+        let widget = view.as_widget_mut();
+        let size = Size::new(1080., 770.);
+        let node = widget.layout(&mut tree, renderer, &Limits::new(size, size));
+        let layout = Layout::new(&node);
+        let mut visible = VisibleText::default();
+        widget.operate(&mut tree, layout, renderer, &mut visible);
+        let bounds = visible
+            .0
+            .iter()
+            .find(|(text, _)| text.replace(['\u{2068}', '\u{2069}'], "") == label)
+            .map(|(_, bounds)| bounds)
+            .with_context(|| label.to_owned())?;
+        let mut messages = Vec::new();
+        for event in [
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        ] {
+            widget.update(
+                &mut tree,
+                &Event::Mouse(event),
+                layout,
+                mouse::Cursor::Available(bounds.center()),
+                renderer,
+                &mut clipboard::Null,
+                &mut Shell::new(&mut messages),
+                &node.bounds(),
+            );
+        }
+        assert_eq!(messages.len(), 1, "clicking {label} should emit one action");
+        messages.pop().context("summary button click")
+    }
+
+    #[test]
+    fn card_detail_controls_open_the_album_and_keep_deck_actions_in_the_menu() -> anyhow::Result<()>
+    {
+        use anyhow::Context;
+        use iced::{
+            Event, Point, Size,
+            advanced::{
+                Shell, clipboard,
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+            mouse,
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let mut store = Store::open(&path)?;
+        let catalog = deck_fixture()?;
+        store.cache_full_set(catalog.clone())?;
+        let entries =
+            [("en", "nonfoil", 2), ("en", "foil", 5)].map(|(language, finish, quantity)| Entry {
+                printing_id: "en-47a".into(),
+                language: language.into(),
+                finish: finish.into(),
+                quantity,
+            });
+        store.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: entries.to_vec(),
+            },
+        )?;
+        store.create_deck("Paper tools")?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let _ = app.update(Message::InspectCollection(
+            catalog.code.clone(),
+            "en-47a".into(),
+            "nonfoil".into(),
+        ));
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+
+        {
+            let mut view = app.view();
+            let mut tree = Tree::new(view.as_widget());
+            let widget = view.as_widget_mut();
+            let size = Size::new(1080., 770.);
+            let node = widget.layout(&mut tree, &renderer, &Limits::new(size, size));
+            let mut visible = VisibleText::default();
+            widget.operate(&mut tree, Layout::new(&node), &renderer, &mut visible);
+            let art = visible
+                .0
+                .get(&app.fmt("card-number", &[("number", "47a".into())]))
+                .context("art placeholder")?;
+            let count = visible.0.get(&app.count(2)).context("copy count")?;
+            let title = visible.0.get("Paper Lantern").context("card title")?;
+            assert!(count.y > art.y + art.height && count.x < title.x);
+            assert!(!visible.0.contains_key(&app.l.t("deck-attach")));
+        }
+
+        let _ = app.update(click_summary_label(&app, &renderer, "+1")?);
+        assert!(
+            app.copies
+                .iter()
+                .any(|entry| entry.finish == "nonfoil" && entry.quantity == 3)
+        );
+        assert!(app.copies.contains(&entries[1]));
+        let _ = app.update(click_summary_label(&app, &renderer, "⋯")?);
+        let _ = app.update(click_summary_label(&app, &renderer, "Add to deck…")?);
+        assert!(matches!(app.detail_panel, DetailPanel::DeckPicker));
+        let _ = app.update(Message::CloseDetailPanel);
+
+        let album = {
+            let (c, p) = app.detail_printing().context("opened card")?;
+            let mut caption = app.detail_caption(c, p, Some("en"));
+            let mut tree = Tree::new(caption.as_widget());
+            let widget = caption.as_widget_mut();
+            let node = widget.layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(500., 50.)),
+            );
+            let layout = Layout::new(&node);
+            let cursor = mouse::Cursor::Available(Point::new(10., node.bounds().center().y));
+            let mut messages = Vec::new();
+            for event in [
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                widget.update(
+                    &mut tree,
+                    &Event::Mouse(event),
+                    layout,
+                    cursor,
+                    &renderer,
+                    &mut clipboard::Null,
+                    &mut Shell::new(&mut messages),
+                    &node.bounds(),
+                );
+            }
+            messages.pop().context("linked set name")?
+        };
+        let _ = app.update(album);
+        assert_eq!(app.view, View::Album);
+        assert_eq!(
+            app.selected_catalog().context("opened album")?.code,
+            catalog.code
+        );
+        assert_eq!(app.album_cards().len(), 2);
         Ok(())
     }
 

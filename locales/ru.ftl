@@ -12,6 +12,7 @@ deck-add-target = Колода (необязательно)
 deck-no-target = Без колоды
 deck-target-removed = Колода удалена
 deck-attach = Добавить в колоду…
+deck-attach-choose = Выбрать колоду…
 deck-detach = Убрать из колоды
 deck-rename = Переименовать
 deck-save-name = Сохранить название

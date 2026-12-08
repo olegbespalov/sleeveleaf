@@ -190,6 +190,9 @@ impl App {
             }
             Action::Target(id) => self.deck_view.target = id,
             Action::Attach(id, entry) => {
+                if matches!(self.detail_panel, super::DetailPanel::DeckPicker) {
+                    self.detail_panel = super::DetailPanel::Closed;
+                }
                 self.save_deck_edit(
                     id,
                     &DeckEdit::Attach {
@@ -410,7 +413,8 @@ impl App {
                 Message::Deck(Action::Attach(choice.key, entry.clone()))
             })
             .text_size(self.font.base())
-            .placeholder(self.l.t("deck-attach"))
+            .width(Length::Fill)
+            .placeholder(self.l.t("deck-attach-choose"))
             .padding([5, 8])
             .into(),
         )
