@@ -997,7 +997,10 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
     } = input;
     let set = set.as_deref();
     filters.scope = Scope::Owned;
-    let sets = db.sets()?;
+    let sets = match set {
+        Some(code) => db.set_catalog(code)?.into_iter().collect(),
+        None => db.sets()?,
+    };
     let deck = deck
         .as_deref()
         .map(|name| db.deck_named(name))
@@ -1182,6 +1185,46 @@ mod tests {
 
     fn protocol(test: impl AsyncFnOnce(Client, PathBuf) -> Result<()>) -> Result<()> {
         protocol_with_price_lookup(None, test)
+    }
+
+    #[test]
+    fn scoped_owned_search_does_not_read_other_catalogs() -> Result<()> {
+        protocol(async |mut client, db_path| {
+            let mut store = Store::open(&db_path)?;
+            let saved = fixture::catalog();
+            store.cache_full_set(saved.clone())?;
+            store.apply(
+                &saved,
+                &Batch {
+                    id: Uuid::new_v4(),
+                    set: saved.code.clone(),
+                    entries: vec![Entry {
+                        printing_id: "en-47a".into(),
+                        language: "en".into(),
+                        finish: "nonfoil".into(),
+                        quantity: 1,
+                    }],
+                },
+            )?;
+            // A set-filtered query must not load even an unreadable unrelated
+            // cached set. A full collection search still reads both sets.
+            rusqlite::Connection::open(&db_path)?.execute(
+                "INSERT INTO set_catalogs(code, body, complete) VALUES ('other', 'invalid', 1)",
+                [],
+            )?;
+
+            for (set, total) in [("demo", 1), ("unknown", 0)] {
+                let result = client
+                    .call("search_cards", json!({"collection": true, "set": set}))
+                    .await?;
+                assert_eq!(result["structuredContent"]["total"], total, "{result}");
+            }
+            let full = client
+                .call("search_cards", json!({"collection": true}))
+                .await?;
+            assert_eq!(full["isError"], true, "{full}");
+            Ok(())
+        })
     }
 
     #[test]
