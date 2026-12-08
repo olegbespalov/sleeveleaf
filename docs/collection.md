@@ -29,6 +29,27 @@ multicolor card with that color. It uses card colors, not Commander color
 identity. Choose **Tokens** in the rarity filter to find physical tokens.
 They’re marked with a **T**.
 
+Open **All universes** in the collection or a deck to show **Magic worlds
+only**, **All crossovers**, or a known franchise represented in that view.
+The set menu then shows only sets with matching owned printings in that
+view. If your selected set no longer matches, the set menu returns to
+**Any set** without clearing your other filters.
+For example, the Teenage Mutant Ninja Turtles and Star Trek menus each group
+their main set with their companion releases. A card’s universe follows its
+printing, not its name. For example, an Ikoria card and its Godzilla variant
+can appear in different groups.
+
+The filter works offline with built-in rules for known sets and selected
+printings in mixed sets. **Unknown universe** covers cards without enough
+information and sets or printings not covered by those rules. They stay out
+of **Magic worlds only**. **All crossovers** includes Universes Beyond and
+other licensed crossovers such as Dungeons & Dragons.
+
+The same menu is available in **Sets** and works alongside the name or code
+search and sort order. A set appears if at least one of your printings in it
+matches. A mixed set can appear under multiple universes, but its album,
+completion and saved value still reflect the whole set and your copies in it.
+
 Each gallery shows a separate tile for every language and finish you own
 of a card. The number beside the artwork counts copies of that version.
 Sort by name, matching copy count, or saved per-copy price.

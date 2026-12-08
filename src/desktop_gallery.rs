@@ -2,7 +2,10 @@ use super::{
     App, Filter, Filters, FinishCard, GALLERY_ID, GallerySort, Message, PAGE, View, album,
 };
 use iced::{Task, widget::operation};
-use sleeveleaf::catalog::{CardType, Entry, Rarity, normalize};
+use sleeveleaf::{
+    catalog::{CardType, Catalog, Entry, Rarity, normalize},
+    universe::UniverseFilter,
+};
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, HashMap, HashSet},
@@ -127,6 +130,53 @@ impl App {
                 .active_deck()
                 .map_or(&[], |deck| deck.entries.as_slice()),
             _ => &self.copies,
+        }
+    }
+
+    pub(super) fn deck_gallery_ids(&self, view: View) -> Option<HashSet<&str>> {
+        (view == View::Deck).then(|| {
+            self.gallery_entries(view)
+                .iter()
+                .filter(|entry| entry.quantity > 0)
+                .map(|entry| entry.printing_id.as_str())
+                .collect()
+        })
+    }
+
+    pub(super) fn gallery_catalogs<'a>(
+        &'a self,
+        deck_ids: Option<&HashSet<&'a str>>,
+        universe: UniverseFilter,
+    ) -> impl Iterator<Item = &'a Catalog> + Clone {
+        self.sets
+            .iter()
+            .map(|saved| &saved.catalog)
+            .filter(move |catalog| {
+                if let Some(deck_ids) = deck_ids {
+                    self.owned_printings
+                        .printings(catalog)
+                        .any(|p| deck_ids.contains(p.id.as_str()) && universe.accepts(p))
+                } else {
+                    self.owned_set_universes
+                        .get(&catalog.code)
+                        .is_some_and(|universes| {
+                            universes.iter().any(|&u| universe.accepts_universe(u))
+                        })
+                }
+            })
+    }
+
+    pub(super) fn keep_gallery_set_compatible(&mut self, view: View) {
+        let state = self.gallery_state(view);
+        let Some(code) = state.set.as_deref() else {
+            return;
+        };
+        let deck_ids = self.deck_gallery_ids(view);
+        if !self
+            .gallery_catalogs(deck_ids.as_ref(), state.filters.universe)
+            .any(|catalog| catalog.code == code)
+        {
+            self.gallery_state_mut(view).set = None;
         }
     }
 

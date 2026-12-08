@@ -28,7 +28,10 @@ The `initialize` response includes workflow guidance for agent runners.
 ## Card tools
 
 - **`list_sets`** lists sets with owned cards, optionally filtered by a
-  case-insensitive name or code substring in `query`. Each entry includes
+  case-insensitive name or code substring in `query` and by `universe`
+  using the same values as `search_cards`. A set matches if at least one
+  owned printing matches, and its estimate still covers all owned copies
+  in that set. Each entry includes
   `set`, `set_name`, the known `release_year`, and the local album
   `set_url`. The `estimate` uses the selected source's saved prices and includes
   `amount`, `currency`, `date`, `priced_copies`, and `total_copies`, or is
@@ -97,6 +100,14 @@ The `initialize` response includes workflow guidance for agent runners.
   including `language`, and returns no matches with `scope: "missing"`.
   For example, `{"collection":true,"language":"de","foils_only":true}`
   finds your German foils across sets.
+  Pass `universe: "magic"` for known Magic worlds, `"crossovers"` for
+  known crossovers, `"unknown"` for unclassified printings, or a franchise
+  key such as `"teenage_mutant_ninja_turtles"`, `"star_trek"`, or
+  `"middle_earth"`. Omit it or use `"any"` to include all printings.
+  To pick a matching set first, call `list_sets` with that universe.
+  The same offline rules apply to the collection, decks, and cached-set
+  searches. Each row returns `universe` (`"magic"`, `"crossover"`, or
+  `"unknown"`) and its `franchise` key, or `null`.
   Use `next_offset` as `offset` to fetch the next page. The
   default page size is 20 and the maximum is 100. Results omit art, prices,
   and Oracle text.

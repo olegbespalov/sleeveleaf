@@ -13,6 +13,7 @@ use crate::{
     relations::{OwnedRelations, other_variants, owned_variants},
     sources::{self, CardMatch, PrintingPage},
     store::{MAX_BATCH, Receipt, SavedPrices, Store},
+    universe::{self, Universe, UniverseFilter},
 };
 use anyhow::{Context, Result, ensure};
 use rmcp::{
@@ -38,6 +39,8 @@ const NO_SET: &str = "No set loaded. Load a set in Sleeveleaf first.";
 struct ListSets {
     /// Optional case-insensitive substring of the set name or code.
     query: String,
+    /// Include sets with at least one owned printing in this universe or franchise.
+    universe: UniverseFilter,
     /// By default, sort by name. Use price_asc or price_desc for saved set value.
     sort: Option<SetValueSort>,
 }
@@ -67,6 +70,8 @@ struct SearchCards {
     color: ColorFilter,
     /// Exact faction name, case-insensitive, including local overrides.
     faction: Option<String>,
+    /// Magic worlds, all crossovers, one known franchise, or unknown. Offline, by printing.
+    universe: UniverseFilter,
     /// Only cards without a faction. Cannot be combined with a faction name.
     no_faction: bool,
     /// Exact artist name, case-insensitive, including face-specific credits.
@@ -99,6 +104,7 @@ impl Default for SearchCards {
             card_type: TypeFilter::Any,
             color: ColorFilter::Any,
             faction: None,
+            universe: UniverseFilter::Any,
             no_faction: false,
             artist: None,
             language: None,
@@ -261,7 +267,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "List sets with owned cards, optionally filtering by set name or code or sorting by saved total value. Includes estimates and local album links without loading new sets or refreshing prices.",
+        description = "List sets with owned cards. Filter by set name or code and by universe (magic, crossovers, unknown, or a franchise such as star_trek), or sort by saved total value. A set matches if it contains an owned printing in that universe. Includes full-set owned estimates and local album links without loading new sets or refreshing prices.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_sets(&self, Parameters(input): Parameters<ListSets>) -> CallToolResult {
@@ -270,7 +276,7 @@ impl Mcp {
             Ok(true) => {
                 self.with_store(false, move |db| {
                     let (sets, copies) = db.collection_snapshot()?;
-                    let owned_ids = copies
+                    let owned_ids: HashSet<_> = copies
                         .iter()
                         .filter(|entry| entry.quantity > 0)
                         .map(|entry| entry.printing_id.as_str())
@@ -279,8 +285,11 @@ impl Mcp {
                         .iter()
                         .map(|set| &set.catalog)
                         .filter(|catalog| {
-                            catalog.has_owned_printing(&owned_ids)
+                            !catalog.code.is_empty()
                                 && catalog.matches_set_query(&input.query)
+                                && catalog.printings.iter().any(|p| {
+                                    owned_ids.contains(p.id.as_str()) && input.universe.accepts(p)
+                                })
                         })
                         .collect();
                     let prices = db.prices_for_printings(
@@ -391,7 +400,7 @@ impl Mcp {
 
     #[tool(
         title = "Search the collection or a saved set",
-        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Use fuzzy: true with a collection or deck for typo-tolerant offline ranking. Owned gallery results are split by actual copy language and finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, exact artist name, actual owned-copy language and foils_only (owned Foil and Etched). Returns printing IDs, owned copies, and local Sleeveleaf links. Use card_url on an owned gallery row to open its exact language and finish.",
+        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Use fuzzy: true with a collection or deck for typo-tolerant offline ranking. Owned gallery results are split by actual copy language and finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, universe, exact artist name, actual owned-copy language and foils_only (owned Foil and Etched). Set universe to magic for confirmed Magic worlds or crossovers for any known crossover. Returns printing IDs, owned copies, and local Sleeveleaf links. Use card_url on an owned gallery row to open its exact language and finish.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
@@ -921,6 +930,7 @@ fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
         card_type: input.card_type,
         color: input.color,
         faction,
+        universe: input.universe,
         artist: input
             .artist
             .as_deref()
@@ -1146,9 +1156,16 @@ fn search_row<'a>(
             })
         })
         .collect();
+    let (universe, franchise) = match universe::classify(printing) {
+        Universe::Magic => ("magic", None),
+        Universe::Crossover(franchise) => ("crossover", Some(franchise)),
+        Universe::Unknown => ("unknown", None),
+    };
     json!({
         "collector_number": printing.collector_number(),
         "name": printing.name,
+        "universe": universe,
+        "franchise": franchise,
         "rarity": printing.rarity,
         "is_token": printing.token_status(),
         "card_types": printing.card_types,
@@ -1415,6 +1432,64 @@ mod tests {
                     assert_eq!(row["set_url"], format!("sleeveleaf://set/{code}"));
                 }
             }
+            assert_eq!(store.copies()?.len(), 2);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn list_sets_filters_by_the_universe_of_owned_printings() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let mixed: Catalog = serde_json::from_value(json!({
+                "code": "iko", "name": "Paper Monsters", "printings": [
+                    {"id": "fox", "set": "iko", "number": "17", "name": "Paper Fox",
+                     "lang": "en", "finishes": ["nonfoil"]},
+                    {"id": "lizard", "set": "iko", "number": "370", "name": "Paper Lizard",
+                     "lang": "en", "finishes": ["nonfoil"]},
+                ],
+            }))?;
+            store.cache_full_set(mixed.clone())?;
+            let batch = |id: &str| Batch {
+                id: Uuid::new_v4(),
+                set: "iko".into(),
+                entries: vec![Entry {
+                    printing_id: id.into(),
+                    language: "en".into(),
+                    finish: "nonfoil".into(),
+                    quantity: 1,
+                }],
+            };
+            store.apply(&mixed, &batch("lizard"))?;
+            let result = client
+                .call("list_sets", json!({"universe": "magic"}))
+                .await?;
+            assert_eq!(result["structuredContent"]["sets"], json!([]));
+
+            store.apply(&mixed, &batch("fox"))?;
+            let full = client.call("list_sets", json!({})).await?;
+            let full_rows = &full["structuredContent"]["sets"];
+            assert_eq!(full_rows[0]["set_url"], "sleeveleaf://set/iko");
+            for universe in ["magic", "godzilla", "crossovers"] {
+                let result = client
+                    .call(
+                        "list_sets",
+                        json!({
+                            "universe": universe, "query": "MONSTERS", "sort": "price_desc",
+                        }),
+                    )
+                    .await?;
+                assert_eq!(&result["structuredContent"]["sets"], full_rows);
+            }
+            let result = client
+                .call(
+                    "list_sets",
+                    json!({
+                        "universe": "godzilla", "query": "something else",
+                    }),
+                )
+                .await?;
+            assert_eq!(result["structuredContent"]["sets"], json!([]));
             assert_eq!(store.copies()?.len(), 2);
             Ok(())
         })
@@ -2273,6 +2348,107 @@ mod tests {
             let page = &result["structuredContent"];
             assert_eq!(page["total"], 1);
             assert_eq!(page["cards"][0]["owned_quantity"], 4);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn protocol_universe_filters_exact_printings_across_sets_and_in_a_cached_set() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            for (code, numbers) in [
+                ("iko", &["17", "370"][..]),
+                ("tmt", &["1"][..]),
+                ("pza", &["1"][..]),
+                ("trk", &["1"][..]),
+                ("unmapped", &["1"][..]),
+            ] {
+                let printings: Vec<_> = numbers
+                    .iter()
+                    .map(|number| {
+                        json!({
+                            "id": format!("{code}-{number}"), "set": code, "number": number,
+                            "name": "Paper Fox", "lang": "en", "finishes": ["nonfoil"],
+                        })
+                    })
+                    .collect();
+                let catalog: Catalog = serde_json::from_value(json!({
+                    "code": code, "name": code, "printings": printings,
+                }))?;
+                store.cache_full_set(catalog.clone())?;
+                store.apply_album_batch_to(
+                    &catalog,
+                    Batch {
+                        id: Uuid::new_v4(),
+                        set: code.into(),
+                        entries: catalog
+                            .printings
+                            .iter()
+                            .map(|printing| Entry {
+                                printing_id: printing.id.clone(),
+                                language: "en".into(),
+                                finish: "nonfoil".into(),
+                                quantity: 1,
+                            })
+                            .collect(),
+                    },
+                    Some(DeckTarget::Name("Paper Animals")),
+                )?;
+            }
+
+            for (filter, universe, expected) in [
+                ("magic", "magic", &["iko-17"][..]),
+                (
+                    "crossovers",
+                    "crossover",
+                    &["iko-370", "pza-1", "tmt-1", "trk-1"][..],
+                ),
+                (
+                    "teenage_mutant_ninja_turtles",
+                    "crossover",
+                    &["pza-1", "tmt-1"][..],
+                ),
+                ("star_trek", "crossover", &["trk-1"][..]),
+                ("unknown", "unknown", &["unmapped-1"][..]),
+            ] {
+                let result = client
+                    .call(
+                        "search_cards",
+                        json!({"collection": true, "universe": filter, "query": "fox"}),
+                    )
+                    .await?;
+                let mut ids = Vec::new();
+                for row in result["structuredContent"]["cards"]
+                    .as_array()
+                    .context("missing cards")?
+                {
+                    assert_eq!(row["universe"], universe);
+                    ids.push(row["printing_id"].as_str().context("missing printing ID")?);
+                }
+                ids.sort_unstable();
+                assert_eq!(ids, expected);
+            }
+            let result = client
+                .call(
+                    "search_cards",
+                    json!({"set": "iko", "universe": "godzilla"}),
+                )
+                .await?;
+            let page = &result["structuredContent"];
+            assert_eq!(page["total"], 1);
+            assert_eq!(page["cards"][0]["collector_number"], "370");
+            assert_eq!(page["cards"][0]["franchise"], "godzilla");
+
+            let result = client
+                .call(
+                    "search_cards",
+                    json!({"deck": "Paper Animals", "universe": "magic"}),
+                )
+                .await?;
+            let page = &result["structuredContent"];
+            assert_eq!(page["total"], 1);
+            assert_eq!(page["cards"][0]["printing_id"], "iko-17");
+            assert_eq!(page["cards"][0]["owned_quantity"], 1);
             Ok(())
         })
     }

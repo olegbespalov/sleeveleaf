@@ -8,6 +8,7 @@ use iced::{
 };
 use sleeveleaf::{
     album::SetCoverage, catalog::Catalog, i18n::I18n, pricing::SetValueSort, store::PriceTotals,
+    universe::UniverseFilter,
 };
 use std::cmp::Ordering;
 
@@ -114,7 +115,17 @@ impl App {
             .iter()
             .map(|set| &set.catalog)
             .filter(|c| {
-                self.owned_set_codes.contains(&c.code) && c.matches_set_query(&self.set_query)
+                self.owned_set_codes.contains(&c.code)
+                    && c.matches_set_query(&self.set_query)
+                    && (self.set_universe == UniverseFilter::Any
+                        || self
+                            .owned_set_universes
+                            .get(&c.code)
+                            .is_some_and(|universes| {
+                                universes
+                                    .iter()
+                                    .any(|&u| self.set_universe.accepts_universe(u))
+                            }))
             })
             .collect();
         let mut prices = self
@@ -148,6 +159,19 @@ impl App {
                 .padding([10, 12])
                 .width(Length::Fill),
         ];
+        let controls = if self.owned_set_codes.is_empty() {
+            controls
+        } else {
+            controls.push(
+                self.universe_picker(
+                    self.owned_set_universes.values().flatten().copied(),
+                    self.set_universe,
+                    Message::SetUniverse,
+                )
+                .text_size(self.font.scale(15.0))
+                .padding([10, 12]),
+            )
+        };
         let controls = if self.owned_set_codes.len() > 1 {
             controls.push(
                 row![

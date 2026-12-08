@@ -46,6 +46,7 @@ use sleeveleaf::{
         self, DesktopCatalogs, DetailConflict, DetailField, DetailRefresh, PriceTotals,
         SavedPrices, SavedSet, Store, ValueEstimate,
     },
+    universe::{self, Franchise, Universe, UniverseFilter},
 };
 #[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -480,6 +481,7 @@ enum Message {
     QuickSearch(quick_search_view::Action),
     Deck(decks_view::Action),
     SetQuery(String),
+    SetUniverse(Choice<UniverseFilter>),
     OpenSavedSet(String),
     SetSort(Choice<SetSort>),
     SetCatalogFetched(String, Result<Option<Catalog>, String>),
@@ -495,6 +497,7 @@ enum Message {
     CardColor(Choice<ColorFilter>),
     Faction(Choice<FactionFilter>),
     GalleryLanguage(Choice<Option<String>>),
+    GalleryUniverse(Choice<UniverseFilter>),
     SummaryFilter(SummaryFilter),
     BrowseArtist(String),
     ClearArtist,
@@ -613,10 +616,12 @@ struct App {
     deck_view: decks_view::State,
     set_coverage: HashMap<String, SetCoverage>,
     owned_set_codes: HashSet<String>,
+    owned_set_universes: HashMap<String, HashSet<Universe>>,
     owned_relations: OnceCell<OwnedRelations>,
     catalog_facets: OnceCell<HashMap<String, desktop_gallery::CatalogFacets>>,
     set_sort: SetSort,
     set_query: String,
+    set_universe: UniverseFilter,
     unavailable_set_catalogs: HashSet<String>,
     set_catalog_pending: Option<String>,
     set_catalog_retry_at: Option<Instant>,
@@ -737,10 +742,12 @@ impl App {
             deck_view: decks_view::State::default(),
             set_coverage: HashMap::new(),
             owned_set_codes: HashSet::new(),
+            owned_set_universes: HashMap::new(),
             owned_relations: OnceCell::new(),
             catalog_facets: OnceCell::new(),
             set_sort: SetSort::default(),
             set_query: String::new(),
+            set_universe: UniverseFilter::Any,
             unavailable_set_catalogs: HashSet::new(),
             set_catalog_pending: None,
             set_catalog_retry_at: None,
@@ -915,18 +922,27 @@ impl App {
                 })
                 .map(|s| s.catalog.code.clone())
                 .collect();
+            self.owned_set_universes.clear();
             self.set_coverage = self
                 .sets
                 .iter()
                 .map(|set| {
                     let c = &set.catalog;
+                    let owned = self
+                        .owned_printings
+                        .printings(c)
+                        .filter(|p| new_ids.contains(p.id.as_str()));
+                    if self.owned_printings.has_set(&c.code) {
+                        self.owned_set_universes.insert(
+                            c.code.clone(),
+                            owned.clone().map(universe::classify).collect(),
+                        );
+                    }
                     let coverage = SetCoverage::from_owned_printings(
                         c,
                         set.complete,
                         self.set_numbers.get(&c.code),
-                        self.owned_printings
-                            .printings(c)
-                            .filter(|p| new_ids.contains(p.id.as_str())),
+                        owned,
                     );
                     (c.code.clone(), coverage)
                 })
@@ -934,6 +950,8 @@ impl App {
         }
         self.copies = inventory.copies;
         self.decks = inventory.decks;
+        self.keep_gallery_set_compatible(View::Collection);
+        self.keep_gallery_set_compatible(View::Deck);
         self.latest_additions = inventory.dates;
         if catalogs_changed || self.faction_labels != inventory.factions {
             self.catalog_facets.take();
@@ -1344,6 +1362,10 @@ impl App {
                 self.set_query = value;
                 return Self::scroll_sets_to_top();
             }
+            Message::SetUniverse(choice) => {
+                self.set_universe = choice.key;
+                return Self::scroll_sets_to_top();
+            }
             Message::SetSort(choice) => {
                 self.set_sort = choice.key;
                 return Self::scroll_sets_to_top();
@@ -1575,6 +1597,11 @@ impl App {
             Message::GalleryLanguage(choice) => {
                 return self.apply_gallery_filter(|f| f.language = choice.key);
             }
+            Message::GalleryUniverse(choice) => {
+                self.gallery_state_mut(self.view).filters.universe = choice.key;
+                self.keep_gallery_set_compatible(self.view);
+                return self.restart_gallery();
+            }
             Message::SummaryFilter(filter) => {
                 return self.apply_gallery_filter(|f| filter.toggle(f));
             }
@@ -1595,6 +1622,7 @@ impl App {
             Message::ClearArtist => return self.apply_gallery_filter(|f| f.artist = None),
             Message::CollectionSet(choice) => {
                 self.gallery_state_mut(self.view).set = choice.key;
+                self.keep_gallery_set_compatible(self.view);
                 return self.restart_gallery();
             }
             Message::GallerySort(choice) => {
@@ -2534,33 +2562,13 @@ impl App {
         } else {
             View::Collection
         };
-        let copies = self.gallery_entries(view);
         let GalleryState {
             filters, set, page, ..
         } = self.gallery_state(view);
         let page = *page;
-        let deck_ids = deck.map(|_| {
-            copies
-                .iter()
-                .map(|e| e.printing_id.as_str())
-                .collect::<HashSet<_>>()
-        });
-        let catalogs: Vec<_> = self
-            .sets
-            .iter()
-            .map(|s| &s.catalog)
-            .filter(|c| {
-                set.as_deref() == Some(&c.code)
-                    || deck_ids.as_ref().map_or_else(
-                        || self.owned_printings.has_set(&c.code),
-                        |ids| {
-                            self.owned_printings
-                                .printings(c)
-                                .any(|p| ids.contains(p.id.as_str()))
-                        },
-                    )
-            })
-            .collect();
+        let deck_ids = self.deck_gallery_ids(view);
+        let catalogs = self.gallery_catalogs(deck_ids.as_ref(), UniverseFilter::Any);
+        let matching_catalogs = self.gallery_catalogs(deck_ids.as_ref(), filters.universe);
         let choice = |catalog: Option<&Catalog>| {
             Choice::with_icon(
                 catalog.map(|c| c.code.clone()),
@@ -2569,7 +2577,7 @@ impl App {
             )
         };
         let choices: Vec<_> = std::iter::once(None)
-            .chain(catalogs.iter().copied().map(Some))
+            .chain(matching_catalogs.clone().map(Some))
             .map(choice)
             .collect();
         let selected = choices.iter().find(|c| &c.key == set).cloned();
@@ -2578,28 +2586,36 @@ impl App {
             .width(self.font.scale(151.0));
         let (count, cards) = self.visible_gallery_rows(view, page);
         let active = filters.active() || set.is_some();
-        let scoped = catalogs
-            .iter()
-            .copied()
-            .filter(|c| set.as_deref().is_none_or(|set| set == c.code));
+        let scoped = matching_catalogs.filter(|c| set.as_deref().is_none_or(|set| set == c.code));
+        let universe_picker = self.universe_picker(
+            catalogs
+                .clone()
+                .flat_map(|catalog| {
+                    self.owned_printings.printings(catalog).filter(|p| {
+                        deck_ids
+                            .as_ref()
+                            .is_none_or(|ids| ids.contains(p.id.as_str()))
+                    })
+                })
+                .map(universe::classify),
+            filters.universe,
+            Message::GalleryUniverse,
+        );
         let controls = self.gallery_filters(
             scoped,
             filters,
-            Some(set_picker.into()),
+            [universe_picker.into(), set_picker.into()],
             false,
             active,
             count,
         );
         let cells = cards.into_iter().map(|row| self.tile(row, true));
         let content = if let Some(deck) = deck {
-            let (counts, estimate) = decks::summaries(
-                std::slice::from_ref(deck),
-                catalogs.iter().copied(),
-                &self.prices,
-            )
-            .next()
-            .map(|summary| (summary.counts, summary.estimate))
-            .unwrap_or_default();
+            let (counts, estimate) =
+                decks::summaries(std::slice::from_ref(deck), catalogs, &self.prices)
+                    .next()
+                    .map(|summary| (summary.counts, summary.estimate))
+                    .unwrap_or_default();
             let value = self.saved_value_label(estimate.as_ref(), counts.copies);
             column![
                 self.deck_header(deck),
@@ -2669,7 +2685,7 @@ impl App {
         &'a self,
         catalogs: impl Iterator<Item = &'a Catalog> + Clone,
         filters: &Filters,
-        set_picker: Option<Element<'a, Message>>,
+        collection_pickers: impl IntoIterator<Item = Element<'a, Message>>,
         refresh: bool,
         active: bool,
         result_count: usize,
@@ -2705,8 +2721,8 @@ impl App {
         .spacing(7)
         .align_y(Alignment::Center);
         let mut context = Row::new().spacing(7).align_y(Alignment::Center);
-        if let Some(set_picker) = set_picker {
-            controls = controls.push(set_picker);
+        for picker in collection_pickers {
+            controls = controls.push(picker);
         }
         if show_refresh {
             context = context
@@ -2822,6 +2838,65 @@ impl App {
             .push_maybe((active || show_refresh).then(|| context.wrap()))
             .spacing(5)
             .into()
+    }
+
+    fn universe_picker(
+        &self,
+        universes: impl Iterator<Item = Universe>,
+        selected: UniverseFilter,
+        on_select: fn(Choice<UniverseFilter>) -> Message,
+    ) -> FilterPicker<'static, UniverseFilter> {
+        let mut franchises = std::collections::BTreeSet::new();
+        for universe in universes {
+            if let Universe::Crossover(franchise) = universe {
+                franchises.insert(franchise);
+            }
+        }
+        if let UniverseFilter::Franchise(franchise) = selected {
+            franchises.insert(franchise);
+        }
+        let choice = |key| Choice {
+            key,
+            label: self.l.t(match key {
+                UniverseFilter::Any => "filter-any-universe",
+                UniverseFilter::Magic => "filter-magic-universe",
+                UniverseFilter::Crossovers => "filter-crossover-universes",
+                UniverseFilter::Unknown => "filter-unknown-universe",
+                UniverseFilter::Franchise(franchise) => match franchise {
+                    Franchise::AssassinsCreed => "universe-assassins-creed",
+                    Franchise::Avatar => "universe-avatar",
+                    Franchise::DoctorWho => "universe-doctor-who",
+                    Franchise::DungeonsAndDragons => "universe-dungeons-and-dragons",
+                    Franchise::Fallout => "universe-fallout",
+                    Franchise::FinalFantasy => "universe-final-fantasy",
+                    Franchise::Godzilla => "universe-godzilla",
+                    Franchise::JurassicWorld => "universe-jurassic-world",
+                    Franchise::Marvel => "universe-marvel",
+                    Franchise::MiddleEarth => "universe-middle-earth",
+                    Franchise::StarTrek => "universe-star-trek",
+                    Franchise::StrangerThings => "universe-stranger-things",
+                    Franchise::TeenageMutantNinjaTurtles => "universe-turtles",
+                    Franchise::Transformers => "universe-transformers",
+                    Franchise::Warhammer40000 => "universe-warhammer-40000",
+                },
+            }),
+        };
+        let choices = [
+            UniverseFilter::Any,
+            UniverseFilter::Magic,
+            UniverseFilter::Crossovers,
+        ]
+        .into_iter()
+        .map(choice)
+        .chain(
+            franchises
+                .into_iter()
+                .map(UniverseFilter::Franchise)
+                .map(choice),
+        )
+        .chain([choice(UniverseFilter::Unknown)])
+        .collect();
+        filter_picker(self.font, choices, Some(choice(selected)), on_select)
     }
 
     fn badge_filter<K: Copy + Eq>(
@@ -3320,7 +3395,7 @@ impl App {
             .push(self.gallery_filters(
                 std::iter::once(c),
                 filters,
-                None,
+                [],
                 complete,
                 filters.active(),
                 count,
@@ -6374,6 +6449,80 @@ mod tests {
     }
 
     #[test]
+    fn sets_universe_filter_combines_with_search_and_keeps_mixed_albums_whole() -> anyhow::Result<()>
+    {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut db = Store::open(&path)?;
+        let mixed: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "iko", "name": "Paper Monsters", "printings": [
+                {"id": "fox", "set": "iko", "number": "17", "name": "Paper Fox",
+                 "lang": "en", "finishes": ["nonfoil"]},
+                {"id": "lizard", "set": "iko", "number": "370", "name": "Paper Lizard",
+                 "lang": "en", "finishes": ["nonfoil"]},
+            ],
+        }))?;
+        db.cache_full_set(mixed.clone())?;
+        db.apply(
+            &mixed,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: mixed.code.clone(),
+                entries: ["fox", "lizard"]
+                    .map(|id| Entry {
+                        printing_id: id.into(),
+                        language: "en".into(),
+                        finish: "nonfoil".into(),
+                        quantity: 1,
+                    })
+                    .to_vec(),
+            },
+        )?;
+        let companions = [("tmt", "Paper Team"), ("new", "Paper Unknown")].map(|(code, name)| {
+            sleeveleaf::catalog::ManualCard {
+                set: Some(code.into()),
+                set_name: Some(name.into()),
+                collector_number: Some("1".into()),
+                name: "Paper Turtle".into(),
+                language: "en".into(),
+                quantity: 1,
+                ..Default::default()
+            }
+        });
+        db.add_manual_cards(uuid::Uuid::new_v4(), &companions)?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), false);
+        let _ = app.update(Message::View(View::Sets));
+        let select = |key| {
+            Message::SetUniverse(Choice {
+                key,
+                label: String::new(),
+            })
+        };
+        let codes = |app: &App| {
+            app.set_rows()
+                .into_iter()
+                .map(|row| row.catalog.code.clone())
+                .collect::<Vec<_>>()
+        };
+        let _ = app.update(select(UniverseFilter::Magic));
+        assert_eq!(codes(&app), ["iko"]);
+        let _ = app.update(select(UniverseFilter::Crossovers));
+        assert_eq!(codes(&app), ["iko", "tmt"]);
+        let _ = app.update(Message::SetQuery(" IkO ".into()));
+        assert_eq!(codes(&app), ["iko"]);
+        assert_eq!(app.coverage(&mixed).fraction(), Some((2, 2)));
+        let _ = app.update(Message::OpenSavedSet("iko".into()));
+        assert_eq!(app.album_cards().len(), 2);
+        let _ = app.update(Message::View(View::Sets));
+        assert_eq!(codes(&app), ["iko"]);
+        let _ = app.update(select(UniverseFilter::Unknown));
+        assert!(codes(&app).is_empty());
+        let _ = app.update(Message::SetQuery(String::new()));
+        assert_eq!(codes(&app), ["new"]);
+        Ok(())
+    }
+
+    #[test]
     fn set_sort_orders_exact_completion_and_year_with_unknown_values_last() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("collection.sqlite3");
@@ -8016,6 +8165,159 @@ mod tests {
                 ("nonfoil".into(), 2),
                 ("nonfoil".into(), 1)
             ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn universe_filter_keeps_other_gallery_filters_and_collection_totals() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        for (code, numbers) in [
+            ("iko", &["17", "370"][..]),
+            ("tmt", &["1"][..]),
+            ("new", &["1"][..]),
+        ] {
+            let printings: Vec<_> = numbers
+                .iter()
+                .map(|number| {
+                    serde_json::json!({
+                        "id": format!("{code}-{number}"), "set": code, "number": number,
+                        "name": "Paper Fox", "lang": "en", "finishes": ["nonfoil"],
+                    })
+                })
+                .collect();
+            let catalog: Catalog = serde_json::from_value(serde_json::json!({
+                "code": code, "name": code, "printings": printings,
+            }))?;
+            store.cache_full_set(catalog.clone())?;
+            store.apply(
+                &catalog,
+                &Batch {
+                    id: uuid::Uuid::new_v4(),
+                    set: code.into(),
+                    entries: catalog
+                        .printings
+                        .iter()
+                        .map(|printing| Entry {
+                            printing_id: printing.id.clone(),
+                            language: "en".into(),
+                            finish: "nonfoil".into(),
+                            quantity: 1,
+                        })
+                        .collect(),
+                },
+            )?;
+        }
+        let (mut app, _) = App::open_at(path, dir.path().join("art"), false);
+        let select = |key| {
+            Message::GalleryUniverse(Choice {
+                key,
+                label: String::new(),
+            })
+        };
+        let rows = |app: &App| {
+            app.collection_cards()
+                .iter()
+                .map(|card| card.printing.id.clone())
+                .collect::<Vec<_>>()
+        };
+        let _ = app.update(Message::Search("Paper".into()));
+        let _ = app.update(select(UniverseFilter::Magic));
+        assert_eq!(rows(&app), ["iko-17"]);
+        assert_eq!(app.collection_gallery.filters.query, "Paper");
+        assert_eq!(app.collection_summary.copies, 4);
+        let _ = app.update(select(UniverseFilter::Franchise(
+            Franchise::TeenageMutantNinjaTurtles,
+        )));
+        assert_eq!(rows(&app), ["tmt-1"]);
+        let _ = app.update(select(UniverseFilter::Unknown));
+        assert_eq!(rows(&app), ["new-1"]);
+        let _ = app.update(Message::ClearFilters);
+        assert_eq!(rows(&app).len(), 4);
+        assert_eq!(app.collection_gallery.filters.universe, UniverseFilter::Any);
+        Ok(())
+    }
+
+    #[test]
+    fn universe_limits_set_choices_to_matching_owned_printings_in_each_gallery()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        let card =
+            |set: Option<&str>, number: Option<&str>, name: &str| sleeveleaf::catalog::ManualCard {
+                set: set.map(str::to_owned),
+                set_name: set.map(str::to_owned),
+                collector_number: number.map(str::to_owned),
+                name: name.into(),
+                language: "en".into(),
+                quantity: 1,
+                ..Default::default()
+            };
+        store.add_manual_cards(
+            uuid::Uuid::new_v4(),
+            &[
+                card(Some("iko"), Some("17"), "Paper Fox"),
+                card(None, None, "Paper Kite"),
+            ],
+        )?;
+        store.add_manual_cards_to(
+            uuid::Uuid::new_v4(),
+            &[
+                card(Some("iko"), Some("370"), "Paper Lizard"),
+                card(Some("dsk"), Some("2"), "Paper Lantern"),
+                card(Some("tmt"), Some("3"), "Paper Turtle"),
+            ],
+            Some(sleeveleaf::decks::DeckTarget::Name("Paper Animals")),
+        )?;
+        let deck = store.deck_named("Paper Animals")?.deck.id;
+        let (mut app, _) = App::open_at(path, dir.path().join("art"), false);
+        let universe = |key| {
+            Message::GalleryUniverse(Choice {
+                key,
+                label: String::new(),
+            })
+        };
+        let set = |key: &str| {
+            Message::CollectionSet(Choice {
+                key: Some(key.into()),
+                label: String::new(),
+            })
+        };
+        let choices = |app: &App, view| {
+            let deck_ids = app.deck_gallery_ids(view);
+            app.gallery_catalogs(deck_ids.as_ref(), app.gallery_state(view).filters.universe)
+                .map(|catalog| catalog.code.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let _ = app.update(Message::Search("Paper".into()));
+        let _ = app.update(set("tmt"));
+        let _ = app.update(universe(UniverseFilter::Magic));
+        assert_eq!(choices(&app, View::Collection), ["dsk", "iko"]);
+        assert_eq!(app.collection_gallery.set, None);
+        assert_eq!(app.collection_gallery.filters.query, "Paper");
+        let _ = app.update(set("iko"));
+        assert_eq!(app.collection_cards()[0].display_name(), "Paper Fox");
+        let _ = app.update(universe(UniverseFilter::Franchise(Franchise::Godzilla)));
+        assert_eq!(choices(&app, View::Collection), ["iko"]);
+        assert_eq!(app.collection_gallery.set.as_deref(), Some("iko"));
+        assert_eq!(app.collection_cards()[0].display_name(), "Paper Lizard");
+        let _ = app.update(universe(UniverseFilter::Unknown));
+        assert_eq!(choices(&app, View::Collection), [""]);
+        assert_eq!(app.collection_gallery.set, None);
+
+        let _ = app.update(Message::Deck(decks_view::Action::Open(deck)));
+        let _ = app.update(set("iko"));
+        let _ = app.update(universe(UniverseFilter::Magic));
+        assert_eq!(choices(&app, View::Deck), ["dsk"]);
+        assert_eq!(app.deck_view.gallery.set, None);
+        assert_eq!(app.deck_cards()[0].display_name(), "Paper Lantern");
+        assert_eq!(
+            app.collection_gallery.filters.universe,
+            UniverseFilter::Unknown
         );
         Ok(())
     }

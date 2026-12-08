@@ -2,6 +2,7 @@ use crate::catalog::{
     CardColor, CardType, Catalog, Entry, Printing, Rarity, SearchNames, is_foil_finish, normalize,
     number_key,
 };
+use crate::universe::UniverseFilter;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::{
@@ -83,6 +84,7 @@ pub struct Filters {
     pub card_type: TypeFilter,
     pub color: ColorFilter,
     pub faction: FactionFilter,
+    pub universe: UniverseFilter,
     /// Normalized exact artist name, including face-specific credits.
     pub artist: Option<String>,
     /// Actual owned-copy language, not the language of its cached printing.
@@ -99,6 +101,7 @@ impl Filters {
             || self.card_type != TypeFilter::Any
             || self.color != ColorFilter::Any
             || self.faction != FactionFilter::Any
+            || self.universe != UniverseFilter::Any
             || self.artist.is_some()
             || self.has_copy_filter()
     }
@@ -187,6 +190,7 @@ impl Filters {
                     && self.card_type.accepts(&p.card_types)
                     && self.color.accepts(p.colors.as_deref())
                     && faction_matches
+                    && self.universe.accepts(p)
                     && self.matches_artist(p)
             }),
         )

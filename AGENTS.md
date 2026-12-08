@@ -39,6 +39,10 @@
 
 ## Data and synchronization
 
+- In collection and deck galleries, put the universe filter before the set filter. The set menu lists only sets with matching owned printings in that gallery. When changing universes makes a selected set unavailable, clear that set without changing the other filters.
+
+- Filter the owned collection, decks, and set list by Magic worlds, all crossovers, individual franchises, or unknown universe. Classify offline by known set code and use known collector numbers for mixed sets. Never assume that unclassified cards are part of the Magic worlds. A set matches when at least one owned printing does. Opening a matching album still shows all owned cards in it, and progress and value still cover the whole set. This classification follows the printing and must not change inventory, collection summaries, or Android sync.
+
 - Use one canonical set cache for desktop, Android receiving, and MCP. A partially cached set is valid after exact-printing or offline entry. Track set completeness separately from optional source fields. Keep format upgrades at database open, not in catalog reads. Do not clear saved details when a full-set response omits those fields.
 - Keep owned gallery searches on an in-memory index of owned collector numbers, including their cached localized names. Reuse unchanged catalogs when refreshing local inventory, and refresh the full snapshot if another connection may have changed the catalog.
 - Identify new cached-set batch retries by their submitted request, not by whatever localization the cache can resolve at retry time. Keep desktop inventory, set metadata, and deck membership reads in one snapshot.
