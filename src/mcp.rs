@@ -391,7 +391,7 @@ impl Mcp {
 
     #[tool(
         title = "Search the collection or a saved set",
-        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Use fuzzy: true with a collection or deck for typo-tolerant offline ranking. Owned gallery results are split by finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, exact artist name, actual owned-copy language and foils_only (owned Foil and Etched). Returns printing IDs, owned copies, and local Sleeveleaf links to saved set albums and owned card finishes.",
+        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Use fuzzy: true with a collection or deck for typo-tolerant offline ranking. Owned gallery results are split by actual copy language and finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, exact artist name, actual owned-copy language and foils_only (owned Foil and Etched). Returns printing IDs, owned copies, and local Sleeveleaf links. Use card_url on an owned gallery row to open its exact language and finish.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
@@ -1063,7 +1063,7 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
                     .get(p.number.as_str())
                     .map_or(&[][..], Vec::as_slice),
                 row.quantity,
-                Some(row.finish),
+                Some((row.finish, row.language)),
             );
             if let Some(fields) = result.as_object_mut() {
                 fields.insert("set".into(), json!(catalog.code));
@@ -1072,6 +1072,16 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
                 fields.insert("set_release_year".into(), json!(catalog.release_year));
                 fields.insert("last_added_at".into(), json!(row.last_added_at));
                 fields.insert("finish".into(), json!(row.finish));
+                fields.insert("language".into(), json!(row.language));
+                fields.insert("printing_id".into(), json!(p.id));
+                fields.insert("display_name".into(), json!(row.display_name()));
+                let url = p.collector_number().and_then(|number| {
+                    let finish = ManualFinish::ALL
+                        .into_iter()
+                        .find(|f| f.key() == row.finish)?;
+                    DeepLink::variant_url(&catalog.code, number, finish, row.language)
+                });
+                fields.insert("card_url".into(), json!(url));
             }
             result
         })
@@ -1095,12 +1105,14 @@ fn search_row<'a>(
     inventory: &album::Inventory<'_>,
     factions: &[&str],
     quantity: u32,
-    finish: Option<&str>,
+    variant: Option<(&str, &str)>,
 ) -> Value {
     let owned_copies: Vec<_> = variants
         .clone()
         .flat_map(|p| inventory.get(p.id.as_str()).into_iter().flatten())
-        .filter(|e| finish.is_none_or(|f| e.finish == f))
+        .filter(|e| {
+            variant.is_none_or(|(finish, language)| e.finish == finish && e.language == language)
+        })
         .collect();
     let card_urls: serde_json::Map<String, Value> = owned_copies
         .iter()
@@ -1112,7 +1124,7 @@ fn search_row<'a>(
         .collect();
     let printings: Vec<_> = variants
         .filter(|p| {
-            finish.is_none_or(|f| {
+            variant.is_none_or(|(f, _)| {
                 p.finishes.iter().any(|key| key == f)
                     || inventory
                         .get(p.id.as_str())
@@ -2162,6 +2174,71 @@ mod tests {
                 .context("missing cards")?;
             assert!(!cards.is_empty());
             assert!(cards.iter().all(|card| card["card_urls"] == json!({})));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn protocol_owned_search_separates_languages_of_the_same_finish() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let catalog = fixture::catalog();
+            store.cache_full_set(catalog.clone())?;
+            store.apply_album_batch_to(
+                &catalog,
+                Batch {
+                    id: Uuid::new_v4(),
+                    set: "demo".into(),
+                    entries: [("en-47a", "en", 3), ("de-47a", "de", 1)]
+                        .map(|(id, language, quantity)| Entry {
+                            printing_id: id.into(),
+                            language: language.into(),
+                            finish: "nonfoil".into(),
+                            quantity,
+                        })
+                        .to_vec(),
+                },
+                Some(DeckTarget::Name("Lanterns")),
+            )?;
+            for args in [
+                json!({"collection": true, "set": "demo", "query": "47a"}),
+                json!({"deck": "Lanterns"}),
+            ] {
+                let result = client.call("search_cards", args).await?;
+                let page = &result["structuredContent"];
+                assert_eq!(page["total"], 2);
+                for (id, language, name, quantity) in [
+                    ("de-47a", "de", "Papierlaterne", 1),
+                    ("en-47a", "en", "Paper Lantern", 3),
+                ] {
+                    let row = page["cards"]
+                        .as_array()
+                        .context("owned results")?
+                        .iter()
+                        .find(|row| row["language"] == language)
+                        .context("exact owned language")?;
+                    assert_eq!(row["display_name"], name);
+                    assert_eq!(row["printing_id"], id);
+                    assert_eq!(row["owned_quantity"], quantity);
+                    assert_eq!(
+                        row["owned_copies"],
+                        json!([{
+                            "printing_id": id, "language": language, "finish": "nonfoil",
+                            "quantity": quantity
+                        }])
+                    );
+                    assert_eq!(
+                        row["card_url"],
+                        format!("sleeveleaf://variant/demo/47a/nonfoil/{language}")
+                    );
+                }
+            }
+            let result = client
+                .call("search_cards", json!({"set": "demo", "query": "47a"}))
+                .await?;
+            let page = &result["structuredContent"];
+            assert_eq!(page["total"], 1);
+            assert_eq!(page["cards"][0]["owned_quantity"], 4);
             Ok(())
         })
     }

@@ -516,8 +516,8 @@ enum Message {
     SaveFaction,
     View(View),
     CollectionHome,
-    Inspect(String, String),
-    InspectCollection(String, String, String),
+    Inspect(String, String, String),
+    InspectCollection(String, String, String, String),
     StepCard(CardStep),
     More,
     Art(card_art::Event),
@@ -639,7 +639,8 @@ struct App {
     notice: Option<&'static str>,
     detail: String,
     detail_finish: String,
-    detail_language: Option<String>,
+    detail_language: String,
+    detail_from_collection: bool,
     detail_back: View,
     detail_note: Option<String>,
     detail_panel: DetailPanel,
@@ -760,7 +761,8 @@ impl App {
             notice,
             detail: String::new(),
             detail_finish: String::new(),
-            detail_language: None,
+            detail_language: String::new(),
+            detail_from_collection: false,
             detail_back: View::Album,
             detail_note: None,
             detail_panel: DetailPanel::Closed,
@@ -1668,13 +1670,13 @@ impl App {
                     }
                 });
             }
-            Message::InspectCollection(code, id, finish) => {
+            Message::InspectCollection(code, id, finish, language) => {
                 if self.select_set(&code) {
-                    return self.update(Message::Inspect(id, finish));
+                    return self.update(Message::Inspect(id, finish, language));
                 }
             }
-            Message::Inspect(id, finish) => {
-                return self.inspect(id, finish, None, self.view);
+            Message::Inspect(id, finish, language) => {
+                return self.inspect(id, finish, language, self.view, false);
             }
             Message::StepCard(step) => return self.step_card(step),
             Message::More => {
@@ -2072,12 +2074,14 @@ impl App {
         &mut self,
         id: String,
         finish: String,
-        language: Option<String>,
+        language: String,
         back: View,
+        from_collection: bool,
     ) -> Task<Message> {
         self.detail = id;
         self.detail_finish = finish;
         self.detail_language = language;
+        self.detail_from_collection = from_collection;
         self.detail_back = back;
         self.view = View::Details;
         self.card_zoom_open = false;
@@ -2111,11 +2115,11 @@ impl App {
             .sets
             .iter()
             .position(|set| set.catalog.code == catalog.code)?;
-        // The gallery groups languages into one tile per number and finish.
-        // Its representative printing can differ from the open one.
+        // A linked variant can use a different representative from the gallery.
         let index = rows.iter().position(|row| {
             row.set == set
                 && row.finish == self.detail_finish
+                && row.language == self.detail_language
                 && catalog
                     .printings
                     .get(row.printing)
@@ -2146,14 +2150,18 @@ impl App {
         let Some(printing) = catalog.printings.get(row.printing) else {
             return Task::none();
         };
-        let (id, finish) = (printing.id.clone(), row.finish.clone());
+        let (id, finish, language) = (
+            printing.id.clone(),
+            row.finish.clone(),
+            row.language.clone(),
+        );
         if self.selected_set.as_deref() != Some(&catalog.code) {
             self.selected_set = Some(catalog.code.clone());
             self.album_gallery.invalidate();
             self.update_album_summary();
         }
         Task::batch([
-            self.inspect(id, finish, None, self.detail_back),
+            self.inspect(id, finish, language, self.detail_back, false),
             iced::widget::operation::snap_to(
                 DETAIL_SCROLL_ID,
                 iced::widget::operation::RelativeOffset::START,
@@ -2188,32 +2196,20 @@ impl App {
                 number,
                 finish,
             } => {
-                let id = self
-                    .sets
-                    .iter()
-                    .find(|saved| saved.catalog.code == set)
+                // Older finish-only links remain valid. Prefer the English
+                // copy when present and open one owned variant, never a mix.
+                let owned = Self::find_set(&self.sets, &set)
                     .and_then(|saved| {
-                        album::finish_cards(
-                            &saved.catalog,
-                            &Filters {
-                                scope: Filter::Owned,
-                                ..Filters::default()
-                            },
-                            &self.copies,
-                            &self.latest_additions,
-                            &HashMap::new(),
-                        )
-                        .into_iter()
-                        .find(|row| {
-                            row.finish == finish && row.printing.collector_number() == Some(&number)
-                        })
-                        .map(|row| row.printing.id.clone())
-                    });
-                if let Some(id) = id
+                        owned_variants(&saved.catalog, &number, &self.copies)
+                            .into_iter()
+                            .filter(|row| row.finish.key() == finish)
+                            .min_by_key(|row| row.language != "en")
+                    })
+                    .map(|row| (row.printing.id.clone(), row.language.to_owned()));
+                if let Some((id, language)) = owned
                     && self.select_set(&set)
                 {
-                    self.view = View::Album;
-                    return self.update(Message::Inspect(id, finish));
+                    return self.inspect(id, finish, language, View::Album, true);
                 }
             }
             DeepLink::Variant {
@@ -2234,12 +2230,13 @@ impl App {
                         return self.inspect(
                             id,
                             finish.key().into(),
-                            Some(language),
+                            language,
                             self.detail_back,
+                            true,
                         );
                     }
                     if self.select_set(&set) {
-                        return self.inspect(id, finish.key().into(), Some(language), View::Album);
+                        return self.inspect(id, finish.key().into(), language, View::Album, true);
                     }
                 }
             }
@@ -3369,6 +3366,7 @@ impl App {
             catalog,
             printing: p,
             finish,
+            language,
             quantity: n,
             reference_art,
             ..
@@ -3427,20 +3425,24 @@ impl App {
         let quote = self.prices.printing_quote(p, finish);
         let captions = Column::new()
             .push_maybe(collection.then(|| self.font.at(12.0, self.set_label_with_year(catalog))))
+            .push(self.font.at(12.0, self.l.language(language)))
             .push_maybe(quote.map(|(cents, date)| self.tile_price(cents, date)))
             .push_maybe(reference_art.then(|| self.font.at(12.0, self.l.t("tile-reference-art"))))
             .spacing(2);
-        let view = column![heading, art_with_tabs]
-            .push_maybe((collection || quote.is_some() || reference_art).then_some(captions))
-            .spacing(5);
+        let view = column![heading, art_with_tabs].push(captions).spacing(5);
         button(view)
             .width(Length::Fill)
             .padding(10)
             .style(card_surface)
             .on_press(if collection {
-                Message::InspectCollection(p.set.clone(), p.id.clone(), finish.into())
+                Message::InspectCollection(
+                    p.set.clone(),
+                    p.id.clone(),
+                    finish.into(),
+                    language.into(),
+                )
             } else {
-                Message::Inspect(p.id.clone(), finish.into())
+                Message::Inspect(p.id.clone(), finish.into(), language.into())
             })
             .into()
     }
@@ -4455,37 +4457,26 @@ impl App {
     }
 
     fn detail_copies(&self, c: &Catalog, p: &Printing) -> Vec<&Entry> {
-        if let Some(language) = &self.detail_language {
-            let ids: HashSet<_> = c
-                .printings
-                .iter()
-                .filter(|q| q.collector_number() == p.collector_number())
-                .map(|q| q.id.as_str())
-                .collect();
-            return self
-                .copies
-                .iter()
-                .filter(|entry| {
-                    entry.finish == self.detail_finish
-                        && &entry.language == language
-                        && ids.contains(entry.printing_id.as_str())
-                })
-                .collect();
-        }
         let filters = &self.gallery_state(self.detail_back).filters;
-        let copies = self.gallery_entries(self.detail_back);
+        let copies = if self.detail_from_collection {
+            &self.copies
+        } else {
+            self.gallery_entries(self.detail_back)
+        };
         let ids: HashSet<_> = c
             .printings
             .iter()
-            .filter(|q| q.number == p.number && filters.matches_artist(q))
+            .filter(|q| {
+                q.number == p.number && (self.detail_from_collection || filters.matches_artist(q))
+            })
             .map(|q| q.id.as_str())
             .collect();
         copies
             .iter()
             .filter(|e| {
                 e.finish == self.detail_finish
+                    && e.language == self.detail_language
                     && ids.contains(e.printing_id.as_str())
-                    && filters.matches_language(e)
             })
             .collect()
     }
@@ -4639,7 +4630,6 @@ impl App {
         can_edit_faction: bool,
         can_refresh_price: bool,
         copies: &[&Entry],
-        single_language: Option<&str>,
     ) -> Element<'_, Message> {
         let action = |key, message| {
             self.quiet(key, message)
@@ -4655,18 +4645,7 @@ impl App {
             .iter()
             .copied()
             .filter(|_| self.detail_back != View::Deck)
-            .filter_map(|entry| {
-                Some(
-                    column![]
-                        .push_maybe(
-                            single_language
-                                .is_none()
-                                .then(|| self.font.at(13.0, self.l.language(&entry.language))),
-                        )
-                        .push(self.attach_to_deck_picker(entry)?)
-                        .spacing(4),
-                )
-            })
+            .filter_map(|entry| Some(column![self.attach_to_deck_picker(entry)?].spacing(4)))
             .collect();
         let list = if matches!(self.detail_panel, DetailPanel::DeckPicker) {
             column![action("back", Message::ToggleDetailDeckPicker)]
@@ -5022,12 +5001,8 @@ impl App {
             return self.welcome();
         };
         let copies = self.detail_copies(c, p);
-        let show_image_language = p.image.is_some() && copies.iter().any(|e| e.language != p.lang);
-        let single_language = copies
-            .first()
-            .filter(|first| copies.iter().all(|e| e.language == first.language))
-            .map(|e| e.language.as_str());
-        let reference_art = !copies.is_empty() && !copies.iter().any(|e| e.language == p.lang);
+        let reference_art = self.detail_language != p.lang;
+        let show_image_language = reference_art && p.image.is_some();
         let empty = HashMap::new();
         let labels = self.faction_labels.get(&c.code).unwrap_or(&empty);
         let by_number = album::factions_by_number(c, labels);
@@ -5060,12 +5035,8 @@ impl App {
         } else {
             p.display_name()
         };
-        let caption_language = if copies.is_empty() {
-            Some(p.lang.as_str())
-        } else {
-            single_language
-        };
-        let caption = || self.detail_caption(c, p, caption_language);
+        let language = Some(self.detail_language.as_str());
+        let caption = || self.detail_caption(c, p, language);
         let faces = self.face_rules_view(p, name);
         let is_split = faces.is_some();
         let heading: Element<'_, Message> = if is_split {
@@ -5112,18 +5083,16 @@ impl App {
                     .map(|(cents, date)| self.dated_quote_view(cents, date)),
             )
             .push_maybe(self.detail_faction_editor(c, p))
-            .push_maybe(self.printing_variants_view(c, p, single_language))
+            .push_maybe(self.printing_variants_view(c, p, language))
             .push_maybe(self.related_cards_view(p))
             .spacing(8)
             .width(Length::Fill);
         let copy_rows = copies.iter().copied().map(|e| {
-            let mut quantity = Row::new().spacing(10).align_y(Alignment::Center);
-            if single_language.is_none() {
-                quantity = quantity.push(self.font.text(self.l.language(&e.language)));
-            }
-            let quantity = quantity.push(self.font.text(self.count(e.quantity)));
+            let quantity = row![self.font.text(self.count(e.quantity))]
+                .spacing(10)
+                .align_y(Alignment::Center);
             let quantity = if self.detail_back == View::Deck {
-                if self.detail_language.is_none() {
+                if !self.detail_from_collection {
                     quantity.push(self.quiet(
                         "deck-detach",
                         Message::Deck(decks_view::Action::Detach(e.clone())),
@@ -5176,7 +5145,6 @@ impl App {
                     Self::can_edit_faction(c, p),
                     self.can_refresh_card_price(p),
                     &copies,
-                    single_language,
                 ));
         }
         self.panel(
@@ -5524,6 +5492,7 @@ mod tests {
             "demo".into(),
             caller.to_string(),
             "nonfoil".into(),
+            "en".into(),
         ));
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             brand::BODY_FONT,
@@ -5581,6 +5550,88 @@ mod tests {
     }
 
     #[test]
+    fn owned_languages_are_separate_gallery_tiles_and_detail_steps() -> anyhow::Result<()> {
+        use anyhow::Context;
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "en-47a", "set": "demo", "number": "47a", "name": "Paper Lantern",
+                 "lang": "en", "finishes": ["nonfoil"]},
+                {"id": "de-47a", "set": "demo", "number": "47a", "name": "Paper Lantern",
+                 "printed_name": "Papierlaterne", "lang": "de", "finishes": ["nonfoil"]},
+                {"id": "fr-47a", "set": "demo", "number": "47a", "name": "Paper Lantern",
+                 "lang": "fr", "finishes": ["nonfoil"]}
+            ]
+        }))?;
+        let mut store = Store::open(&path)?;
+        store.cache_full_set(catalog.clone())?;
+        store.apply_album_batch_to(
+            &catalog,
+            Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: [("en-47a", "en", 3), ("de-47a", "de", 1)]
+                    .map(|(id, language, quantity)| Entry {
+                        printing_id: id.into(),
+                        language: language.into(),
+                        finish: "nonfoil".into(),
+                        quantity,
+                    })
+                    .to_vec(),
+            },
+            Some(decks::DeckTarget::Name("Lanterns")),
+        )?;
+        let deck = store.deck_named("Lanterns")?.deck.id;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let detail = |app: &App| -> anyhow::Result<_> {
+            let (catalog, printing) = app.detail_printing().context("open details")?;
+            let copies = app.detail_copies(catalog, printing);
+            assert_eq!(copies.len(), 1);
+            Ok((copies[0].language.clone(), copies[0].quantity))
+        };
+        for open in [
+            Message::View(View::Collection),
+            Message::OpenSavedSet(catalog.code.clone()),
+            Message::Deck(decks_view::Action::Open(deck)),
+        ] {
+            let _ = app.update(open);
+            let (_, rows) = app.visible_gallery_rows(app.view, PAGE);
+            assert_eq!(
+                rows.iter()
+                    .map(|r| (r.language, r.display_name(), r.quantity))
+                    .collect::<HashSet<_>>(),
+                HashSet::from([("de", "Papierlaterne", 1), ("en", "Paper Lantern", 3)])
+            );
+            let [first, second] = rows.as_slice() else {
+                anyhow::bail!("expected exactly two owned tiles");
+            };
+            let first_copy = (first.language.to_owned(), first.quantity);
+            let second_copy = (second.language.to_owned(), second.quantity);
+            let _ = app.update(Message::InspectCollection(
+                catalog.code.clone(),
+                first.printing.id.clone(),
+                "nonfoil".into(),
+                first_copy.0.clone(),
+            ));
+            assert_eq!(detail(&app)?, first_copy);
+            let _ = app.update(Message::StepCard(CardStep::Next));
+            assert_eq!(detail(&app)?, second_copy);
+            let _ = app.update(Message::StepCard(CardStep::Previous));
+            assert_eq!(detail(&app)?, first_copy);
+        }
+        let _ = app.open_link("sleeveleaf://variant/demo/47a/nonfoil/de");
+        assert_eq!(detail(&app)?, ("de".into(), 1));
+        let _ = app.open_link("sleeveleaf://card/demo/47a/nonfoil");
+        assert_eq!(detail(&app)?, ("en".into(), 3));
+        assert_eq!(app.collection_summary.unique_cards, 1);
+        assert_eq!(app.collection_summary.copies, 4);
+        assert_eq!(app.coverage(&catalog).fraction(), Some((1, 1)));
+        Ok(())
+    }
+
+    #[test]
     fn card_details_open_owned_variants_hidden_by_the_gallery_language_filter() -> anyhow::Result<()>
     {
         use anyhow::Context;
@@ -5627,6 +5678,7 @@ mod tests {
             catalog.code,
             "en-47a".into(),
             "foil".into(),
+            "en".into(),
         ));
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             brand::BODY_FONT,
@@ -5764,6 +5816,7 @@ mod tests {
             "demo".into(),
             source.to_string(),
             "nonfoil".into(),
+            "en".into(),
         ));
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             brand::BODY_FONT,
@@ -5958,7 +6011,7 @@ mod tests {
             .printing
             .id
             .clone();
-        let _ = app.update(Message::Inspect(printing, "nonfoil".into()));
+        let _ = app.update(Message::Inspect(printing, "nonfoil".into(), "en".into()));
         verify(&app, "Sets")?;
         let _ = app.update(Message::View(View::Decks));
         verify(&app, "Decks")?;
@@ -6049,7 +6102,7 @@ mod tests {
         };
         verify_progress(&app);
         let _ = app.update(Message::OpenSavedSet("demo".into()));
-        assert_eq!(app.album_cards().len(), 2);
+        assert_eq!(app.album_cards().len(), 3);
         let _ = app.update(Message::Search("not a card".into()));
         assert!(app.album_cards().is_empty());
         verify_progress(&app);
@@ -6316,8 +6369,9 @@ mod tests {
         }))?;
         Store::open(&path)?.cache_full_set(catalog)?;
         let (mut app, _) = App::open_at(path, tmp.path().join("art"), false);
-        let inspect =
-            |id: &str| Message::InspectCollection("demo".into(), id.into(), "nonfoil".into());
+        let inspect = |id: &str| {
+            Message::InspectCollection("demo".into(), id.into(), "nonfoil".into(), "en".into())
+        };
         let _ = app.update(inspect("lamp"));
         app.art.insert(
             Key("lamp".into(), Size::Gallery),
@@ -6464,6 +6518,7 @@ mod tests {
                     printing,
                     printing_index: 0,
                     finish,
+                    language: "en",
                     quantity,
                     last_added_at: None,
                     reference_art,
@@ -6540,10 +6595,10 @@ mod tests {
                 );
             }
             assert!(match messages.as_slice() {
-                [Message::InspectCollection(set, id, selected)] => {
+                [Message::InspectCollection(set, id, selected, _)] => {
                     collection && set == "demo" && id == "lamp" && selected == finish
                 }
-                [Message::Inspect(id, selected)] =>
+                [Message::Inspect(id, selected, _)] =>
                     !collection && id == "lamp" && selected == finish,
                 _ => false,
             });
@@ -6664,6 +6719,7 @@ mod tests {
             "demo".into(),
             old.to_string(),
             "foil".into(),
+            "en".into(),
         ));
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             brand::BODY_FONT,
@@ -6769,6 +6825,7 @@ mod tests {
             catalog.code,
             "split".into(),
             "nonfoil".into(),
+            "de".into(),
         ));
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             brand::BODY_FONT,
@@ -6870,6 +6927,7 @@ mod tests {
                     printing,
                     printing_index: 0,
                     finish,
+                    language: "en",
                     quantity: 3,
                     last_added_at: None,
                     reference_art: wrap,
@@ -7095,6 +7153,7 @@ mod tests {
                     printing,
                     printing_index: 0,
                     finish,
+                    language: "en",
                     quantity: 3,
                     last_added_at: None,
                     reference_art: false,
@@ -7336,7 +7395,11 @@ mod tests {
         assert_eq!(app.visible_gallery_rows(View::Collection, 1).0, 4);
 
         let _ = app.update(Message::OpenSavedSet("demo".into()));
-        let _ = app.update(Message::Inspect("lamp".into(), "nonfoil".into()));
+        let _ = app.update(Message::Inspect(
+            "lamp".into(),
+            "nonfoil".into(),
+            "en".into(),
+        ));
         arrow(&mut app, true, Modifiers::NONE)?;
         current(&app, "lamp", "foil");
         arrow(&mut app, true, Modifiers::NONE)?;
@@ -7353,6 +7416,7 @@ mod tests {
             "demo".into(),
             "lamp".into(),
             "foil".into(),
+            "en".into(),
         ));
         arrow(&mut app, true, Modifiers::NONE)?;
         current(&app, "desk", "nonfoil");
@@ -7473,6 +7537,7 @@ mod tests {
             "demo".into(),
             "lamp".into(),
             "nonfoil".into(),
+            "en".into(),
         ));
         assert!(
             app.detail_neighbors()
@@ -7689,6 +7754,7 @@ mod tests {
             "demo".into(),
             "lamp".into(),
             "nonfoil".into(),
+            "de".into(),
         ));
         let (catalog, printing) = app
             .detail_printing()
@@ -7713,7 +7779,15 @@ mod tests {
             HashMap::from([("en".into(), 8), ("de".into(), 6),])
         );
         let _ = app.update(Message::ClearFilters);
-        assert_eq!(rows(app.album_cards())[0], ("nonfoil".into(), 9));
+        assert_eq!(
+            rows(app.album_cards()),
+            [
+                ("nonfoil".into(), 8),
+                ("foil".into(), 3),
+                ("nonfoil".into(), 2),
+                ("nonfoil".into(), 1)
+            ]
+        );
         Ok(())
     }
 
@@ -7902,7 +7976,12 @@ mod tests {
             ("de", "foil", 2)
         );
         let id = p.id.clone();
-        let _ = app.update(Message::InspectCollection(String::new(), id, "foil".into()));
+        let _ = app.update(Message::InspectCollection(
+            String::new(),
+            id,
+            "foil".into(),
+            "de".into(),
+        ));
         assert_eq!(app.view, View::Details);
         let _ = app.view();
         Ok(())
@@ -8256,6 +8335,7 @@ mod tests {
             "moon".into(),
             "moon-1".into(),
             "foil".into(),
+            "de".into(),
         ));
         assert_eq!(app.view, View::Details);
         assert_eq!(app.detail_back, View::Collection);
@@ -8358,6 +8438,7 @@ mod tests {
             "demo".into(),
             "de-12".into(),
             "foil".into(),
+            "de".into(),
         ));
         let (_, printing) = app.detail_printing().context("saved localized printing")?;
         assert_eq!(app.detail_price(printing), Some((699, "2001-01-01")));
@@ -8729,6 +8810,7 @@ mod tests {
             catalog.code.clone(),
             "en-47a".into(),
             "nonfoil".into(),
+            "en".into(),
         ));
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             brand::BODY_FONT,
@@ -8953,8 +9035,10 @@ mod tests {
         let rows = |app: &App| {
             app.collection_cards()
                 .into_iter()
-                .map(|card| (card.printing.id.clone(), card.quantity))
-                .collect::<BTreeMap<_, _>>()
+                .fold(BTreeMap::new(), |mut totals, card| {
+                    *totals.entry(card.printing.id.clone()).or_default() += card.quantity;
+                    totals
+                })
         };
         let red = SummaryFilter::Color(ColorFilter::Includes(CardColor::Red));
         let spells = SummaryFilter::Type(TypeFilter::InstantOrSorcery);
@@ -8998,10 +9082,10 @@ mod tests {
         let _ = app.update(Message::View(View::Decks));
         let _ = app.update(click_summary_label(&app, &renderer, "5")?);
         assert_eq!(app.active_deck().map(|deck| deck.deck.id), Some(id));
-        assert_eq!(app.deck_cards().len(), 2);
+        assert_eq!(app.deck_cards().len(), 3);
         assert!(!rare.is_selected(&app.collection_gallery.filters));
         let _ = app.update(Message::SummaryFilter(rare));
-        assert_eq!(app.deck_cards().len(), 3);
+        assert_eq!(app.deck_cards().len(), 4);
         Ok(())
     }
 
@@ -9053,7 +9137,12 @@ mod tests {
             app.visible_gallery_rows(app.view, PAGE)
                 .1
                 .into_iter()
-                .map(|card| (card.finish.to_owned(), card.quantity))
+                .map(|card| {
+                    (
+                        (card.finish.to_owned(), card.language.to_owned()),
+                        card.quantity,
+                    )
+                })
                 .collect::<BTreeMap<_, _>>()
         };
         for open in [
@@ -9064,11 +9153,14 @@ mod tests {
             let _ = app.update(open);
             let _ = app.update(Message::SummaryFilter(SummaryFilter::Language("de".into())));
             let unfiltered = rows(&app);
-            assert_eq!(unfiltered.get("nonfoil"), Some(&1));
+            assert_eq!(unfiltered.get(&("nonfoil".into(), "de".into())), Some(&1));
             let _ = app.update(click_summary_label(&app, &renderer, "9 foils")?);
             assert_eq!(
                 rows(&app),
-                BTreeMap::from([("etched".into(), 4), ("foil".into(), 2)])
+                BTreeMap::from([
+                    (("etched".into(), "de".into()), 4),
+                    (("foil".into(), "de".into()), 2)
+                ])
             );
             let _ = app.update(click_summary_label(&app, &renderer, "9 foils")?);
             assert_eq!(rows(&app), unfiltered);
@@ -9078,9 +9170,10 @@ mod tests {
         assert_eq!(
             rows(&app),
             BTreeMap::from([
-                ("etched".into(), 4),
-                ("foil".into(), 5),
-                ("nonfoil".into(), 1)
+                (("etched".into(), "de".into()), 4),
+                (("foil".into(), "de".into()), 2),
+                (("foil".into(), "en".into()), 3),
+                (("nonfoil".into(), "de".into()), 1)
             ])
         );
         Ok(())
@@ -9161,7 +9254,10 @@ mod tests {
                 .map(|r| (r.catalog.code.clone(), r.quantity))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(visible(&app), [("moon".into(), 1), ("demo".into(), 3)]);
+        assert_eq!(
+            visible(&app),
+            [("moon".into(), 1), ("demo".into(), 2), ("demo".into(), 1)]
+        );
         assert_eq!(app.collection_summary.copies, 4);
         assert_eq!(app.collection_summary.of_type(CardType::Artifact), 4);
         let _ = app.view();
@@ -9170,7 +9266,7 @@ mod tests {
             label: "Paper Garden".into(),
         }));
         let _ = app.update(Message::Search("Papierlaterne".into()));
-        assert_eq!(visible(&app), [("demo".into(), 3)]);
+        assert_eq!(visible(&app), [("demo".into(), 2), ("demo".into(), 1)]);
         let _ = app.update(Message::Rarity(Choice {
             key: Some(Rarity::Common),
             label: "Common".into(),
@@ -9182,28 +9278,29 @@ mod tests {
             key: Some(Rarity::Rare),
             label: "Rare".into(),
         }));
-        let id = app
-            .collection_cards()
+        let rows = app.collection_cards();
+        let row = rows
             .first()
-            .ok_or_else(|| anyhow::anyhow!("visible card"))?
-            .printing
-            .id
-            .clone();
+            .ok_or_else(|| anyhow::anyhow!("visible card"))?;
         let _ = app.update(Message::InspectCollection(
             "demo".into(),
-            id,
-            "nonfoil".into(),
+            row.printing.id.clone(),
+            row.finish.into(),
+            row.language.into(),
         ));
         assert_eq!(app.view, View::Details);
         let _ = app.update(Message::View(app.detail_back));
-        assert_eq!(visible(&app), [("demo".into(), 3)]);
+        assert_eq!(visible(&app), [("demo".into(), 2), ("demo".into(), 1)]);
         assert_eq!(app.collection_gallery.filters.query, "Papierlaterne");
         let _ = app.update(Message::ClearFilters);
         assert_eq!(app.collection_gallery.set, None);
-        assert_eq!(visible(&app), [("moon".into(), 1), ("demo".into(), 3)]);
+        assert_eq!(
+            visible(&app),
+            [("moon".into(), 1), ("demo".into(), 2), ("demo".into(), 1)]
+        );
         let _ = app.update(Message::OpenSavedSet("demo".into()));
         assert_eq!(app.view, View::Album);
-        assert_eq!(app.album_cards().len(), 1);
+        assert_eq!(app.album_cards().len(), 2);
         Ok(())
     }
 
@@ -9338,6 +9435,7 @@ mod tests {
             "demo".into(),
             "en-47a".into(),
             "nonfoil".into(),
+            "en".into(),
         ));
         let (c, p) = app.detail_printing().context("deck card details")?;
         assert_eq!(app.detail_copies(c, p), vec![&position("en", "nonfoil", 5)]);
@@ -9353,6 +9451,7 @@ mod tests {
             "demo".into(),
             "en-47a".into(),
             "foil".into(),
+            "en".into(),
         ));
         let _ = app.update(Message::Deck(Action::Attach(id, position("en", "foil", 9))));
         let _ = app.update(Message::Deck(Action::Open(id)));
@@ -9554,6 +9653,7 @@ mod tests {
         let _ = app.update(Message::Inspect(
             entry.printing_id.clone(),
             entry.finish.clone(),
+            entry.language.clone(),
         ));
         let _ = app.update(Message::CopyQty(entry, false));
         assert_eq!(app.view, View::Album);
@@ -9744,12 +9844,16 @@ mod tests {
         let _ = app.update(color(ColorFilter::Colorless));
         assert_eq!(show(&app), ["2"]);
         let _ = app.update(color(ColorFilter::Multicolor));
-        assert_eq!(show(&app), ["1"]);
+        assert_eq!(show(&app), ["1", "1"]);
         let _ = app.update(color(ColorFilter::Includes(CardColor::Blue)));
         let _ = app.update(faction(izzet.clone()));
         let _ = app.update(Message::Search("Beispiel".into()));
-        assert_eq!(show(&app), ["1"]);
-        let _ = app.update(Message::Inspect("localized".into(), "nonfoil".into()));
+        assert_eq!(show(&app), ["1", "1"]);
+        let _ = app.update(Message::Inspect(
+            "localized".into(),
+            "nonfoil".into(),
+            "de".into(),
+        ));
         assert!(matches!(app.detail_panel, DetailPanel::Closed));
         let _ = app.update(Message::ToggleCardActions);
         assert!(matches!(app.detail_panel, DetailPanel::Actions));
@@ -9759,12 +9863,16 @@ mod tests {
         assert!(matches!(app.detail_panel, DetailPanel::Closed));
         assert!(show(&app).is_empty());
         let _ = app.update(faction(custom.clone()));
-        assert_eq!(show(&app), ["1"]);
+        assert_eq!(show(&app), ["1", "1"]);
         let (mut reopened, _) = App::open_at(path, tmp.path().join("images"), true);
         let _ = reopened.update(Message::OpenSavedSet(catalog.code));
         let _ = reopened.update(faction(custom.clone()));
-        assert_eq!(show(&reopened), ["1"]);
-        let _ = reopened.update(Message::Inspect("both".into(), "nonfoil".into()));
+        assert_eq!(show(&reopened), ["1", "1"]);
+        let _ = reopened.update(Message::Inspect(
+            "both".into(),
+            "nonfoil".into(),
+            "en".into(),
+        ));
         let _ = reopened.update(Message::ToggleCardActions);
         let _ = reopened.update(Message::OpenCustomFaction);
         assert!(
@@ -9774,7 +9882,7 @@ mod tests {
         let _ = reopened.update(Message::SaveFaction);
         assert!(show(&reopened).is_empty());
         let _ = reopened.update(faction(izzet));
-        assert_eq!(show(&reopened), ["1"]);
+        assert_eq!(show(&reopened), ["1", "1"]);
         let _ = reopened.update(faction(FactionFilter::Unassigned));
         assert_eq!(show(&reopened), ["2", "3"]);
         Ok(())
@@ -9797,7 +9905,7 @@ mod tests {
         }))?;
         Store::open(&path)?.cache_full_set(catalog.clone())?;
         let inspect = |id: &str, finish: &str| {
-            Message::InspectCollection("demo".into(), id.into(), finish.into())
+            Message::InspectCollection("demo".into(), id.into(), finish.into(), "en".into())
         };
         let edit = |app: &mut App, body: &str| {
             let _ = app.update(Message::ToggleCardActions);
@@ -9902,6 +10010,7 @@ mod tests {
             "demo".into(),
             "de-1".into(),
             "foil".into(),
+            "de".into(),
         ));
         assert!(
             app.detail_price(app.detail_printing().context("details")?.1)
@@ -9990,6 +10099,7 @@ mod tests {
                 "demo".into(),
                 "lantern".into(),
                 finish.into(),
+                "en".into(),
             ));
             let c = app.selected_catalog().context("set catalog")?;
             let p = c.printing("lantern").context("selected printing")?;
@@ -10027,7 +10137,11 @@ mod tests {
         assert_eq!(shown(&app).len(), 3);
         let _ = app.update(Message::OpenSavedSet("demo".into()));
         assert_eq!(app.album_cards().len(), 3);
-        let _ = app.update(Message::Inspect("lantern".into(), "foil".into()));
+        let _ = app.update(Message::Inspect(
+            "lantern".into(),
+            "foil".into(),
+            "en".into(),
+        ));
         let _ = app.update(Message::BrowseArtist("Casey Bell".into()));
         assert_eq!(app.view, View::Album);
         assert_eq!(app.album_cards().len(), 2);
@@ -10058,6 +10172,7 @@ mod tests {
             "demo".into(),
             id.clone(),
             "nonfoil".into(),
+            "en".into(),
         ));
         let _ = app.view();
 

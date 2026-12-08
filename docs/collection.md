@@ -29,9 +29,9 @@ multicolor card with that color. It uses card colors, not Commander color
 identity. Choose **Tokens** in the rarity filter to find physical tokens.
 They’re marked with a **T**.
 
-The number at the top of the icon column counts the copies that match the
-filters and that tile’s finish. Sort by name, matching copy count, or saved
-per-copy price.
+Each gallery shows a separate tile for every language and finish you own
+of a card. The number beside the artwork counts copies of that version.
+Sort by name, matching copy count, or saved per-copy price.
 Cards without a quote come last in either price direction. The collection
 defaults to newest additions first, including newly added copies of an
 existing card. Undated entries come after dated ones. Set albums default to
@@ -64,8 +64,8 @@ size in the background without adding printings or copies.
 
 In card details, click the **←** and **→** buttons or use the corresponding
 arrow keys. They follow the current collection, set album, or deck in its
-filtered, sorted order, including cards beyond **Load more**. Each finish
-is a separate step. Navigation stops at the first and last cards.
+filtered, sorted order, including cards beyond **Load more**. Each owned
+language and finish pair is a separate step. Navigation stops at the first and last cards.
 
 Click the set name in card details to open its album. The copy counts and
 quantity controls are below the artwork.

@@ -254,6 +254,7 @@ pub struct FinishCard<'a> {
     /// Position of the representative printing in this catalog.
     pub printing_index: usize,
     pub finish: &'a str,
+    pub language: &'a str,
     pub quantity: u32,
     pub last_added_at: Option<i64>,
     pub reference_art: bool,
@@ -336,8 +337,8 @@ pub fn finish_cards<'a>(
     )
 }
 
-/// The same number can have several finishes, each with its own quantity,
-/// representative printing, and latest addition. Scope still counts numbers.
+/// Owned gallery rows distinguish the actual language and finish of each
+/// copy. Collector-number search and set progress still work across variants.
 fn finish_cards_indexed<'a>(
     catalog: &'a Catalog,
     filters: &Filters,
@@ -346,61 +347,46 @@ fn finish_cards_indexed<'a>(
     overrides: &HashMap<String, String>,
 ) -> Vec<FinishCard<'a>> {
     let mut quantities = HashMap::<String, u32>::new();
-    let mut groups = HashMap::<&str, BTreeMap<&str, FinishCard<'_>>>::new();
-    let rank = |p: &Printing, reference| (reference, p.image.is_none(), p.lang != "en");
+    let mut groups = HashMap::<&str, BTreeMap<(&str, &str), FinishCard<'_>>>::new();
+    let rank =
+        |p: &Printing, language: &str| (p.lang != language, p.image.is_none(), p.lang != "en");
     for (printing_index, printing) in catalog.printings.iter().enumerate() {
-        let copies = inventory
-            .get(printing.id.as_str())
-            .map_or(&[][..], Vec::as_slice);
-        if !copies.is_empty() {
-            let quantity = quantities.entry(printing.number.clone()).or_default();
-            *quantity = copies
-                .iter()
-                .fold(*quantity, |n, e| n.saturating_add(e.quantity));
-        }
-        if !filters.matches_artist(printing) {
+        let Some(copies) = inventory.get(printing.id.as_str()) else {
             continue;
-        }
-        let finishes: std::collections::BTreeSet<_> = printing
-            .finishes
-            .iter()
-            .chain(copies.iter().map(|e| &e.finish))
-            .map(String::as_str)
-            .collect();
-        for finish in finishes {
-            let matching = || copies.iter().filter(|e| e.finish == finish);
-            let quantity = matching().fold(0_u32, |n, e| n.saturating_add(e.quantity));
-            if (filters.scope == Scope::Owned || filters.has_copy_filter()) && quantity == 0 {
+        };
+        for copy in copies.iter().copied().filter(|copy| copy.quantity > 0) {
+            let quantity = quantities.entry(printing.number.clone()).or_default();
+            *quantity = quantity.saturating_add(copy.quantity);
+            if !filters.matches_artist(printing) {
                 continue;
             }
+            let (finish, language) = (copy.finish.as_str(), copy.language.as_str());
             let last_added_at = dates
                 .get(&printing.id)
                 .and_then(|d| d.get(finish))
-                .and_then(|d| matching().filter_map(|e| d.get(&e.language)).max())
+                .and_then(|d| d.get(language))
                 .copied();
-            let reference_art = quantity > 0 && !matching().any(|e| e.language == printing.lang);
             let row = groups
                 .entry(&printing.number)
                 .or_default()
-                .entry(finish)
+                .entry((finish, language))
                 .or_insert(FinishCard {
                     catalog,
                     printing,
                     printing_index,
                     finish,
+                    language,
                     quantity: 0,
                     last_added_at,
-                    reference_art,
+                    reference_art: language != printing.lang,
                 });
             row.last_added_at = row.last_added_at.max(last_added_at);
-            if (quantity == 0, rank(printing, reference_art))
-                < (row.quantity == 0, rank(row.printing, row.reference_art))
-            {
+            if rank(printing, language) < rank(row.printing, language) {
                 row.printing = printing;
                 row.printing_index = printing_index;
-                row.reference_art = reference_art;
+                row.reference_art = language != printing.lang;
             }
-            row.quantity = row.quantity.saturating_add(quantity);
+            row.quantity = row.quantity.saturating_add(copy.quantity);
         }
     }
     filters

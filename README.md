@@ -48,14 +48,15 @@ show only Foil and Etched copies, without clearing your other filters. Click
 it again to turn the filter off.
 
 Press **⌘K** on macOS or **Ctrl+K** on Windows and Linux anywhere in the
-desktop app to find an owned card finish, set, deck, or section. Search works
+desktop app to find an owned card version, set, deck, or section. Search works
 offline and tolerates minor typos. For a specific card, try its set code
 followed by its collector number. Use the arrow keys to select a result,
 **Enter** to open it, or **Esc** to close. Card results show thumbnails when
 the artwork is already cached.
 
 In card details, use **←** and **→** to browse the cards in the same order as
-the gallery you came from. On cards with more than one face, each face gets
+the gallery you came from. Different languages and finishes have separate
+tiles and details. On cards with more than one face, each face gets
 its own mana cost, type line, and rules when known. You'll also see other
 languages, finishes, and printings you own, plus any linked cards in your
 collection. Click the artwork to enlarge it and press **Esc** to return.

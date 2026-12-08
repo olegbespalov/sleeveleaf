@@ -43,6 +43,7 @@ enum Target {
         set: String,
         printing: String,
         finish: String,
+        language: String,
     },
 }
 
@@ -216,6 +217,8 @@ impl App {
             } else {
                 format!("{set_and_number} · {finish_label}")
             };
+            subtitle.push_str(" · ");
+            subtitle.push_str(&self.l.language(row.language));
             if row.reference_art && row.printing.image.is_some() {
                 subtitle.push_str(" · ");
                 subtitle.push_str(&self.image_language_caption(row.printing));
@@ -229,6 +232,7 @@ impl App {
                     set: row.catalog.code.clone(),
                     printing: row.printing.id.clone(),
                     finish: row.finish.into(),
+                    language: row.language.into(),
                 },
             })
         }));
@@ -325,9 +329,13 @@ impl App {
                 set,
                 printing,
                 finish,
+                language,
             } => {
-                self.view = View::Collection;
-                self.update(Message::InspectCollection(set, printing, finish))
+                if self.select_set(&set) {
+                    self.inspect(printing, finish, language, View::Collection, true)
+                } else {
+                    Task::none()
+                }
             }
         }
     }

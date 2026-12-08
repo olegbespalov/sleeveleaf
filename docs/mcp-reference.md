@@ -104,22 +104,27 @@ The `initialize` response includes workflow guidance for agent runners.
   numbers are returned as `null`.
   `set_url` links to the saved set album (on the response for set search and
   on each row for collection and deck search). It is `null` without a set
-  code. Each row's `card_urls` maps its matching owned finishes to exact
+  code. Each row's `card_urls` maps its matching owned finishes to legacy
   local details links. The map is empty for unowned cards or cards without
-  a set code or collector number. Share these URLs as returned.
+  a set code or collector number. Use the exact `card_url` when available.
   For example, `{"scope":"missing","color":"blue","card_type":"instant_or_sorcery"}`
   lists missing blue instants or sorceries.
   Use `collection: true` to search only owned cards across all sets, newest
   additions first. Pass `set` to narrow the results or omit it to search all
   sets. All regular filters and pagination also work in collection mode,
-  except `scope: "missing"`. Collection results have one row per set, number
-  and owned finish, with `set`, `set_name`, `finish` and `last_added_at`
-  (UTC Unix milliseconds, or `null` if unknown). Quantities, copies and
-  printing options in each row are for that finish. With an artist filter,
-  only printings credited to that artist contribute to a collection row.
+  except `scope: "missing"`. Collection and deck results have one row per
+  set, collector number, actual owned `language`, and `finish`.
+  `owned_quantity`, `owned_copies`, and `last_added_at` (UTC Unix
+  milliseconds, or `null` if unknown) describe that variant. `printing_id`
+  and `display_name` identify the printing used for display. `printings`
+  lists catalog options for the finish, which can include unowned languages.
+  `card_url` opens the exact language and finish, or is `null` when the set
+  code or collector number is unknown. With an artist filter, only printings
+  credited to that artist contribute to the row.
   With `collection: true`, `sort` accepts `name`, `price_asc`, `price_desc`,
   `quantity_asc`, `quantity_desc`, or `default` (newest additions). Name sorts
-  by the gallery's display name. Quantity sorts by matching copies of that finish.
+  by the gallery's display name. Quantity sorts by copies of the row's
+  language and finish.
   Price sorting uses the selected source's saved per-copy quote for that row's finish,
   without a refresh. Unquoted rows come last in either direction and ties
   keep their default order. Sorting runs before pagination.
