@@ -1,4 +1,4 @@
-use crate::{Message, quick_search_view::Action};
+use crate::{CardStep, Message, quick_search_view::Action};
 use iced::{
     Element, Event, Length, Rectangle, Renderer, Size, Theme,
     advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, renderer, widget::Tree},
@@ -9,6 +9,7 @@ use iced::{
 pub fn wrap<'a>(
     content: Element<'a, Message>,
     overlay: Option<(Modal, Element<'a, Message>)>,
+    detail_navigation: bool,
 ) -> Element<'a, Message> {
     // The top layer sees the shortcut before a focused input can insert its
     // punctuation or handle it as an editing command.
@@ -20,7 +21,12 @@ pub fn wrap<'a>(
     if let Some((_, overlay)) = overlay {
         layers = layers.push(overlay);
     }
-    layers.push(Element::new(Shortcuts { modal })).into()
+    layers
+        .push(Element::new(Shortcuts {
+            modal,
+            detail_navigation,
+        }))
+        .into()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,6 +37,7 @@ pub(super) enum Modal {
 
 struct Shortcuts {
     modal: Option<Modal>,
+    detail_navigation: bool,
 }
 
 impl Widget<Message, Theme, Renderer> for Shortcuts {
@@ -88,6 +95,12 @@ impl Widget<Message, Theme, Renderer> for Shortcuts {
             shell.capture_event();
         } else if let Some(increase) = size_step(event) {
             shell.publish(Message::StepFontSize(increase));
+            shell.capture_event();
+        } else if self.modal.is_none()
+            && self.detail_navigation
+            && let Some(step) = card_step(event)
+        {
+            shell.publish(Message::StepCard(step));
             shell.capture_event();
         }
     }
@@ -274,6 +287,20 @@ fn size_step(event: &Event) -> Option<bool> {
     }
 }
 
+fn card_step(event: &Event) -> Option<CardStep> {
+    let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
+        return None;
+    };
+    if !modifiers.is_empty() {
+        return None;
+    }
+    match key.as_ref() {
+        Key::Named(key::Named::ArrowLeft) => Some(CardStep::Previous),
+        Key::Named(key::Named::ArrowRight) => Some(CardStep::Next),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,6 +329,7 @@ mod tests {
             let mut view = wrap(
                 body.into(),
                 modal.map(|mode| (mode, iced::widget::space().width(Length::Fill).into())),
+                false,
             );
             let mut tree = Tree::new(&view);
             let widget = view.as_widget_mut();
@@ -410,6 +438,7 @@ mod tests {
         let mut view = wrap(
             text_input("Search", "").on_input(Message::Query).into(),
             None,
+            false,
         );
         let mut tree = Tree::new(&view);
         let viewport = Rectangle::with_size(Size::new(700.0, 500.0));

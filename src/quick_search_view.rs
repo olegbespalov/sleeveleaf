@@ -107,6 +107,10 @@ pub(super) struct Palette {
 }
 
 impl Palette {
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+
     fn update_results(&mut self) {
         let query = Query::new(&self.query);
         self.results = if self.query.trim().is_empty() {

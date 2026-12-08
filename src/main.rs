@@ -65,6 +65,7 @@ const QUERY_ID: &str = "batch-query";
 const NOTE_ID: &str = "card-note";
 const FACTION_ID: &str = "card-faction";
 const GALLERY_ID: &str = "card-gallery";
+const DETAIL_SCROLL_ID: &str = "card-detail-scroll";
 const TILE_ART_HEIGHT: f32 = 210.0;
 const FILTER_SIZE: f32 = 13.0;
 const FILTER_PADDING: [u16; 2] = [5, 8];
@@ -144,6 +145,13 @@ enum View {
     Pair,
     Details,
 }
+
+#[derive(Clone, Copy, Debug)]
+enum CardStep {
+    Previous,
+    Next,
+}
+
 fn color_label(color: CardColor) -> &'static str {
     match color {
         CardColor::White => "color-white",
@@ -500,6 +508,7 @@ enum Message {
     View(View),
     Inspect(String, String),
     InspectCollection(String, String, String),
+    StepCard(CardStep),
     More,
     Art(card_art::Event),
     OpenCardZoom,
@@ -1018,21 +1027,23 @@ impl App {
         self.restart_gallery()
     }
 
-    fn visible_gallery_rows(&self, view: View, page: usize) -> (usize, Vec<FinishCard<'_>>) {
-        let build = || match view {
+    fn gallery_rows(&self, view: View) -> Vec<FinishCard<'_>> {
+        match view {
             View::Collection => self.collection_cards(),
             View::Deck => self.deck_cards(),
             View::Album => self.album_cards(),
             _ => Vec::new(),
+        }
+    }
+
+    fn projected_gallery(&self, view: View) -> Option<&GalleryProjection> {
+        let current = if self.view == View::Details {
+            self.detail_back
+        } else {
+            self.view
         };
-        if self.view != view
-            || self
-                .gallery_projection
-                .get()
-                .is_some_and(|gallery| gallery.view != view)
-        {
-            let cards = build();
-            return (cards.len(), cards.into_iter().take(page).collect());
+        if view != current {
+            return None;
         }
         let gallery = self.gallery_projection.get_or_init(|| {
             let set_positions: HashMap<_, _> = self
@@ -1041,7 +1052,8 @@ impl App {
                 .enumerate()
                 .map(|(i, set)| (set.catalog.code.as_str(), i))
                 .collect();
-            let rows = build()
+            let rows = self
+                .gallery_rows(view)
                 .into_iter()
                 .filter_map(|row| {
                     Some(GalleryPosition {
@@ -1056,6 +1068,14 @@ impl App {
                 .collect();
             GalleryProjection { view, rows }
         });
+        (gallery.view == view).then_some(gallery)
+    }
+
+    fn visible_gallery_rows(&self, view: View, page: usize) -> (usize, Vec<FinishCard<'_>>) {
+        let Some(gallery) = self.projected_gallery(view) else {
+            let cards = self.gallery_rows(view);
+            return (cards.len(), cards.into_iter().take(page).collect());
+        };
         let visible = gallery.rows.iter().take(page).filter_map(|row| {
             let catalog = &self.sets.get(row.set)?.catalog;
             Some(FinishCard {
@@ -1403,6 +1423,7 @@ impl App {
                 | Message::Tick
                 | Message::CheckInventory
                 | Message::QuickSearch(_)
+                | Message::StepCard(_)
                 | Message::OpenCardZoom
                 | Message::CloseCardZoom
         ) {
@@ -1828,6 +1849,7 @@ impl App {
             Message::Inspect(id, finish) => {
                 return self.inspect(id, finish, None, self.view);
             }
+            Message::StepCard(step) => return self.step_card(step),
             Message::More => {
                 match self.view {
                     View::Collection => self.collection_page += PAGE,
@@ -2246,6 +2268,70 @@ impl App {
         self.load_art()
     }
 
+    fn can_step_details(&self) -> bool {
+        self.view == View::Details
+            && !self.card_zoom_open
+            && !self.quick_search.is_open()
+            && matches!(self.detail_panel, DetailPanel::Closed)
+            && !self.navigation_busy()
+    }
+
+    fn detail_neighbors(&self) -> Option<(Option<&GalleryPosition>, Option<&GalleryPosition>)> {
+        let (catalog, printing) = self.detail_printing()?;
+        let rows = &self.projected_gallery(self.detail_back)?.rows;
+        let set = self
+            .sets
+            .iter()
+            .position(|set| set.catalog.code == catalog.code)?;
+        // The gallery groups languages into one tile per number and finish.
+        // Its representative printing can differ from the open one.
+        let index = rows.iter().position(|row| {
+            row.set == set
+                && row.finish == self.detail_finish
+                && catalog
+                    .printings
+                    .get(row.printing)
+                    .is_some_and(|p| p.number == printing.number)
+        })?;
+        Some((
+            index.checked_sub(1).and_then(|i| rows.get(i)),
+            rows.get(index + 1),
+        ))
+    }
+
+    fn step_card(&mut self, step: CardStep) -> Task<Message> {
+        if !self.can_step_details() {
+            return Task::none();
+        }
+        let Some(row) = self
+            .detail_neighbors()
+            .and_then(|(previous, next)| match step {
+                CardStep::Previous => previous,
+                CardStep::Next => next,
+            })
+        else {
+            return Task::none();
+        };
+        let Some(catalog) = self.sets.get(row.set).map(|set| &set.catalog) else {
+            return Task::none();
+        };
+        let Some(printing) = catalog.printings.get(row.printing) else {
+            return Task::none();
+        };
+        let (id, finish) = (printing.id.clone(), row.finish.clone());
+        if self.selected_set.as_deref() != Some(&catalog.code) {
+            self.selected_set = Some(catalog.code.clone());
+            self.update_album_summary();
+        }
+        Task::batch([
+            self.inspect(id, finish, None, self.detail_back),
+            iced::widget::operation::snap_to(
+                DETAIL_SCROLL_ID,
+                iced::widget::operation::RelativeOffset::START,
+            ),
+        ])
+    }
+
     fn open_link(&mut self, uri: &str) -> Task<Message> {
         let Some(link) = DeepLink::parse(uri) else {
             self.notice = Some("link-invalid");
@@ -2449,7 +2535,7 @@ impl App {
             .quick_search_overlay()
             .map(|view| (Modal::QuickSearch, view))
             .or_else(|| self.card_zoom_overlay().map(|view| (Modal::CardZoom, view)));
-        desktop_shortcuts::wrap(self.view(), overlay)
+        desktop_shortcuts::wrap(self.view(), overlay, self.can_step_details())
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -3650,18 +3736,22 @@ impl App {
             View::Draft | View::Pair => View::Album,
             _ => View::Collection,
         };
-        column![
-            row![
-                self.quiet("back", Message::View(back)),
-                self.section_title(key)
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            body,
+        let mut heading = row![
+            self.quiet("back", Message::View(back)),
+            self.section_title(key)
         ]
-        .spacing(17)
-        .height(Length::Fill)
-        .into()
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if self.view == View::Details
+            && self.refresh_review.is_none()
+            && let Some(navigation) = self.detail_navigation()
+        {
+            heading = heading.push(space().width(Length::Fill)).push(navigation);
+        }
+        column![heading, body]
+            .spacing(17)
+            .height(Length::Fill)
+            .into()
     }
 
     fn languages(&self) -> Vec<Choice> {
@@ -4849,6 +4939,35 @@ impl App {
         Some(section.padding(iced::padding::top(5)).into())
     }
 
+    fn detail_navigation(&self) -> Option<Element<'_, Message>> {
+        let (previous, next) = self.detail_neighbors()?;
+        let enabled = self.can_step_details();
+        let arrow = |glyph, label, step, available| {
+            let control = button(self.font.at(19.0, glyph).width(Length::Fill).center())
+                .width(self.font.scale(42.0))
+                .style(button::secondary)
+                .padding([5, 8])
+                .on_press_maybe((enabled && available).then_some(Message::StepCard(step)));
+            tooltip(
+                control,
+                self.font.at(13.0, self.l.t(label)),
+                tooltip::Position::Bottom,
+            )
+            .padding(6)
+            .gap(4)
+            .delay(Duration::from_millis(300))
+            .style(container::bordered_box)
+        };
+        Some(
+            row![
+                arrow("←", "card-previous", CardStep::Previous, previous.is_some()),
+                arrow("→", "card-next", CardStep::Next, next.is_some()),
+            ]
+            .spacing(6)
+            .into(),
+        )
+    }
+
     fn details(&self) -> Element<'_, Message> {
         let Some((c, p)) = self.detail_printing() else {
             return self.welcome();
@@ -5027,7 +5146,10 @@ impl App {
             } else {
                 "collection"
             },
-            scrollable(details).height(Length::Fill).into(),
+            scrollable(details)
+                .id(DETAIL_SCROLL_ID)
+                .height(Length::Fill)
+                .into(),
         )
     }
 }
@@ -6681,6 +6803,232 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn card_detail_arrows_follow_the_filtered_collection_across_pages_and_sets()
+    -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::{
+            Event, Size,
+            advanced::{
+                Shell, clipboard,
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+            keyboard::{self, Key, Location, Modifiers, key},
+            mouse,
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let mut store = Store::open(&path)?;
+        let garden: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "lamp", "set": "demo", "number": "1", "name": "Lamp",
+                 "lang": "en", "finishes": ["nonfoil", "foil"]},
+                {"id": "fern", "set": "demo", "number": "2", "name": "Fern",
+                 "lang": "de", "finishes": ["nonfoil"]},
+                {"id": "desk", "set": "demo", "number": "3", "name": "Desk",
+                 "lang": "en", "finishes": ["nonfoil"]},
+                {"id": "unowned", "set": "demo", "number": "4", "name": "Vase",
+                 "lang": "en", "finishes": ["nonfoil"]}
+            ]
+        }))?;
+        let workshop: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "moon", "name": "Paper Workshop", "printings": [
+                {"id": "bell", "set": "moon", "number": "1", "name": "Bell",
+                 "lang": "en", "finishes": ["nonfoil"]}
+            ]
+        }))?;
+        let entry = |id: &str, language: &str, finish: &str, quantity| Entry {
+            printing_id: id.into(),
+            language: language.into(),
+            finish: finish.into(),
+            quantity,
+        };
+        let lamp = entry("lamp", "en", "foil", 5);
+        let desk = entry("desk", "en", "nonfoil", 2);
+        for (catalog, entries) in [
+            (
+                &garden,
+                vec![
+                    lamp.clone(),
+                    desk.clone(),
+                    entry("fern", "de", "nonfoil", 4),
+                    entry("lamp", "en", "nonfoil", 1),
+                ],
+            ),
+            (&workshop, vec![entry("bell", "en", "nonfoil", 3)]),
+        ] {
+            store.cache_full_set(catalog.clone())?;
+            store.apply(
+                catalog,
+                &Batch {
+                    id: uuid::Uuid::new_v4(),
+                    set: catalog.code.clone(),
+                    entries,
+                },
+            )?;
+        }
+        let deck = store.create_deck("Paper tools")?;
+        store.edit_deck(
+            deck.id,
+            &decks::DeckEdit::Attach {
+                positions: [&desk, &lamp]
+                    .into_iter()
+                    .map(decks::DeckPosition::from)
+                    .collect(),
+            },
+        )?;
+
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let input =
+            |app: &mut App, key_or_click: Option<Event>, label: &str| -> anyhow::Result<()> {
+                let messages = {
+                    let mut view = app.desktop_view();
+                    let mut tree = Tree::new(view.as_widget());
+                    let widget = view.as_widget_mut();
+                    let size = Size::new(1080.0, 770.0);
+                    let node = widget.layout(&mut tree, &renderer, &Limits::new(size, size));
+                    let layout = Layout::new(&node);
+                    let mut messages = Vec::new();
+                    let (events, cursor) = if let Some(event) = key_or_click {
+                        (vec![event], mouse::Cursor::Unavailable)
+                    } else {
+                        let mut visible = VisibleText::default();
+                        widget.operate(&mut tree, layout, &renderer, &mut visible);
+                        let target = visible.0.get(label).with_context(|| label.to_owned())?;
+                        (
+                            vec![
+                                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                            ],
+                            mouse::Cursor::Available(target.center()),
+                        )
+                    };
+                    for event in events {
+                        widget.update(
+                            &mut tree,
+                            &event,
+                            layout,
+                            cursor,
+                            &renderer,
+                            &mut clipboard::Null,
+                            &mut Shell::new(&mut messages),
+                            &node.bounds(),
+                        );
+                    }
+                    messages
+                };
+                for message in messages {
+                    let _ = app.update(message);
+                }
+                Ok(())
+            };
+        let arrow = |app: &mut App, right, modifiers| {
+            let (named, code) = if right {
+                (key::Named::ArrowRight, key::Code::ArrowRight)
+            } else {
+                (key::Named::ArrowLeft, key::Code::ArrowLeft)
+            };
+            input(
+                app,
+                Some(Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Named(named),
+                    modified_key: Key::Named(named),
+                    physical_key: key::Physical::Code(code),
+                    modifiers,
+                    location: Location::Standard,
+                    text: None,
+                    repeat: false,
+                })),
+                "",
+            )
+        };
+        let current = |app: &App, id, finish| {
+            assert_eq!(app.view, View::Details);
+            assert_eq!(app.detail_printing().map(|(_, p)| p.id.as_str()), Some(id));
+            assert_eq!(app.detail_finish, finish);
+        };
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let _ = app.update(Message::GallerySort(Choice {
+            key: GallerySort::QuantityDesc,
+            label: String::new(),
+        }));
+        let _ = app.update(Message::GalleryLanguage(Choice {
+            key: Some("en".into()),
+            label: String::new(),
+        }));
+        app.collection_page = 1;
+        input(&mut app, None, "Lamp")?;
+        current(&app, "lamp", "foil");
+
+        input(&mut app, None, "←")?;
+        arrow(&mut app, false, Modifiers::NONE)?;
+        arrow(&mut app, true, Modifiers::CTRL)?;
+        current(&app, "lamp", "foil");
+        let _ = app.update(Message::OpenCardNote);
+        arrow(&mut app, true, Modifiers::NONE)?;
+        current(&app, "lamp", "foil");
+        assert!(matches!(app.detail_panel, DetailPanel::Note(_)));
+        let _ = app.update(Message::CloseDetailPanel);
+        let _ = app.update(Message::QuickSearch(quick_search_view::Action::Toggle));
+        arrow(&mut app, true, Modifiers::NONE)?;
+        current(&app, "lamp", "foil");
+        let _ = app.update(Message::QuickSearch(quick_search_view::Action::Close));
+
+        input(&mut app, None, "→")?;
+        current(&app, "bell", "nonfoil");
+        input(&mut app, None, "←")?;
+        current(&app, "lamp", "foil");
+        arrow(&mut app, true, Modifiers::NONE)?;
+        current(&app, "bell", "nonfoil");
+        arrow(&mut app, true, Modifiers::NONE)?;
+        current(&app, "desk", "nonfoil");
+        arrow(&mut app, true, Modifiers::NONE)?;
+        current(&app, "lamp", "nonfoil");
+        arrow(&mut app, true, Modifiers::NONE)?;
+        current(&app, "lamp", "nonfoil");
+        arrow(&mut app, false, Modifiers::NONE)?;
+        current(&app, "desk", "nonfoil");
+        input(&mut app, None, "Back")?;
+        assert_eq!(app.view, View::Collection);
+        assert_eq!(app.collection_filters.language.as_deref(), Some("en"));
+        assert_eq!(app.visible_gallery_rows(View::Collection, 1).0, 4);
+
+        let _ = app.update(Message::OpenSavedSet("demo".into()));
+        let _ = app.update(Message::Inspect("lamp".into(), "nonfoil".into()));
+        arrow(&mut app, true, Modifiers::NONE)?;
+        current(&app, "lamp", "foil");
+        arrow(&mut app, true, Modifiers::NONE)?;
+        current(&app, "fern", "nonfoil");
+        input(&mut app, None, "Back")?;
+        assert_eq!(app.view, View::Album);
+
+        let _ = app.update(Message::Deck(decks_view::Action::Open(deck.id)));
+        let _ = app.update(Message::GallerySort(Choice {
+            key: GallerySort::QuantityDesc,
+            label: String::new(),
+        }));
+        let _ = app.update(Message::InspectCollection(
+            "demo".into(),
+            "lamp".into(),
+            "foil".into(),
+        ));
+        arrow(&mut app, true, Modifiers::NONE)?;
+        current(&app, "desk", "nonfoil");
+        arrow(&mut app, true, Modifiers::NONE)?;
+        current(&app, "desk", "nonfoil");
+        input(&mut app, None, "Back")?;
+        assert_eq!(app.view, View::Deck);
         Ok(())
     }
 

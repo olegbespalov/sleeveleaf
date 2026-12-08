@@ -60,6 +60,11 @@ size in the background without adding printings or copies.
 
 ## Work with decks and card details
 
+In card details, click the **←** and **→** buttons or use the corresponding
+arrow keys. They follow the current collection, set album, or deck in its
+filtered, sorted order, including cards beyond **Load more**. Each finish
+is a separate step. Navigation stops at the first and last cards.
+
 Create a deck before or after adding cards. Choose it on an add screen or use
 **Add to deck…** beside an existing copy count. A deck links to a specific
 printing, language, and finish, and shows all the copies you own of that

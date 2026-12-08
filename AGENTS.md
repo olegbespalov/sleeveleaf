@@ -35,6 +35,7 @@
 - Show other owned language and finish pairs of the same set and collector number separately from other printings, in card details and local MCP. Count copies from the full collection, independent of filters or deck membership, and let those links open the exact owned language and finish without changing gallery filters.
 - Cmd+K on macOS and Ctrl+K on Windows and Linux open offline fuzzy navigation over owned card finishes, owned sets, decks, and main sections. Rank exact names and set/collector-number pairs above approximate names. Keep remote catalog lookup out of the palette and share card ranking with the opt-in MCP collection/deck search.
 - Use locally derived previews in galleries and cached thumbnails in quick search, without starting downloads for the palette. Keep the original Scryfall image for card details, where clicking it opens an enlarged view over a dimmed background. Close it with Escape, the close button, or a click outside the image.
+- In card details, use previous and next buttons and the Left and Right keys to step through the source gallery in its filtered, sorted order, including beyond the loaded page. Each finish is a separate step. Stop at the ends and keep the shortcuts out of editors and overlays.
 
 ## Data and synchronization
 
