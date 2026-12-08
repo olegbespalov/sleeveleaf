@@ -205,9 +205,7 @@ impl SetCoverage {
             .filter(|p| owned_ids.contains(p.id.as_str()))
             .map(|p| p.number.as_str())
             .collect();
-        let (owned, total) = if complete {
-            official_set_progress(catalog, |number| owned_numbers.contains(number))
-        } else if let Some(set_numbers) = set_numbers {
+        let (owned, total) = if let Some(set_numbers) = set_numbers {
             (
                 owned_numbers
                     .iter()
@@ -215,6 +213,8 @@ impl SetCoverage {
                     .count(),
                 set_numbers.len(),
             )
+        } else if complete {
+            official_set_progress(catalog, |number| owned_numbers.contains(number))
         } else {
             (0, 0)
         };

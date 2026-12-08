@@ -539,21 +539,6 @@ impl Store {
         Ok(sets)
     }
 
-    pub fn save_set_numbers(&self, code: &str, numbers: &HashSet<String>) -> Result<bool> {
-        if numbers.is_empty() {
-            return Ok(false);
-        }
-        let mut numbers: Vec<_> = numbers.iter().collect();
-        numbers.sort_unstable();
-        Ok(self.0.execute(
-            "INSERT INTO set_numbers(code, body)
-             SELECT ?1, ?2 WHERE EXISTS(
-                 SELECT 1 FROM set_catalogs WHERE code=?1 AND complete=0
-             ) ON CONFLICT(code) DO NOTHING",
-            params![code, serde_json::to_string(&numbers)?],
-        )? > 0)
-    }
-
     fn write_set(conn: &Connection, catalog: &Catalog, complete: bool) -> Result<()> {
         conn.execute(
             "INSERT INTO set_catalogs VALUES(?,?,?) ON CONFLICT(code)
@@ -563,12 +548,52 @@ impl Store {
         Ok(())
     }
 
-    pub fn cache_full_set(&mut self, mut fetched: Catalog) -> Result<()> {
+    pub fn cache_full_set(&mut self, fetched: Catalog) -> Result<()> {
+        self.cache_set(fetched, false)?;
+        Ok(())
+    }
+
+    pub fn complete_owned_set(&mut self, fetched: Catalog) -> Result<bool> {
+        self.cache_set(fetched, true)
+    }
+
+    fn cache_set(&mut self, mut fetched: Catalog, only_incomplete_owned: bool) -> Result<bool> {
         ensure!(!fetched.printings.is_empty(), "empty catalog");
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if let Some(previous) = Self::read_set(&tx, &fetched.code)? {
+        let previous = Self::read_set(&tx, &fetched.code)?;
+        if only_incomplete_owned {
+            let Some(previous) = previous.as_ref().filter(|set| !set.complete) else {
+                return Ok(false);
+            };
+            let copies = Self::read_copies(&tx)?;
+            let owned = copies
+                .iter()
+                .map(|copy| copy.printing_id.as_str())
+                .collect();
+            if !previous.catalog.has_owned_printing(&owned) {
+                return Ok(false);
+            }
+            // Count the source's paper numbers, not extra cached printings
+            // retained below to keep existing inventory and metadata intact.
+            let mut numbers: Vec<_> = fetched
+                .printings
+                .iter()
+                .filter(|p| !p.is_manual() && !p.number.is_empty())
+                .map(|p| p.number.as_str())
+                .collect();
+            numbers.sort_unstable();
+            numbers.dedup();
+            if !numbers.is_empty() {
+                tx.execute(
+                    "INSERT INTO set_numbers(code, body) VALUES(?1, ?2)
+                     ON CONFLICT(code) DO UPDATE SET body=excluded.body",
+                    params![fetched.code, serde_json::to_string(&numbers)?],
+                )?;
+            }
+        }
+        if let Some(previous) = previous {
             fetched.release_year = previous.catalog.release_year.or(fetched.release_year);
             let mut by_id: HashMap<_, _> = fetched
                 .printings
@@ -576,12 +601,23 @@ impl Store {
                 .map(|p| (p.id.clone(), p))
                 .collect();
             let mut cached_only = Vec::new();
-            for old in previous.catalog.printings {
+            for mut old in previous.catalog.printings {
                 if let Some(new) = by_id.get_mut(&old.id) {
-                    // A complete set provides the current rows, but omitted
-                    // fields shouldn't erase facts from exact earlier lookups.
-                    DetailMerge::default().printing(new, &old);
-                    new.marketplace_id = new.marketplace_id.or(old.marketplace_id);
+                    if only_incomplete_owned {
+                        DetailMerge::default().printing(&mut old, new);
+                        old.marketplace_id = old.marketplace_id.or(new.marketplace_id);
+                        old.printed_name = old.printed_name.or_else(|| new.printed_name.take());
+                        old.image = old.image.or_else(|| new.image.take());
+                        for finish in &new.finishes {
+                            if !old.finishes.contains(finish) {
+                                old.finishes.push(finish.clone());
+                            }
+                        }
+                        **new = old;
+                    } else {
+                        DetailMerge::default().printing(new, &old);
+                        new.marketplace_id = new.marketplace_id.or(old.marketplace_id);
+                    }
                 } else {
                     cached_only.push(old);
                 }
@@ -590,7 +626,7 @@ impl Store {
         }
         Self::write_set(&tx, &fetched, true)?;
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     pub fn add_printing(
@@ -2263,6 +2299,56 @@ mod tests {
         assert_eq!(p.marketplace_id, Some(42));
         assert_eq!(p.mana_costs, exact.mana_costs);
         assert_eq!(p.release_year, Some(2003));
+        assert_eq!(store.copies()?, [entry]);
+        Ok(())
+    }
+
+    #[test]
+    fn background_completion_keeps_saved_details_and_skips_sets_no_longer_owned() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut store = Store::open(&tmp.path().join("collection.sqlite3"))?;
+        let mut fetched = catalog();
+        let owned = fetched
+            .printing("en-47a")
+            .context("fixture printing")?
+            .clone();
+        let entry = Entry {
+            printing_id: owned.id.clone(),
+            language: owned.lang.clone(),
+            finish: "nonfoil".into(),
+            quantity: 1,
+        };
+        let card = CardMatch {
+            set_name: fetched.name.clone(),
+            printing: owned.clone(),
+        };
+        store.add_printing(&card, Uuid::new_v4(), entry.clone())?;
+        store.adjust_quantity(&entry, false)?;
+        assert!(!store.complete_owned_set(fetched.clone())?);
+        assert!(
+            !store
+                .set_catalog(&fetched.code)?
+                .context("saved set")?
+                .complete
+        );
+
+        store.add_printing(&card, Uuid::new_v4(), entry.clone())?;
+        let new = fetched
+            .printings
+            .iter_mut()
+            .find(|p| p.id == owned.id)
+            .context("fixture")?;
+        new.release_year = Some(2020);
+        new.mana_costs = Some(vec!["{1}".into()]);
+        assert!(store.complete_owned_set(fetched.clone())?);
+        let saved = store.set_catalog(&fetched.code)?.context("completed set")?;
+        assert!(saved.complete);
+        let printing = saved
+            .catalog
+            .printing(&owned.id)
+            .context("owned printing")?;
+        assert_eq!(printing.release_year, owned.release_year);
+        assert_eq!(printing.mana_costs.as_deref(), Some(&["{1}".into()][..]));
         assert_eq!(store.copies()?, [entry]);
         Ok(())
     }

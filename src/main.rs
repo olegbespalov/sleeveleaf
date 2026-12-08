@@ -480,11 +480,9 @@ enum Message {
     QuickSearch(quick_search_view::Action),
     Deck(decks_view::Action),
     SetQuery(String),
-    LoadAlbumCatalog,
     OpenSavedSet(String),
     SetSort(Choice<SetSort>),
-    SetNumbersFetched(String, Result<HashSet<String>, String>),
-    Loaded(Result<Catalog, String>),
+    SetCatalogFetched(String, Result<Option<Catalog>, String>),
     RefreshCardDetails(Option<uuid::Uuid>),
     CardDetailsRefreshed(Result<Catalog, String>),
     GalleryMetadataFetched(HashMap<String, GalleryMetadata>),
@@ -615,9 +613,9 @@ struct App {
     owned_relations: OnceCell<OwnedRelations>,
     set_sort: SetSort,
     set_query: String,
-    set_numbers_attempted: HashSet<String>,
-    set_numbers_pending: bool,
-    set_numbers_retry_at: Option<Instant>,
+    unavailable_set_catalogs: HashSet<String>,
+    set_catalog_pending: Option<String>,
+    set_catalog_retry_at: Option<Instant>,
     card_search: card_search::CardSearch,
     quick_search: quick_search_view::Palette,
     manual_card: card_search::ManualDraft,
@@ -737,9 +735,9 @@ impl App {
             owned_relations: OnceCell::new(),
             set_sort: SetSort::default(),
             set_query: String::new(),
-            set_numbers_attempted: HashSet::new(),
-            set_numbers_pending: false,
-            set_numbers_retry_at: None,
+            unavailable_set_catalogs: HashSet::new(),
+            set_catalog_pending: None,
+            set_catalog_retry_at: None,
             card_search: card_search::CardSearch::default(),
             quick_search: quick_search_view::Palette::default(),
             manual_card: card_search::ManualDraft::default(),
@@ -793,7 +791,7 @@ impl App {
             app.load_art(),
             app.schedule_prices(),
             app.backfill_gallery_metadata(),
-            app.backfill_set_numbers(),
+            app.backfill_set_catalogs(),
             if app.copies.is_empty() {
                 Self::focus_card_search()
             } else {
@@ -1127,34 +1125,40 @@ impl App {
         )
     }
 
-    fn backfill_set_numbers(&mut self) -> Task<Message> {
+    fn backfill_set_catalogs(&mut self) -> Task<Message> {
         if self.db.is_none()
-            || self.set_numbers_pending
+            || self.set_catalog_pending.is_some()
             || self
-                .set_numbers_retry_at
+                .set_catalog_retry_at
                 .is_some_and(|retry| retry > Instant::now())
         {
             return Task::none();
         }
-        let Some(set) = self.sets.iter().find(|set| {
-            !set.complete
-                && !set.catalog.code.is_empty()
-                && !self.set_numbers_attempted.contains(&set.catalog.code)
-                && self.coverage(&set.catalog).fraction().is_none()
-        }) else {
+        let Some(set) = self
+            .sets
+            .iter()
+            .filter(|set| {
+                !set.complete
+                    && !set.catalog.code.is_empty()
+                    && self.owned_set_codes.contains(&set.catalog.code)
+                    && !self.unavailable_set_catalogs.contains(&set.catalog.code)
+            })
+            .min_by_key(|set| {
+                self.view != View::Album || self.selected_set.as_ref() != Some(&set.catalog.code)
+            })
+        else {
             return Task::none();
         };
         let code = set.catalog.code.clone();
-        self.set_numbers_pending = true;
-        self.set_numbers_attempted.insert(code.clone());
+        self.set_catalog_pending = Some(code.clone());
         Task::perform(
             async move {
-                let result = sources::fetch_set_numbers(&code)
+                let result = sources::fetch_catalog_if_available(code.clone())
                     .await
                     .map_err(|error| error.to_string());
                 (code, result)
             },
-            |(code, result)| Message::SetNumbersFetched(code, result),
+            |(code, result)| Message::SetCatalogFetched(code, result),
         )
     }
 
@@ -1283,42 +1287,41 @@ impl App {
                 self.set_query = value;
                 return Self::scroll_sets_to_top();
             }
-            Message::LoadAlbumCatalog => {
-                if self.view == View::Album
-                    && !self.loading
-                    && self.db.is_some()
-                    && !self.album_complete()
-                    && let Some(code) = self.selected_set.as_ref()
-                    && self.owned_set_codes.contains(code)
-                {
-                    self.loading = true;
-                    self.notice = Some("loading-set");
-                    return Self::fetch_set(code.clone(), Message::Loaded);
-                }
-            }
             Message::SetSort(choice) => {
                 self.set_sort = choice.key;
                 return Self::scroll_sets_to_top();
             }
-            Message::SetNumbersFetched(code, result) => {
-                self.set_numbers_pending = false;
-                match result {
-                    Ok(numbers) => {
-                        if let Some(db) = &self.db {
-                            match db.save_set_numbers(&code, &numbers) {
-                                Ok(true) => {
-                                    self.reload_inventory();
-                                }
-                                Ok(false) => {}
-                                Err(error) => eprintln!("Set progress cache: {error}"),
-                            }
+            Message::SetCatalogFetched(code, result) => {
+                if self.set_catalog_pending.as_ref() != Some(&code) {
+                    return Task::none();
+                }
+                self.set_catalog_pending = None;
+                let cached = match result {
+                    Ok(Some(catalog)) => {
+                        let cached = self
+                            .db
+                            .as_mut()
+                            .map_or(Ok(false), |db| db.complete_owned_set(catalog))
+                            .map_err(|error| error.to_string());
+                        if cached.is_ok() {
+                            self.reload_inventory();
                         }
-                        return self.backfill_set_numbers();
+                        cached
                     }
+                    Ok(None) => {
+                        self.unavailable_set_catalogs.insert(code);
+                        Ok(false)
+                    }
+                    Err(error) => Err(error),
+                };
+                match cached {
+                    Ok(true) => {
+                        return Task::batch([self.load_art(), self.backfill_set_catalogs()]);
+                    }
+                    Ok(false) => return self.backfill_set_catalogs(),
                     Err(error) => {
-                        eprintln!("Set progress lookup: {error}");
-                        self.set_numbers_attempted.remove(&code);
-                        self.set_numbers_retry_at = Some(Instant::now() + Duration::from_secs(300));
+                        eprintln!("Set reference lookup: {error}");
+                        self.set_catalog_retry_at = Some(Instant::now() + Duration::from_secs(300));
                     }
                 }
             }
@@ -1335,7 +1338,12 @@ impl App {
                 if !self.loading && self.select_set(&code) {
                     self.view = View::Album;
                     self.notice = None;
-                    return Task::batch([self.fetch_missing_set_year(&code), self.load_art()]);
+                    let year = if self.album_complete() {
+                        self.fetch_missing_set_year(&code)
+                    } else {
+                        Task::none()
+                    };
+                    return Task::batch([year, self.load_art(), self.backfill_set_catalogs()]);
                 }
             }
             Message::GalleryMetadataFetched(fields) => {
@@ -1345,29 +1353,6 @@ impl App {
                     .is_some_and(|db| db.fill_gallery_metadata(fields).unwrap_or_default())
                 {
                     self.reload_inventory();
-                }
-            }
-            Message::Loaded(result) => {
-                self.loading = false;
-                if self.notice == Some("loading-set") {
-                    self.notice = None;
-                }
-                match result {
-                    Ok(catalog) => {
-                        if self
-                            .db
-                            .as_mut()
-                            .is_some_and(|db| db.cache_full_set(catalog).is_ok())
-                        {
-                            self.reload_inventory();
-                            return Task::batch([self.load_art(), self.schedule_prices()]);
-                        }
-                        self.notice = Some("storage-error");
-                    }
-                    Err(e) => {
-                        eprintln!("Catalog import: {e}");
-                        self.notice = Some("load-set-error");
-                    }
                 }
             }
             Message::RefreshCardDetails(printing_id) => {
@@ -1902,7 +1887,7 @@ impl App {
                     .update(action, &self.l, self.db.as_ref(), &self.db_path)
                     .map(Message::Settings);
                 if imported && self.reload_inventory() {
-                    return Task::batch([task, self.load_art(), self.backfill_set_numbers()]);
+                    return Task::batch([task, self.load_art(), self.backfill_set_catalogs()]);
                 }
                 return task;
             }
@@ -1997,9 +1982,9 @@ impl App {
                     && self.reload_inventory()
                 {
                     self.data_version = Some(version);
-                    return Task::batch([self.load_art(), self.backfill_set_numbers()]);
+                    return Task::batch([self.load_art(), self.backfill_set_catalogs()]);
                 }
-                return self.backfill_set_numbers();
+                return self.backfill_set_catalogs();
             }
             Message::Address(a) => self.address = Some(a),
             Message::StartPair => {
@@ -3179,7 +3164,18 @@ impl App {
         let complete = self.album_complete();
         let value = self.set_value_label(c);
         let filters = &self.album_gallery.filters;
-        let may_load_reference = !complete && self.owned_set_codes.contains(&c.code);
+        let reference_status = (!complete
+            && self.owned_set_codes.contains(&c.code)
+            && !c.code.is_empty())
+        .then(|| {
+            if self.set_catalog_pending.as_ref() == Some(&c.code) {
+                "set-reference-loading"
+            } else if self.unavailable_set_catalogs.contains(&c.code) {
+                "set-reference-unavailable"
+            } else {
+                "set-reference-waiting"
+            }
+        });
         let hero = row![
             column![
                 self.font.at(12.0, self.l.t("local-album")),
@@ -3198,14 +3194,7 @@ impl App {
                 self.action("add-cards", Message::View(View::FindCard))
             }]
             .push_maybe(complete.then(|| self.quiet("receive-android", Message::View(View::Pair))))
-            .push_maybe(may_load_reference.then(|| {
-                button(self.font.at(14.0, self.l.t("load-set-reference")))
-                    .style(button::text)
-                    .padding([9, 14])
-                    .on_press_maybe(
-                        (!self.loading && self.db.is_some()).then_some(Message::LoadAlbumCatalog),
-                    )
-            }))
+            .push_maybe(reference_status.map(|key| self.font.at(12.0, self.l.t(key))))
             .spacing(5)
             .align_x(Alignment::End)
         ]
@@ -6026,8 +6015,8 @@ mod tests {
     }
 
     #[test]
-    fn background_set_numbers_show_progress_without_importing_unowned_cards() -> anyhow::Result<()>
-    {
+    fn legacy_cached_set_numbers_show_progress_while_reference_list_is_pending()
+    -> anyhow::Result<()> {
         use anyhow::Context;
         use iced::{
             Size,
@@ -6072,10 +6061,11 @@ mod tests {
             SetCoverage::Unknown { owned: 1 }
         );
         let _ = app.update(Message::View(View::Sets));
-        let _ = app.update(Message::SetNumbersFetched(
-            "demo".into(),
-            Ok(["1".into(), "2".into(), "2a".into()].into()),
-        ));
+        rusqlite::Connection::open(&path)?.execute(
+            "INSERT INTO set_numbers(code, body) VALUES (?1, ?2)",
+            ["demo", r#"["1","2","2a"]"#],
+        )?;
+        let _ = app.update(Message::CheckInventory);
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             brand::BODY_FONT,
             iced::Pixels(16.0),
@@ -9605,7 +9595,8 @@ mod tests {
     }
 
     #[test]
-    fn loading_a_full_set_keeps_the_reference_catalog_out_of_the_gallery() -> anyhow::Result<()> {
+    fn adding_first_card_loads_the_set_in_background_without_adding_unowned_cards()
+    -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("collection.sqlite3");
         let catalog: Catalog = serde_json::from_value(serde_json::json!({
@@ -9622,27 +9613,42 @@ mod tests {
             finish: "nonfoil".into(),
             quantity: 1,
         };
-        let mut db = Store::open(&path)?;
-        db.add_printing(
-            &sources::CardMatch {
-                printing: catalog.printings[0].clone(),
-                set_name: catalog.name.clone(),
-            },
-            uuid::Uuid::new_v4(),
-            entry.clone(),
-        )?;
-
-        let (mut app, _) = App::open_at(path, tmp.path().join("images"), true);
-        let _ = app.update(Message::View(View::Sets));
-        let _ = app.update(Message::LoadAlbumCatalog);
-        assert!(!app.loading);
+        let (mut app, _) = App::open_at(path.clone(), tmp.path().join("images"), true);
+        let db = Store::open(&path)?;
+        let _ = app.update(Message::Card(card_search::Action::Query(
+            "Paper Lantern".into(),
+        )));
+        let _ = app.update(Message::Card(card_search::Action::Results(
+            "Paper Lantern".into(),
+            1,
+            Ok(sources::PrintingPage {
+                cards: vec![sources::CardMatch {
+                    set_name: catalog.name.clone(),
+                    printing: catalog.printings[0].clone(),
+                }],
+                has_more: false,
+            }),
+        )));
+        let _ = app.update(Message::Card(card_search::Action::Select(
+            entry.printing_id.clone(),
+        )));
+        let task = app.update(Message::Card(card_search::Action::Save));
+        assert!(task.units() > 0);
+        assert_eq!(db.copies()?, std::slice::from_ref(&entry));
+        assert_eq!(app.view, View::Collection);
+        assert_eq!(
+            app.set_catalog_pending.as_deref(),
+            Some(catalog.code.as_str())
+        );
         let _ = app.update(Message::OpenSavedSet(catalog.code.clone()));
         assert!(!app.album_complete());
-        let _ = app.update(Message::LoadAlbumCatalog);
-        assert!(app.loading);
-        let _ = app.update(Message::Loaded(Ok(catalog.clone())));
+        let _ = app.update(Message::SetCatalogFetched(
+            catalog.code.clone(),
+            Ok(Some(catalog.clone())),
+        ));
         assert_eq!(app.view, View::Album);
         assert!(app.album_complete());
+        assert_eq!(app.coverage(&catalog).fraction(), Some((1, 2)));
         assert_eq!(db.set_catalog(&catalog.code)?.unwrap().catalog, catalog);
         let rows = app.album_cards();
         assert_eq!(rows.len(), 1);

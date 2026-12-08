@@ -1201,6 +1201,39 @@ mod tests {
     }
 
     #[test]
+    fn automatically_cached_reference_cards_are_searchable_but_not_owned() -> Result<()> {
+        protocol(async |mut client, db_path| {
+            let mut store = Store::open(&db_path)?;
+            let catalog = fixture::catalog();
+            let owned = catalog.printing("en-47a").context("fixture printing")?;
+            store.add_printing(
+                &sources::CardMatch {
+                    set_name: catalog.name.clone(),
+                    printing: owned.clone(),
+                },
+                Uuid::new_v4(),
+                Entry {
+                    printing_id: owned.id.clone(),
+                    language: "en".into(),
+                    finish: "nonfoil".into(),
+                    quantity: 1,
+                },
+            )?;
+            assert!(store.complete_owned_set(catalog)?);
+            for (collection, expected) in [(false, 1), (true, 0)] {
+                let result = client
+                    .call(
+                        "search_cards",
+                        json!({"collection": collection, "set": "demo", "query": "122"}),
+                    )
+                    .await?;
+                assert_eq!(result["structuredContent"]["total"], expected, "{result}");
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
     fn scoped_owned_search_does_not_read_other_catalogs() -> Result<()> {
         protocol(async |mut client, db_path| {
             let mut store = Store::open(&db_path)?;

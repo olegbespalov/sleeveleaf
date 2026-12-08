@@ -6,10 +6,10 @@
 
 If you don't own any cards from the set yet, add one from **Collection**.
 In **Sets**, filter your albums by set name or code, then click the set.
-If needed, choose **Load card list for batch entry and scanning** inside its
-album. This saves the reference list without adding any copies. Once loaded,
-choose **Add cards**, set the language and finish, and enter collector numbers
-or printed titles. Review your entries before choosing **Save batch**. You can
+Sleeveleaf downloads the set’s card list in the background once you own a card
+from it. The list is saved for offline use and does not add any copies. Once
+the list is ready, choose **Add cards**, set the language and finish, and enter
+collector numbers or printed titles. Review your entries before choosing **Save batch**. You can
 use a custom language label if the catalog doesn't have your printing in that
 language.
 

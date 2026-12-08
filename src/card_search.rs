@@ -128,7 +128,7 @@ impl App {
                     self.view = self.finish_deck_add();
                     if self.reload_inventory() {
                         self.notice = Some("printing-saved");
-                        return self.load_art();
+                        return Task::batch([self.load_art(), self.backfill_set_catalogs()]);
                     }
                 } else {
                     self.notice = Some("manual-save-error");
@@ -431,10 +431,16 @@ impl App {
                     if self.reload_inventory() {
                         self.notice = Some("printing-saved");
                     }
+                    let year = if Self::find_set(&self.sets, &set).is_some_and(|set| set.complete) {
+                        self.fetch_missing_set_year(&set)
+                    } else {
+                        Task::none()
+                    };
                     return Task::batch([
                         self.load_art(),
                         self.schedule_prices(),
-                        self.fetch_missing_set_year(&set),
+                        year,
+                        self.backfill_set_catalogs(),
                     ]);
                 }
                 self.notice = Some("printing-save-error");
