@@ -36,7 +36,7 @@ use sleeveleaf::{
     i18n::{I18n, UiLanguage},
     pricing::{PriceCheck, PriceSource, unix_seconds},
     receive,
-    relations::{OwnedRelations, Relation},
+    relations::{OwnedRelations, Relation, other_variants, owned_variants},
     sources,
     store::{
         self, DetailConflict, DetailField, DetailRefresh, PriceTotals, SavedPrices, SavedSet,
@@ -627,6 +627,7 @@ struct App {
     page: usize,
     detail: String,
     detail_finish: String,
+    detail_language: Option<String>,
     detail_back: View,
     detail_note: Option<String>,
     detail_panel: DetailPanel,
@@ -760,6 +761,7 @@ impl App {
             page: PAGE,
             detail: String::new(),
             detail_finish: String::new(),
+            detail_language: None,
             detail_back: View::Album,
             detail_note: None,
             detail_panel: DetailPanel::Closed,
@@ -1836,23 +1838,7 @@ impl App {
                 }
             }
             Message::Inspect(id, finish) => {
-                self.detail = id;
-                self.detail_finish = finish;
-                self.detail_back = self.view;
-                self.view = View::Details;
-                self.detail_panel = DetailPanel::Closed;
-                self.show_all_related_printings = false;
-                match self.read_detail_note() {
-                    Ok(note) => {
-                        self.detail_note = note;
-                        self.notice = None;
-                    }
-                    Err(_) => {
-                        self.detail_note = None;
-                        self.notice = Some("note-load-error");
-                    }
-                }
-                return self.load_art();
+                return self.inspect(id, finish, None, self.view);
             }
             Message::More => {
                 match self.view {
@@ -2248,6 +2234,33 @@ impl App {
             || self.deck_edit_open()
     }
 
+    fn inspect(
+        &mut self,
+        id: String,
+        finish: String,
+        language: Option<String>,
+        back: View,
+    ) -> Task<Message> {
+        self.detail = id;
+        self.detail_finish = finish;
+        self.detail_language = language;
+        self.detail_back = back;
+        self.view = View::Details;
+        self.detail_panel = DetailPanel::Closed;
+        self.show_all_related_printings = false;
+        match self.read_detail_note() {
+            Ok(note) => {
+                self.detail_note = note;
+                self.notice = None;
+            }
+            Err(_) => {
+                self.detail_note = None;
+                self.notice = Some("note-load-error");
+            }
+        }
+        self.load_art()
+    }
+
     fn open_link(&mut self, uri: &str) -> Task<Message> {
         let Some(link) = DeepLink::parse(uri) else {
             self.notice = Some("link-invalid");
@@ -2301,6 +2314,33 @@ impl App {
                 {
                     self.view = View::Album;
                     return self.update(Message::Inspect(id, finish));
+                }
+            }
+            DeepLink::Variant {
+                set,
+                number,
+                finish,
+                language,
+            } => {
+                let id = Self::find_set(&self.sets, &set)
+                    .and_then(|saved| {
+                        owned_variants(&saved.catalog, &number, &self.copies)
+                            .into_iter()
+                            .find(|row| row.finish == finish && row.language == language)
+                    })
+                    .map(|row| row.printing.id.clone());
+                if let Some(id) = id {
+                    if self.view == View::Details && self.selected_set.as_deref() == Some(&set) {
+                        return self.inspect(
+                            id,
+                            finish.key().into(),
+                            Some(language),
+                            self.detail_back,
+                        );
+                    }
+                    if self.select_set(&set) {
+                        return self.inspect(id, finish.key().into(), Some(language), View::Album);
+                    }
                 }
             }
         }
@@ -4343,6 +4383,23 @@ impl App {
     }
 
     fn detail_copies(&self, c: &Catalog, p: &Printing) -> Vec<&Entry> {
+        if let Some(language) = &self.detail_language {
+            let ids: HashSet<_> = c
+                .printings
+                .iter()
+                .filter(|q| q.collector_number() == p.collector_number())
+                .map(|q| q.id.as_str())
+                .collect();
+            return self
+                .copies
+                .iter()
+                .filter(|entry| {
+                    entry.finish == self.detail_finish
+                        && &entry.language == language
+                        && ids.contains(entry.printing_id.as_str())
+                })
+                .collect();
+        }
         let (filters, copies) = match self.detail_back {
             View::Collection => (&self.collection_filters, self.copies.as_slice()),
             View::Deck => (
@@ -4576,6 +4633,59 @@ impl App {
         )
     }
 
+    fn printing_variants_view(
+        &self,
+        catalog: &Catalog,
+        printing: &Printing,
+        language: Option<&str>,
+    ) -> Option<Element<'_, Message>> {
+        let number = printing.collector_number()?;
+        let finish = ManualFinish::ALL
+            .into_iter()
+            .find(|f| f.key() == self.detail_finish)?;
+        let variants = other_variants(
+            owned_variants(catalog, number, &self.copies),
+            finish,
+            language,
+        );
+        let rows: Vec<Element<'_, Message>> = variants
+            .into_iter()
+            .filter_map(|variant| {
+                let url =
+                    DeepLink::variant_url(&catalog.code, number, variant.finish, variant.language)?;
+                let label = format!(
+                    "{} · {} · {}",
+                    self.l.language(variant.language),
+                    self.l.t(variant.finish.key()),
+                    self.format_count("copy-count", variant.quantity),
+                );
+                Some(
+                    button(self.font.at(15.0, label).shaping(text::Shaping::Advanced))
+                        .on_press(Message::InspectRelated(url))
+                        .padding([5, 9])
+                        .width(Length::Fill)
+                        .style(card_surface)
+                        .into(),
+                )
+            })
+            .collect();
+        if rows.is_empty() {
+            return None;
+        }
+        Some(
+            column![
+                rule::horizontal(1),
+                self.font
+                    .at(19.0, self.l.t("other-printing-variants"))
+                    .font(brand::TITLE_FONT),
+                Column::with_children(rows).spacing(6),
+            ]
+            .spacing(6)
+            .padding(iced::padding::top(5))
+            .into(),
+        )
+    }
+
     fn related_cards_view(&self, printing: &Printing) -> Option<Element<'_, Message>> {
         let finish = ManualFinish::ALL
             .into_iter()
@@ -4788,10 +4898,14 @@ impl App {
             }
             let quantity = quantity.push(self.font.text(self.count(e.quantity)));
             let quantity = if self.detail_back == View::Deck {
-                quantity.push(self.quiet(
-                    "deck-detach",
-                    Message::Deck(decks_view::Action::Detach(e.clone())),
-                ))
+                if self.detail_language.is_none() {
+                    quantity.push(self.quiet(
+                        "deck-detach",
+                        Message::Deck(decks_view::Action::Detach(e.clone())),
+                    ))
+                } else {
+                    quantity
+                }
             } else {
                 let quantity = quantity
                     .push(self.quiet("copy-remove", Message::CopyQty(e.clone(), false)))
@@ -4811,6 +4925,7 @@ impl App {
                     .map(|(cents, date)| self.dated_quote_view(cents, date)),
             )
             .push_maybe(self.detail_faction_editor(c, p))
+            .push_maybe(self.printing_variants_view(c, p, single_language))
             .push_maybe(self.related_cards_view(p))
             .spacing(8)
             .width(Length::Fill);
@@ -5199,6 +5314,116 @@ mod tests {
             ("moon", "Paper Coin", "foil")
         );
         assert_eq!(app.detail_copies(set, printing)[0].language, "de");
+        assert_eq!(app.collection_filters.language.as_deref(), Some("en"));
+        Ok(())
+    }
+
+    #[test]
+    fn card_details_open_owned_variants_hidden_by_the_gallery_language_filter() -> anyhow::Result<()>
+    {
+        use anyhow::Context;
+        use iced::{
+            Event, Size,
+            advanced::{
+                Shell, clipboard,
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+            mouse,
+        };
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id": "en-47a", "set": "demo", "number": "47a", "name": "Paper Lantern",
+                 "lang": "en", "finishes": ["foil"]},
+                {"id": "de-47a", "set": "demo", "number": "47a", "name": "Paper Lantern",
+                 "printed_name": "Papierlaterne", "lang": "de", "finishes": ["nonfoil"]}
+            ]
+        }))?;
+        let mut store = Store::open(&path)?;
+        store.cache_full_set(catalog.clone())?;
+        store.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: [("en-47a", "en", "foil", 1), ("de-47a", "de", "nonfoil", 2)]
+                    .map(|(id, language, finish, quantity)| Entry {
+                        printing_id: id.into(),
+                        language: language.into(),
+                        finish: finish.into(),
+                        quantity,
+                    })
+                    .to_vec(),
+            },
+        )?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        app.collection_filters.language = Some("en".into());
+        let _ = app.update(Message::InspectCollection(
+            catalog.code,
+            "en-47a".into(),
+            "foil".into(),
+        ));
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let click = {
+            let mut view = app.view();
+            let mut tree = Tree::new(view.as_widget());
+            let widget = view.as_widget_mut();
+            let size = Size::new(1050.0, 770.0);
+            let node = widget.layout(&mut tree, &renderer, &Limits::new(size, size));
+            let layout = Layout::new(&node);
+            let mut visible = VisibleText::default();
+            widget.operate(&mut tree, layout, &renderer, &mut visible);
+            assert!(visible.0.contains_key("Other versions of this printing"));
+            assert!(!visible.0.contains_key("Related in your collection"));
+            let target = visible
+                .0
+                .iter()
+                .find_map(|(label, bounds)| {
+                    (label.replace(['\u{2068}', '\u{2069}'], "") == "German · Nonfoil · 2 copies")
+                        .then_some(bounds)
+                })
+                .context("owned German nonfoil variant with its count")?;
+            let mut messages = Vec::new();
+            for event in [
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                widget.update(
+                    &mut tree,
+                    &Event::Mouse(event),
+                    layout,
+                    mouse::Cursor::Available(target.center()),
+                    &renderer,
+                    &mut clipboard::Null,
+                    &mut Shell::new(&mut messages),
+                    &node.bounds(),
+                );
+            }
+            assert_eq!(messages.len(), 1);
+            messages.pop().context("variant click")?
+        };
+        let _ = app.update(click);
+        let (catalog, printing) = app.detail_printing().context("variant details")?;
+        assert_eq!(printing.display_name(), "Papierlaterne");
+        let copies = app.detail_copies(catalog, printing);
+        assert_eq!(copies.len(), 1);
+        assert_eq!(
+            (
+                copies[0].language.as_str(),
+                copies[0].finish.as_str(),
+                copies[0].quantity
+            ),
+            ("de", "nonfoil", 2)
+        );
+        assert_eq!(app.detail_back, View::Collection);
         assert_eq!(app.collection_filters.language.as_deref(), Some("en"));
         Ok(())
     }

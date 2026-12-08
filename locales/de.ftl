@@ -145,6 +145,7 @@ detail-no-mana-cost = Keine Manakosten
 detail-oracle-id = Oracle-Karten-ID
 detail-related-parts = Kartenverknüpfungen im Katalog
 related-in-collection = Verwandte Karten in deiner Sammlung
+other-printing-variants = Andere Varianten dieses Drucks
 related-other-printings = Andere Druckversionen
 related-show-more = Noch { $count } anzeigen
 related-show-fewer = Weniger Druckversionen anzeigen

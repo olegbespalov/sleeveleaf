@@ -133,6 +133,9 @@ if your desktop has not already selected Sleeveleaf as the handler.
 - `sleeveleaf://card/dsk/123/foil` opens the owned Foil finish of collector
   number 123 in DSK. Use `nonfoil`, `foil`, or `etched`. Percent-encode
   special characters in the collector number.
+- `sleeveleaf://variant/dsk/123/foil/de` opens only the owned German Foil
+  copies of that printing. Percent-encode special characters in language
+  labels as well.
 
 Links work with your local collection and do not add copies or import
 unloaded sets. They open in the running desktop window when a Linux session

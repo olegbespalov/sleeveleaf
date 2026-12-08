@@ -32,6 +32,7 @@
 - Keep desktop deep links local and navigational. Set links open saved albums and card links use the set, collector number, and owned finish. Return matching links from MCP search without modifying inventory.
 - Show related cards in desktop card details and local MCP only when both sides are owned. Keep other printings (a shared Oracle ID, distinct set/collector-number positions) separate from explicit Scryfall links. Resolve from the local cache across the whole collection regardless of gallery filters or deck membership. Never guess a link by name or include unowned finishes. Cache explicit links with card details, not the Android scan index.
 - Show known printing years in related-card rows. Sort other printings newest first with unknown years last. Preview four in card details and let users expand the rest without hiding linked cards or limiting MCP results.
+- Show other owned language and finish pairs of the same set and collector number separately from other printings, in card details and local MCP. Count copies from the full collection, independent of filters or deck membership, and let those links open the exact owned language and finish without changing gallery filters.
 - Cmd+K on macOS and Ctrl+K on Windows and Linux open offline fuzzy navigation over owned card finishes, owned sets, decks, and main sections. Rank exact names and set/collector-number pairs above approximate names. Keep remote catalog lookup out of the palette and share card ranking with the opt-in MCP collection/deck search.
 
 ## Data and synchronization

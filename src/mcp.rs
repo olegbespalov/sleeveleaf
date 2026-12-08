@@ -10,7 +10,7 @@ use crate::{
     deep_link::DeepLink,
     pricing::{PriceSource, SetValueSort},
     quick_search::{CardKey, Query},
-    relations::OwnedRelations,
+    relations::{OwnedRelations, other_variants, owned_variants},
     sources::{self, CardMatch, PrintingPage},
     store::{MAX_BATCH, Receipt, SavedPrices, Store},
 };
@@ -128,6 +128,8 @@ struct ListRelatedCards {
     collector_number: String,
     /// Owned finish from search_cards.
     finish: ManualFinish,
+    /// Optional actual owned language of the source copy, from search_cards.
+    language: Option<String>,
 }
 
 fn first_page() -> u32 {
@@ -395,7 +397,7 @@ impl Mcp {
 
     #[tool(
         title = "List related cards in the collection",
-        description = "For an owned card finish, find other printings and explicit Scryfall links (tokens, meld and other named relationships) among your owned cards across all sets. Uses only local data. Returns exact Sleeveleaf detail links for the owned finishes.",
+        description = "For an owned card finish (and optionally language), find the other owned languages and finishes of the same set and collector number. Separately, find other printings and explicit Scryfall links such as tokens and meld cards across your collection. Uses only local data and returns Sleeveleaf detail links.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_related_cards(
@@ -829,13 +831,38 @@ fn set_catalog(db: &Store, code: Option<&str>) -> Result<Catalog> {
 
 fn list_related(db: &mut Store, input: ListRelatedCards) -> Result<Value> {
     let (sets, copies) = db.collection_snapshot()?;
+    let set = input.set.to_ascii_lowercase();
+    let language = input
+        .language
+        .as_deref()
+        .map(|language| language_key(language).context("invalid language"))
+        .transpose()?;
+    let variants = sets
+        .iter()
+        .find(|saved| saved.catalog.code == set)
+        .map(|saved| owned_variants(&saved.catalog, &input.collector_number, &copies))
+        .unwrap_or_default();
+    if let Some(language) = &language
+        && !variants
+            .iter()
+            .any(|row| row.finish == input.finish && row.language == language)
+    {
+        return Ok(json!({ "cards": [], "variants": [] }));
+    }
+    let variants: Vec<_> = other_variants(variants, input.finish, language.as_deref())
+        .into_iter()
+        .map(|row| {
+            json!({
+                "language": row.language,
+                "finish": row.finish,
+                "quantity": row.quantity,
+                "card_url": DeepLink::variant_url(&set, &input.collector_number, row.finish, row.language),
+            })
+        })
+        .collect();
     let index = OwnedRelations::new(sets.iter().map(|set| &set.catalog), &copies);
     let cards: Vec<_> = index
-        .for_card(
-            &input.set.to_ascii_lowercase(),
-            &input.collector_number,
-            input.finish,
-        )
+        .for_card(&set, &input.collector_number, input.finish)
         .into_iter()
         .flatten()
         .map(|row| {
@@ -859,7 +886,7 @@ fn list_related(db: &mut Store, input: ListRelatedCards) -> Result<Value> {
             })
         })
         .collect();
-    Ok(json!({ "cards": cards }))
+    Ok(json!({ "cards": cards, "variants": variants }))
 }
 
 fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
@@ -1829,6 +1856,67 @@ mod tests {
                 )
                 .await?;
             assert_eq!(missing["structuredContent"]["cards"], json!([]));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn related_cards_lists_owned_versions_separately_and_uses_actual_copy_language() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let catalog = fixture::catalog();
+            store.cache_full_set(catalog.clone())?;
+            store.apply(
+                &catalog,
+                &Batch {
+                    id: Uuid::new_v4(),
+                    set: catalog.code.clone(),
+                    entries: [
+                        ("en-47a", "en", "foil", 1),
+                        ("de-47a", "de", "foil", 2),
+                        ("en-47a", "custom / deutsch", "nonfoil", 3),
+                        ("en-122", "en", "nonfoil", 4),
+                    ]
+                    .map(|(id, language, finish, quantity)| Entry {
+                        printing_id: id.into(),
+                        language: language.into(),
+                        finish: finish.into(),
+                        quantity,
+                    })
+                    .to_vec(),
+                },
+            )?;
+            let input = |language| json!({"set": "demo", "collector_number": "47a", "finish": "foil", "language": language});
+            let result = client.call("list_related_cards", input(Some("en"))).await?;
+            let result = &result["structuredContent"];
+            assert_eq!(result["cards"], json!([]));
+            assert_eq!(
+                result["variants"],
+                json!([
+                    {
+                        "language": "custom / deutsch",
+                        "finish": "nonfoil",
+                        "quantity": 3,
+                        "card_url": "sleeveleaf://variant/demo/47a/nonfoil/custom%20%2F%20deutsch"
+                    },
+                    {
+                        "language": "de",
+                        "finish": "foil",
+                        "quantity": 2,
+                        "card_url": "sleeveleaf://variant/demo/47a/foil/de"
+                    }
+                ])
+            );
+            let unowned = client.call("list_related_cards", input(Some("ja"))).await?;
+            assert_eq!(unowned["structuredContent"]["variants"], json!([]));
+            let no_language = client.call("list_related_cards", input(None)).await?;
+            assert!(
+                no_language["structuredContent"]["variants"]
+                    .as_array()
+                    .context("variants for mixed-language finish")?
+                    .iter()
+                    .any(|variant| variant["language"] == "en" && variant["finish"] == "foil")
+            );
             Ok(())
         })
     }

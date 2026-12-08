@@ -145,6 +145,7 @@ detail-no-mana-cost = No mana cost
 detail-oracle-id = Oracle card ID
 detail-related-parts = Catalog card links
 related-in-collection = Related in your collection
+other-printing-variants = Other versions of this printing
 related-other-printings = Other printings
 related-show-more = Show { $count } more
 related-show-fewer = Show fewer printings

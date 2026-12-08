@@ -145,6 +145,7 @@ detail-no-mana-cost = Нет мана-стоимости
 detail-oracle-id = Идентификатор карты в Oracle
 detail-related-parts = Связи карт в каталоге
 related-in-collection = Связанные в коллекции
+other-printing-variants = Другие версии этой печати
 related-other-printings = Другие издания
 related-show-more = Показать ещё { $count }
 related-show-fewer = Свернуть список изданий

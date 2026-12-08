@@ -1,4 +1,4 @@
-use crate::catalog::ManualFinish;
+use crate::catalog::{ManualFinish, language_key};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
 const SCHEME: &str = "sleeveleaf://";
@@ -16,6 +16,12 @@ pub enum DeepLink {
         number: String,
         finish: String,
     },
+    Variant {
+        set: String,
+        number: String,
+        finish: ManualFinish,
+        language: String,
+    },
 }
 
 impl DeepLink {
@@ -29,21 +35,29 @@ impl DeepLink {
         let set = set.to_ascii_lowercase();
         let target = match kind {
             "set" => Self::Set(set),
-            "card" => {
-                let segment = path.next()?;
-                let number = percent_decode_str(segment).decode_utf8().ok()?;
+            "card" | "variant" => {
+                let number = decode_segment(path.next()?)?;
                 let finish = path.next()?;
-                if !valid_card(&number, finish)
-                    || !utf8_percent_encode(&number, PATH_SEGMENT)
-                        .to_string()
-                        .eq_ignore_ascii_case(segment)
-                {
+                if !valid_card(&number, finish) {
                     return None;
                 }
-                Self::Card {
-                    set,
-                    number: number.into_owned(),
-                    finish: finish.into(),
+                if kind == "variant" {
+                    let language = decode_segment(path.next()?)?;
+                    if !valid_language(&language) {
+                        return None;
+                    }
+                    Self::Variant {
+                        set,
+                        number,
+                        finish: ManualFinish::ALL.into_iter().find(|f| f.key() == finish)?,
+                        language,
+                    }
+                } else {
+                    Self::Card {
+                        set,
+                        number,
+                        finish: finish.into(),
+                    }
                 }
             }
             _ => return None,
@@ -61,6 +75,32 @@ impl DeepLink {
             format!("{SCHEME}card/{set}/{number}/{finish}")
         })
     }
+
+    pub fn variant_url(
+        set: &str,
+        number: &str,
+        finish: ManualFinish,
+        language: &str,
+    ) -> Option<String> {
+        let finish = finish.key();
+        (valid_set(set) && valid_card(number, finish) && valid_language(language)).then(|| {
+            let number = utf8_percent_encode(number, PATH_SEGMENT);
+            let language = utf8_percent_encode(language, PATH_SEGMENT);
+            format!("{SCHEME}variant/{set}/{number}/{finish}/{language}")
+        })
+    }
+}
+
+fn decode_segment(segment: &str) -> Option<String> {
+    let value = percent_decode_str(segment).decode_utf8().ok()?;
+    utf8_percent_encode(&value, PATH_SEGMENT)
+        .to_string()
+        .eq_ignore_ascii_case(segment)
+        .then(|| value.into_owned())
+}
+
+fn valid_language(language: &str) -> bool {
+    !matches!(language, "." | "..") && language_key(language).as_deref() == Some(language)
 }
 
 fn valid_set(set: &str) -> bool {
@@ -100,6 +140,25 @@ mod tests {
     }
 
     #[test]
+    fn variant_links_round_trip_actual_owned_language_labels() {
+        let uri = "sleeveleaf://variant/demo/47a/nonfoil/custom%20%2F%20deutsch";
+        assert_eq!(
+            DeepLink::variant_url("demo", "47a", ManualFinish::Nonfoil, "custom / deutsch")
+                .as_deref(),
+            Some(uri)
+        );
+        assert_eq!(
+            DeepLink::parse(uri),
+            Some(DeepLink::Variant {
+                set: "demo".into(),
+                number: "47a".into(),
+                finish: ManualFinish::Nonfoil,
+                language: "custom / deutsch".into(),
+            })
+        );
+    }
+
+    #[test]
     fn rejects_other_actions_and_malformed_targets() {
         for uri in [
             "https://set/dsk",
@@ -112,6 +171,9 @@ mod tests {
             "sleeveleaf://card/dsk/%00/foil",
             "sleeveleaf://card/dsk/%ZZ/foil",
             "sleeveleaf://card/dsk/%FF/foil",
+            "sleeveleaf://variant/dsk/123/foil/",
+            "sleeveleaf://variant/dsk/123/foil/de/extra",
+            "sleeveleaf://variant/dsk/123/foil/%00",
         ] {
             assert_eq!(DeepLink::parse(uri), None, "{uri}");
         }

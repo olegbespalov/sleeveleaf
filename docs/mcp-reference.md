@@ -125,7 +125,13 @@ The `initialize` response includes workflow guidance for agent runners.
   `sort` breaking ties. Filters, finish rows and pagination still apply.
   For example, `{"collection":true,"fuzzy":true,"query":"paepr lantern"}`.
 - **`list_related_cards`** takes the `set`, `collector_number`, and owned
-  `finish` from a search result. It returns `cards` across the entire
+  `finish` from a search result, plus an optional actual owned `language`.
+  The `variants` array lists other owned language/finish pairs for that same
+  set and number, each with `language`, `finish`, `quantity`, and a local
+  `card_url` that opens that exact pair. If no language is given and several
+  are owned in the source finish, all those languages are included. A source
+  language that is not owned in the requested finish returns no results.
+  The separate `cards` array lists related cards across the entire
   collection using saved catalog data only. Each matching printing includes
   its name, set, collector number, `release_year` (`null` if unknown),
   `card_urls` by owned finish, and a

@@ -89,6 +89,12 @@ printings are newest first, with up to four shown by default and a button
 to reveal the rest. Linked cards are always shown separately. The section
 uses cached Scryfall data and works offline once those details are saved.
 
+**Other versions of this printing** shows the languages and finishes you own
+for the same set and collector number, with a copy count for each. It looks
+across your whole collection, even when a filter or deck hides a version.
+Click a row to open the matching language and finish without changing your
+gallery filters. Cards without a known collector number aren't matched.
+
 ## Change the look or language
 
 In **Settings → Appearance**, choose **System** to follow the desktop theme

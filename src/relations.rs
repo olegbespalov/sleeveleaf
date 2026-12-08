@@ -3,8 +3,88 @@ use crate::{
     deep_link::DeepLink,
 };
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
+
+pub struct OwnedVariant<'a> {
+    pub printing: &'a Printing,
+    pub language: &'a str,
+    pub finish: ManualFinish,
+    pub quantity: u64,
+}
+
+/// Group owned copies of a set/number by actual language and finish. The
+/// representative printing is only for artwork and cached display metadata.
+pub fn owned_variants<'a>(
+    catalog: &'a Catalog,
+    number: &str,
+    copies: &'a [Entry],
+) -> Vec<OwnedVariant<'a>> {
+    let printings: HashMap<_, _> = catalog
+        .printings
+        .iter()
+        .filter(|p| p.collector_number() == Some(number))
+        .map(|p| (p.id.as_str(), p))
+        .collect();
+    let mut variants = BTreeMap::<_, OwnedVariant<'a>>::new();
+    for copy in copies.iter().filter(|copy| copy.quantity > 0) {
+        let Some(&printing) = printings.get(copy.printing_id.as_str()) else {
+            continue;
+        };
+        let Some((order, finish)) = ManualFinish::ALL
+            .into_iter()
+            .enumerate()
+            .find(|(_, finish)| finish.key() == copy.finish)
+        else {
+            continue;
+        };
+        let language = copy.language.as_str();
+        let variant = variants.entry((language, order)).or_insert(OwnedVariant {
+            printing,
+            language,
+            finish,
+            quantity: 0,
+        });
+        variant.quantity += u64::from(copy.quantity);
+        let rank = |p: &'a Printing| {
+            (
+                p.lang != language,
+                p.image.is_none(),
+                p.is_manual(),
+                p.id.as_str(),
+            )
+        };
+        if rank(printing) < rank(variant.printing) {
+            variant.printing = printing;
+        }
+    }
+    variants.into_values().collect()
+}
+
+/// A finish-only view has a current language only if it represents one
+/// language. When it represents several, show all of them as choices.
+pub fn other_variants<'a>(
+    variants: Vec<OwnedVariant<'a>>,
+    finish: ManualFinish,
+    language: Option<&str>,
+) -> Vec<OwnedVariant<'a>> {
+    let mut current = variants.iter().filter(|item| item.finish == finish);
+    let language = if let Some(language) = language {
+        if !current.any(|item| item.language == language) {
+            return vec![];
+        }
+        Some(language)
+    } else {
+        let Some(first) = current.next() else {
+            return vec![];
+        };
+        current.next().is_none().then_some(first.language)
+    };
+    variants
+        .into_iter()
+        .filter(|item| item.finish != finish || Some(item.language) != language)
+        .collect()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
