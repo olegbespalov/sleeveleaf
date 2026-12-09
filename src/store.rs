@@ -1,8 +1,8 @@
 use crate::{
     album::FinishDates,
     catalog::{
-        Batch, CardClassification, Catalog, Entry, GalleryMetadata, ManualCard, Printing,
-        language_key, normalize, number_key,
+        Batch, CardClassification, Catalog, Entry, GalleryMetadata, ManualCard, NumberedEntry,
+        Printing, language_key, normalize, number_key,
     },
     collection_csv::{CollectionCsv, CsvError},
     decks::{self, Deck, DeckContents, DeckEdit, DeckName, DeckTarget},
@@ -1359,6 +1359,50 @@ impl Store {
 
     pub fn apply_album_batch(&mut self, catalog: &Catalog, batch: Batch) -> Result<Receipt> {
         self.apply_album_batch_to(catalog, batch, None)
+    }
+
+    pub(crate) fn has_numbered_receipt(
+        &self,
+        id: Uuid,
+        submitted: &[NumberedEntry],
+        deck: Option<DeckTarget<'_>>,
+    ) -> Result<bool> {
+        let hash = Self::addition_hash(("numbered-cards", submitted), deck)?;
+        Self::has_receipt(&self.0, &id.to_string(), &hash)
+    }
+
+    /// Commit already resolved positions across sets and return their quantities
+    /// in the same transaction. The receipt is bound to the original input.
+    pub(crate) fn apply_numbered_batch(
+        &mut self,
+        id: Uuid,
+        submitted: &[NumberedEntry],
+        positions: &[Entry],
+        deck: Option<DeckTarget<'_>>,
+    ) -> Result<Option<Vec<u64>>> {
+        let hash = Self::addition_hash(("numbered-cards", submitted), deck)?;
+        let id = id.to_string();
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if Self::has_receipt(&tx, &id, &hash)? {
+            return Ok(None);
+        }
+        let deck = deck.map(|target| target.resolve(&tx)).transpose()?;
+        for position in positions {
+            Self::write_entry(&tx, position, deck)?;
+        }
+        let mut query = tx.prepare_cached(
+            "SELECT quantity FROM inventory WHERE printing_id=? AND language=? AND finish=?",
+        )?;
+        let totals = positions
+            .iter()
+            .map(|p| query.query_row(params![p.printing_id, p.language, p.finish], |r| r.get(0)))
+            .collect::<rusqlite::Result<_>>()?;
+        drop(query);
+        Self::record_receipt(&tx, &id, &hash)?;
+        tx.commit()?;
+        Ok(Some(totals))
     }
 
     pub fn apply_album_batch_to(

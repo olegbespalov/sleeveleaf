@@ -86,7 +86,9 @@ aren't saved.
 ## Connect your agent
 
 Once connected, you can ask things like “Which German foils do I own?” or
-“Check these card photos and show me what you'd add before saving anything.”
+“Add these card photos to my collection.” Your agent reads the markings on
+the cards, and Sleeveleaf matches and saves them together, even across sets.
+Ask for a preview if you want to check the matches before saving.
 
 Add Sleeveleaf to the MCP settings of the agent you already use. A local
 runner can launch Sleeveleaf with `--mcp` and needs no token. If your runner

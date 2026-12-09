@@ -161,6 +161,29 @@ The `initialize` response includes workflow guidance for agent runners.
   matches are excluded. An unowned source or no known match returns an
   empty list. Other printings are newest first, with unknown years last.
   The result includes every match, independently of the desktop preview.
+- **`add_cards_by_number`** adds one batch across sets without card names or
+  printing IDs. Pass `entries` with `set`, `collector_number`, actual
+  `language`, `finish` (`nonfoil`, `foil`, or `etched`), and positive
+  `quantity`. Collector numbers are strings so suffixes survive. Sleeveleaf
+  first uses the shared cache. It fetches a set reference if a required
+  match is missing from an incomplete or uncached set. It never searches by
+  card name in this flow.
+  - To save, pass a fresh UUID as `batch_id`. All rows must resolve to one
+    printing each. `added` returns `copies_added` and `positions` with each
+    exact variant's `quantity` added, `owned_quantity` after the batch, and
+    `card_url`. Repeated positions are combined. An identical retry returns
+    `duplicate` and `copies_added: 0`. Keep the same batch ID, entries, and deck
+    on retry.
+  - Pass `preview: true` to get `preview` with `copies` and resolved
+    `positions` without adding copies or creating a deck. A preview can still
+    download and cache catalog references. No batch ID is needed.
+  - `needs_review` means zero copies were added. `issues` lists only affected
+    rows by one-based `row`, submitted `entry`, and `reason`. Reasons include
+    `set_not_found`, `catalog_unavailable`, `number_not_found`,
+    `language_not_found`, `finish_not_available`, and `ambiguous`. An absent
+    catalog language is not substituted with another one. Use the manual
+    tool explicitly when the physical card is confirmed but the catalog
+    doesn't have its language.
 - **`add_cards`** writes a batch from one cached set to the collection.
   Every printing in the batch must already be saved locally. Pass the
   `set` and `printing_id` values from `search_cards`, a new UUID as
@@ -174,7 +197,7 @@ The `initialize` response includes workflow guidance for agent runners.
 
 ## Deck tools
 
-- **`add_printing`**, **`add_cards`**, and **`add_manual_cards`** accept an
+- **`add_printing`**, **`add_cards`**, **`add_cards_by_number`**, and **`add_manual_cards`** accept an
   optional top-level `deck` name for the whole call. The same addition
   records the copies and links their exact positions to that deck, creating
   it if needed. If a batch fails, nothing is added and no deck is created.

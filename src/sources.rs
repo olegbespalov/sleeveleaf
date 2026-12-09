@@ -745,7 +745,7 @@ fn matching_marketplace_product(printing: &Printing, english: &Card) -> Option<u
     .flatten()
 }
 
-fn valid_set_code(code: &str) -> bool {
+pub(crate) fn valid_set_code(code: &str) -> bool {
     (2..=8).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 

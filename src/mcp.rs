@@ -1,4 +1,5 @@
 pub mod http;
+mod numbered;
 
 use crate::{
     album::{self, ColorFilter, FactionFilter, Filters, GallerySort, Scope, TypeFilter},
@@ -16,6 +17,7 @@ use crate::{
     universe::{self, Universe, UniverseFilter},
 };
 use anyhow::{Context, Result, ensure};
+use numbered::AddCardsByNumber;
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -233,6 +235,8 @@ struct Mcp {
     router: ToolRouter<Self>,
     #[cfg(test)]
     product_lookup: Option<ProductLookup>,
+    #[cfg(test)]
+    catalog_lookup: Option<numbered::CatalogLookup>,
 }
 
 #[tool_handler(router = self.router)]
@@ -245,8 +249,11 @@ impl ServerHandler for Mcp {
                  Use list_sets to discover sets with owned cards by name or code. \
                  For a cached set checklist, pass set and leave collection false. \
                  Use list_related_cards to find other printings and linked cards you own. \
-                 To add an exact version without loading its full set, look it up with \
-                 find_printings, then save the chosen printing with add_printing. \
+                 For photos or stacks with readable set codes and collector numbers, use \
+                 add_cards_by_number with the actual language, finish and quantity. Sleeveleaf \
+                 resolves the whole batch. Use preview: true only to review without adding. \
+                 Use find_printings and add_printing for lookup by name when identifiers \
+                 are unavailable. \
                  Use add_cards for a batch of cached printings from one set, or \
                  add_manual_cards offline without a catalog match. \
                  Confirm uncertain printing, language, finish, or quantity before saving. \
@@ -263,6 +270,8 @@ impl Mcp {
             router: Self::tool_router(),
             #[cfg(test)]
             product_lookup: None,
+            #[cfg(test)]
+            catalog_lookup: None,
         }
     }
 
@@ -569,6 +578,25 @@ impl Mcp {
         .await
     }
 
+    #[tool(
+        description = "Add one atomic batch across sets by the set code, collector number, actual language, finish and quantity on each card. No names or printing IDs needed. Uses local catalogs first and loads missing set references when needed. Use preview: true to resolve without adding. If any row needs review, no copies are added. Retry with the same batch ID and unchanged entries.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn add_cards_by_number(
+        &self,
+        Parameters(input): Parameters<AddCardsByNumber>,
+    ) -> CallToolResult {
+        match self.add_numbered(input).await {
+            Ok(result) => CallToolResult::structured(result),
+            Err(error) => tool_error(error),
+        }
+    }
+
     async fn add_reviewed_printing(&self, input: AddPrinting) -> Result<Value> {
         let path = self.db.clone();
         let code = input.set.trim().to_ascii_lowercase();
@@ -710,10 +738,10 @@ impl Mcp {
         .await
     }
 
-    async fn write_collection(
+    async fn write_collection<T: Send + 'static>(
         &self,
-        operation: impl FnOnce(&mut Store) -> Result<Value> + Send + 'static,
-    ) -> Result<Value> {
+        operation: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let path = self.db.clone();
         tokio::task::spawn_blocking(move || {
             if let Some(parent) = path.parent() {
@@ -1356,6 +1384,14 @@ mod tests {
         lookup: Option<ProductLookup>,
         test: impl AsyncFnOnce(Client, PathBuf) -> Result<()>,
     ) -> Result<()> {
+        protocol_with_lookups(lookup, None, test)
+    }
+
+    fn protocol_with_lookups(
+        lookup: Option<ProductLookup>,
+        catalog_lookup: Option<numbered::CatalogLookup>,
+        test: impl AsyncFnOnce(Client, PathBuf) -> Result<()>,
+    ) -> Result<()> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -1366,6 +1402,7 @@ mod tests {
                     let (client_io, server_io) = tokio::io::duplex(8192);
                     let mut mcp = Mcp::new(path.clone());
                     mcp.product_lookup = lookup;
+                    mcp.catalog_lookup = catalog_lookup;
                     let server = tokio::spawn(mcp.serve(server_io));
                     let mut client = Client(BufReader::new(client_io));
                     let hello = client
@@ -1389,6 +1426,150 @@ mod tests {
                 })
                 .await?
             })
+    }
+
+    #[test]
+    fn numbered_mcp_batch_previews_then_commits_multiple_sets_exactly_once() -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static FETCHES: AtomicUsize = AtomicUsize::new(0);
+        protocol_with_lookups(
+            None,
+            Some(|set| {
+                ensure!(set == "cold", "unexpected catalog fetch for {set}");
+                FETCHES.fetch_add(1, Ordering::Relaxed);
+                let mut catalog = fixture::catalog();
+                catalog.code = set;
+                for p in &mut catalog.printings {
+                    p.set.clone_from(&catalog.code);
+                    p.id = format!("cold-{}", p.id);
+                }
+                Ok(Some(catalog))
+            }),
+            async |mut client, path| {
+                let mut store = Store::open(&path)?;
+                let catalog = fixture::catalog();
+                store.cache_full_set(catalog.clone())?;
+                store.apply_album_batch(
+                    &catalog,
+                    Batch {
+                        id: Uuid::new_v4(),
+                        set: catalog.code.clone(),
+                        entries: vec![Entry {
+                            printing_id: "en-47a".into(),
+                            language: "en".into(),
+                            finish: "nonfoil".into(),
+                            quantity: 3,
+                        }],
+                    },
+                )?;
+                let entries = json!([
+                    {"set":"DEMO", "collector_number":"0047A", "language":"en", "finish":"nonfoil", "quantity":1},
+                    {"set":"demo", "collector_number":"47a", "language":"EN", "finish":"nonfoil", "quantity":2},
+                    {"set":"cold", "collector_number":"47a", "language":"de", "finish":"foil", "quantity":1},
+                    {"set":"cold", "collector_number":"122", "language":"en", "finish":"nonfoil", "quantity":1}
+                ]);
+                let preview = client
+                    .call(
+                        "add_cards_by_number",
+                        json!({"preview": true, "deck": "Photo batch", "entries": entries}),
+                    )
+                    .await?;
+                let preview = &preview["structuredContent"];
+                assert_eq!(preview["status"], "preview", "{preview}");
+                assert_eq!(preview["copies"], 5);
+                assert_eq!(preview["positions"][1]["name"], "Papierlaterne");
+                assert!(preview["positions"][1].get("card_url").is_none());
+                assert_eq!(store.copies()?.len(), 1);
+                assert!(store.decks()?.is_empty());
+                assert_eq!(FETCHES.load(Ordering::Relaxed), 1);
+
+                let payload =
+                    json!({"batch_id":Uuid::new_v4(), "deck": "Photo batch", "entries": entries});
+                let result = client.call("add_cards_by_number", payload.clone()).await?;
+                let result = &result["structuredContent"];
+                assert_eq!(result["status"], "added", "{result}");
+                assert_eq!(result["copies_added"], 5);
+                assert_eq!(
+                    result["positions"].as_array().context("positions")?.len(),
+                    3
+                );
+                assert_eq!(result["positions"][0]["quantity"], 3);
+                assert_eq!(result["positions"][0]["owned_quantity"], 6);
+                assert_eq!(
+                    result["positions"][1]["card_url"],
+                    "sleeveleaf://variant/cold/47a/foil/de"
+                );
+
+                let retry = client.call("add_cards_by_number", payload.clone()).await?;
+                assert_eq!(retry["structuredContent"]["status"], "duplicate");
+                let mut conflict = payload;
+                conflict["entries"][0]["quantity"] = json!(2);
+                assert_eq!(
+                    client.call("add_cards_by_number", conflict).await?["isError"],
+                    true
+                );
+                assert_eq!(FETCHES.load(Ordering::Relaxed), 1);
+                let copies = store.copies()?;
+                assert_eq!(copies.iter().map(|p| p.quantity).sum::<u32>(), 8);
+                assert!(copies.iter().any(|p| p.printing_id == "cold-de-47a"
+                    && p.language == "de"
+                    && p.finish == "foil"));
+                let listed = client
+                    .call("search_cards", json!({"deck":"Photo batch"}))
+                    .await?;
+                assert_eq!(listed["structuredContent"]["total"], 3);
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    fn numbered_mcp_batch_reports_only_problem_rows_without_writing_copies() -> Result<()> {
+        protocol_with_lookups(
+            None,
+            Some(|_| anyhow::bail!("offline")),
+            async |mut client, path| {
+                let mut store = Store::open(&path)?;
+                let mut catalog = fixture::catalog();
+                let mut ambiguous = catalog
+                    .printing("en-47a")
+                    .context("fixture printing")?
+                    .clone();
+                ambiguous.id = "another-printing".into();
+                catalog.printings.push(ambiguous);
+                store.cache_full_set(catalog)?;
+                let response = client.call("add_cards_by_number", json!({"batch_id":Uuid::new_v4(), "deck":"Uncreated", "entries":[
+                {"set":"demo", "collector_number":"122", "language":"en", "finish":"foil", "quantity":1},
+                {"set":"demo", "collector_number":"47a", "language":"en", "finish":"foil", "quantity":1},
+                {"set":"demo", "collector_number":"47a", "language":"it", "finish":"foil", "quantity":1},
+                {"set":"demo", "collector_number":"47a", "language":"ja", "finish":"etched", "quantity":1},
+                {"set":"demo", "collector_number":"47", "language":"en", "finish":"foil", "quantity":1},
+                {"set":"cold", "collector_number":"122", "language":"en", "finish":"foil", "quantity":1}
+            ]})).await?;
+                let response = &response["structuredContent"];
+                assert_eq!(response["status"], "needs_review", "{response}");
+                assert_eq!(response["copies_added"], 0);
+                let issues: Vec<_> = response["issues"]
+                    .as_array()
+                    .context("issue rows")?
+                    .iter()
+                    .map(|r| (r["row"].as_u64(), r["reason"].as_str()))
+                    .collect();
+                assert_eq!(
+                    issues,
+                    vec![
+                        (Some(2), Some("ambiguous")),
+                        (Some(3), Some("language_not_found")),
+                        (Some(4), Some("finish_not_available")),
+                        (Some(5), Some("number_not_found")),
+                        (Some(6), Some("catalog_unavailable")),
+                    ]
+                );
+                assert!(store.copies()?.is_empty());
+                assert!(store.decks()?.is_empty());
+                Ok(())
+            },
+        )
     }
 
     #[test]

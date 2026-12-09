@@ -138,15 +138,20 @@ save when called, without opening a confirmation dialog in the app.
 
 The agent chooses the tool based on what it knows about your cards.
 
-- **You want to add an exact version from a set you haven't loaded.**
+- **Your photos or stack show the set codes and collector numbers.**
+  `add_cards_by_number` takes the codes, numbers, languages, finishes, and
+  quantities in one call, even across sets. Sleeveleaf uses saved references
+  first and loads missing ones when needed. It saves the whole batch or
+  reports only the rows that need attention without adding anything. Ask for
+  a preview to see the matches before saving.
+- **You know the name but can't read the set code or collector number.**
   `find_printings` looks up the card on Scryfall without saving anything.
   Once you know which version you have, `add_printing` records it and the
   number of copies you own. It doesn't download the rest of the set. Here a
   *printing* is a specific version of a card, like the German version of
   collector number 47 in a particular set.
-- **You want to enter a stack from a set already saved in Sleeveleaf.**
-  `add_cards` uses that saved card list. It can record several different
-  cards from that set at once, without going online.
+- **You already have printing IDs from one saved set.** `add_cards` can
+  record those exact versions without going online.
 - **The catalog doesn't have your version, or you're offline and it's not
   saved yet.** `add_manual_cards` records the details you know without
   requiring a catalog match. Don't guess the set or collector number.

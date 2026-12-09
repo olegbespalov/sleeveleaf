@@ -329,6 +329,21 @@ pub struct Entry {
     pub quantity: u32,
 }
 
+/// A paper copy identified by the markings on the card, not a catalog ID.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NumberedEntry {
+    /// Printed set code.
+    pub set: String,
+    /// Printed collector number, including any suffix.
+    pub collector_number: String,
+    /// Actual copy language, such as en or de.
+    pub language: String,
+    pub finish: ManualFinish,
+    #[schemars(range(min = 1, max = crate::store::MAX_QUANTITY))]
+    pub quantity: u32,
+}
+
 /// A reviewed paper copy when a catalog printing ID is not available.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
