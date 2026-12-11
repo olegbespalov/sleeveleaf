@@ -53,7 +53,7 @@ use sleeveleaf::{
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
     cell::OnceCell,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -501,6 +501,7 @@ enum Message {
     CardColor(Choice<ColorFilter>),
     Faction(Choice<FactionFilter>),
     GalleryLanguage(Choice<Option<String>>),
+    GalleryYear(Choice<Option<u16>>),
     GalleryUniverse(Choice<UniverseFilter>),
     SummaryFilter(SummaryFilter),
     BrowseArtist(String),
@@ -622,6 +623,7 @@ struct App {
     set_coverage: HashMap<String, SetCoverage>,
     owned_set_codes: HashSet<String>,
     owned_set_universes: HashMap<String, HashSet<Universe>>,
+    owned_release_years: BTreeSet<u16>,
     owned_relations: OnceCell<OwnedRelations>,
     catalog_facets: OnceCell<HashMap<String, desktop_gallery::CatalogFacets>>,
     set_sort: SetSort,
@@ -752,6 +754,7 @@ impl App {
             set_coverage: HashMap::new(),
             owned_set_codes: HashSet::new(),
             owned_set_universes: HashMap::new(),
+            owned_release_years: BTreeSet::new(),
             owned_relations: OnceCell::new(),
             catalog_facets: OnceCell::new(),
             set_sort: SetSort::default(),
@@ -935,6 +938,7 @@ impl App {
                 .map(|s| s.catalog.code.clone())
                 .collect();
             self.owned_set_universes.clear();
+            self.owned_release_years.clear();
             self.set_coverage = self
                 .sets
                 .iter()
@@ -944,6 +948,8 @@ impl App {
                         .owned_printings
                         .printings(c)
                         .filter(|p| new_ids.contains(p.id.as_str()));
+                    self.owned_release_years
+                        .extend(owned.clone().filter_map(|p| p.release_year));
                     if self.owned_printings.has_set(&c.code) {
                         self.owned_set_universes.insert(
                             c.code.clone(),
@@ -1623,6 +1629,9 @@ impl App {
             }
             Message::GalleryLanguage(choice) => {
                 return self.apply_gallery_filter(|f| f.language = choice.key);
+            }
+            Message::GalleryYear(choice) => {
+                return self.apply_gallery_filter(|f| f.release_year = choice.key);
             }
             Message::GalleryUniverse(choice) => {
                 self.gallery_state_mut(self.view).filters.universe = choice.key;
@@ -2712,9 +2721,9 @@ impl App {
         }
     }
 
-    fn set_label_with_year(&self, c: &Catalog) -> String {
+    fn set_label_with_year(&self, c: &Catalog, year: Option<u16>) -> String {
         let name = self.set_label(c);
-        match c.release_year {
+        match year {
             Some(year) => self.fmt(
                 "set-name-year",
                 &[("name", name), ("year", year.to_string())],
@@ -2844,9 +2853,13 @@ impl App {
             )
             .width(self.font.scale(125.0)),
         );
-        controls = controls
-            .push(self.gallery_language_picker(filters))
-            .push(self.gallery_sort_picker());
+        controls = controls.push(self.gallery_language_picker(filters));
+        if self.view == View::Collection
+            && (!self.owned_release_years.is_empty() || filters.release_year.is_some())
+        {
+            controls = controls.push(self.gallery_year_picker(filters.release_year));
+        }
+        controls = controls.push(self.gallery_sort_picker());
         if let Some(key) = &filters.artist {
             let artist = printings()
                 .flat_map(|p| &p.artists)
@@ -2969,6 +2982,8 @@ impl App {
                 GallerySort::Default if cross_set => ("sort-recent", "⇅"),
                 GallerySort::Default => ("sort-number", "⇅"),
                 GallerySort::Name => ("sort-name", "⇅"),
+                GallerySort::YearAsc => ("sort-year-asc", "↑"),
+                GallerySort::YearDesc => ("sort-year-desc", "↓"),
                 GallerySort::PriceAsc => ("sort-price-asc", "↑"),
                 GallerySort::PriceDesc => ("sort-price-desc", "↓"),
                 GallerySort::QuantityAsc => ("sort-quantity-asc", "↑"),
@@ -2986,6 +3001,11 @@ impl App {
             GallerySort::QuantityDesc,
         ]
         .into_iter()
+        .chain(
+            [GallerySort::YearDesc, GallerySort::YearAsc]
+                .into_iter()
+                .filter(|_| self.view != View::Deck),
+        )
         .map(choice)
         .collect();
         filter_picker(
@@ -2993,6 +3013,25 @@ impl App {
             options,
             Some(choice(selected)),
             Message::GallerySort,
+        )
+    }
+
+    fn gallery_year_picker(&self, selected: Option<u16>) -> FilterPicker<'_, Option<u16>> {
+        let choice = |key: Option<u16>| Choice {
+            label: key.map_or_else(|| self.l.t("filter-any-year"), |year| year.to_string()),
+            key,
+        };
+        let mut years = self.owned_release_years.clone();
+        years.extend(selected);
+        let options = std::iter::once(None)
+            .chain(years.into_iter().rev().map(Some))
+            .map(choice)
+            .collect();
+        filter_picker(
+            self.font,
+            options,
+            Some(choice(selected)),
+            Message::GalleryYear,
         )
     }
 
@@ -3407,7 +3446,7 @@ impl App {
             column![
                 self.font.at(12.0, self.l.t("local-album")),
                 self.font
-                    .text(self.set_label_with_year(c))
+                    .text(self.set_label_with_year(c, c.release_year))
                     .font(brand::TITLE_FONT)
                     .shaping(text::Shaping::Advanced)
                     .size(self.font.scale(37.0)),
@@ -3659,8 +3698,24 @@ impl App {
         .height(Length::Shrink);
         let reference_art = reference_art && p.image.is_some();
         let quote = self.prices.printing_quote(p, finish);
+        let gallery = self.gallery_state(self.view);
+        let show_printing_year = gallery.sort.by_year() || gallery.filters.release_year.is_some();
+        let set_caption_year = if show_printing_year {
+            p.release_year
+        } else {
+            catalog.release_year
+        };
         let captions = Column::new()
-            .push_maybe(collection.then(|| self.font.at(12.0, self.set_label_with_year(catalog))))
+            .push_maybe(collection.then(|| {
+                self.font
+                    .at(12.0, self.set_label_with_year(catalog, set_caption_year))
+            }))
+            .push_maybe(
+                (!collection && show_printing_year)
+                    .then_some(p.release_year)
+                    .flatten()
+                    .map(|year| self.font.at(12.0, year.to_string())),
+            )
             .push(self.font.at(12.0, self.l.language(language)))
             .push_maybe(quote.map(|(cents, date)| self.tile_price(cents, date)))
             .push_maybe(reference_art.then(|| self.font.at(12.0, self.l.t("tile-reference-art"))))
@@ -8286,6 +8341,80 @@ mod tests {
         );
         let _ = app.update(Message::StepCard(CardStep::Previous));
         assert_eq!(app.detail, "bell");
+        Ok(())
+    }
+
+    #[test]
+    fn release_year_order_and_filter_use_owned_printing_years() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let mut store = Store::open(&path)?;
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "release_year": 1996, "printings": [
+                {"id": "recent", "set": "demo", "number": "1", "name": "Paper Kite",
+                 "lang": "en", "finishes": ["nonfoil"], "release_year": 2024},
+                {"id": "old", "set": "demo", "number": "2", "name": "Paper Lantern",
+                 "lang": "en", "finishes": ["nonfoil"], "release_year": 2001},
+                {"id": "unknown", "set": "demo", "number": "3", "name": "Paper Boat",
+                 "lang": "en", "finishes": ["nonfoil"]},
+                {"id": "unowned", "set": "demo", "number": "4", "name": "Paper Plane",
+                 "lang": "en", "finishes": ["nonfoil"], "release_year": 2011},
+            ]
+        }))?;
+        store.cache_full_set(catalog.clone())?;
+        store.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: "demo".into(),
+                entries: ["recent", "old", "unknown"]
+                    .into_iter()
+                    .map(|id| Entry {
+                        printing_id: id.into(),
+                        language: "en".into(),
+                        finish: "nonfoil".into(),
+                        quantity: 1,
+                    })
+                    .collect(),
+            },
+        )?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let ids = |rows: Vec<FinishCard<'_>>| {
+            rows.into_iter()
+                .map(|row| row.printing.id.clone())
+                .collect::<Vec<_>>()
+        };
+        let sort = |key| {
+            Message::GallerySort(Choice {
+                key,
+                label: String::new(),
+            })
+        };
+        let year = |key| {
+            Message::GalleryYear(Choice {
+                key,
+                label: String::new(),
+            })
+        };
+
+        let _ = app.update(sort(GallerySort::YearAsc));
+        assert_eq!(ids(app.collection_cards()), ["old", "recent", "unknown"]);
+        let _ = app.update(sort(GallerySort::YearDesc));
+        assert_eq!(ids(app.collection_cards()), ["recent", "old", "unknown"]);
+        let _ = app.update(year(Some(2001)));
+        assert_eq!(ids(app.collection_cards()), ["old"]);
+        let _ = app.update(Message::Search("Kite".into()));
+        assert!(app.collection_cards().is_empty());
+        let _ = app.update(year(None));
+        assert_eq!(ids(app.collection_cards()), ["recent"]);
+        let _ = app.update(year(Some(1996)));
+        assert!(app.collection_cards().is_empty());
+        let _ = app.update(Message::ClearFilters);
+        assert_eq!(ids(app.collection_cards()), ["recent", "old", "unknown"]);
+
+        let _ = app.update(Message::OpenSavedSet("demo".into()));
+        let _ = app.update(sort(GallerySort::YearAsc));
+        assert_eq!(ids(app.album_cards()), ["old", "recent", "unknown"]);
         Ok(())
     }
 

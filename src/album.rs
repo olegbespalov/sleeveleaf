@@ -98,6 +98,7 @@ pub struct Filters {
     pub universe: UniverseFilter,
     /// Normalized exact artist name, including face-specific credits.
     pub artist: Option<String>,
+    pub release_year: Option<u16>,
     /// Actual owned-copy language, not the language of its cached printing.
     pub language: Option<String>,
     /// Only owned Foil and Etched copies.
@@ -115,6 +116,7 @@ impl Filters {
             || self.faction != FactionFilter::Any
             || self.universe != UniverseFilter::Any
             || self.artist.is_some()
+            || self.release_year.is_some()
             || self.has_copy_filter()
     }
 
@@ -122,6 +124,11 @@ impl Filters {
         self.artist
             .as_ref()
             .is_none_or(|key| printing.artists.iter().any(|a| normalize(&a.name) == *key))
+    }
+
+    pub(crate) fn matches_release_year(&self, printing: &Printing) -> bool {
+        self.release_year
+            .is_none_or(|year| printing.release_year == Some(year))
     }
 
     pub fn matches_language(&self, entry: &Entry) -> bool {
@@ -321,12 +328,31 @@ impl<'a> FinishCard<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseYearSort {
+    YearAsc,
+    YearDesc,
+}
+
+impl ReleaseYearSort {
+    pub fn key(self, year: Option<u16>) -> (bool, Option<u16>) {
+        let order = match self {
+            Self::YearAsc => year,
+            Self::YearDesc => year.map(|year| u16::MAX - year),
+        };
+        (year.is_none(), order)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GallerySort {
     #[default]
     Default,
     Name,
+    YearAsc,
+    YearDesc,
     PriceAsc,
     PriceDesc,
     QuantityAsc,
@@ -338,8 +364,11 @@ impl GallerySort {
         matches!(self, Self::PriceAsc | Self::PriceDesc)
     }
 
-    /// Keep the gallery's established order for ties and put unquoted finishes
-    /// last in both price directions. A missing quote is not zero.
+    pub fn by_year(self) -> bool {
+        matches!(self, Self::YearAsc | Self::YearDesc)
+    }
+
+    /// Keep the gallery's established order for ties. Missing values sort last.
     pub fn apply(
         self,
         rows: &mut [FinishCard<'_>],
@@ -348,6 +377,12 @@ impl GallerySort {
         match self {
             Self::Default => {}
             Self::Name => rows.sort_by_cached_key(|row| normalize(row.display_name())),
+            Self::YearAsc => {
+                rows.sort_by_key(|row| ReleaseYearSort::YearAsc.key(row.printing.release_year))
+            }
+            Self::YearDesc => {
+                rows.sort_by_key(|row| ReleaseYearSort::YearDesc.key(row.printing.release_year))
+            }
             Self::PriceAsc => rows.sort_by_cached_key(|row| {
                 let price = quote(row);
                 (price.is_none(), price)
@@ -518,7 +553,7 @@ fn finish_cards_indexed<'a>(
         for copy in copies.iter().copied().filter(|copy| copy.quantity > 0) {
             let quantity = quantities.entry(printing.number.clone()).or_default();
             *quantity = quantity.saturating_add(copy.quantity);
-            if !filters.matches_artist(printing) {
+            if !filters.matches_artist(printing) || !filters.matches_release_year(printing) {
                 continue;
             }
             let (finish, language) = (copy.finish.as_str(), copy.language.as_str());

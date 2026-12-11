@@ -24,6 +24,9 @@ Choose **Any set** to narrow the collection to one set or to cards with no set
 recorded. You can search by collector number, English name, or a saved
 printed name, and combine that search with the gallery filters. The language
 filter uses the language of your actual copies, including custom labels.
+In **Collection**, open **Any year** to pick a printing release year from
+your collection. Cards without a saved printing year only appear with
+**Any year** selected.
 The type filter checks both faces, and a single-color filter can include a
 multicolor card with that color. It uses card colors, not Commander color
 identity. Choose **Tokens** in the rarity filter to find physical tokens.
@@ -69,6 +72,9 @@ completion and saved value still reflect the whole set and your copies in it.
 Each gallery shows a separate tile for every language and finish you own
 of a card. The number beside the artwork counts copies of that version.
 Sort by name, matching copy count, or saved per-copy price.
+In the collection and set albums, **Oldest releases** and **Newest releases**
+sort by the printing's release year and show it on the card tile. Cards
+without a saved year come last in both directions.
 Cards without a quote come last in either price direction. The collection
 defaults to newest additions first, including newly added copies of an
 existing card. Undated entries come after dated ones. Set albums default to
@@ -89,8 +95,9 @@ Tokens have their own rarity bucket and still count toward their card types.
 Multi-type cards count toward each type. Multicolor cards count only under
 Multicolor, and unknown color is separate from colorless.
 
-The set list can sort by name, release year, completion, or saved total value,
-with unknown values last. Value sorting uses the estimate shown for the copies
+The set list can sort by name, the set's own release year in either direction,
+completion, or saved total value, with unknown values last.
+Value sorting uses the estimate shown for the copies
 you own, including partial estimates, without fetching new prices.
 Completion counts distinct paper collector numbers you own.
 Sleeveleaf shows only the owned count until it knows the full set size, then

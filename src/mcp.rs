@@ -3,7 +3,8 @@ mod numbered;
 
 use crate::{
     album::{
-        self, CardProperties, ColorFilter, FactionFilter, Filters, GallerySort, Scope, TypeFilter,
+        self, CardProperties, ColorFilter, FactionFilter, Filters, GallerySort, ReleaseYearSort,
+        Scope, TypeFilter,
     },
     catalog::{
         Batch, Catalog, Entry, ManualCard, ManualFinish, Printing, Rarity, language_key, normalize,
@@ -38,6 +39,13 @@ use uuid::Uuid;
 const MAX_PAGE: usize = 100;
 const NO_SET: &str = "No set loaded. Load a set in Sleeveleaf first.";
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum ListSetSort {
+    ReleaseYear(ReleaseYearSort),
+    Value(SetValueSort),
+}
+
 #[derive(Deserialize, JsonSchema, Default)]
 #[serde(default, deny_unknown_fields)]
 struct ListSets {
@@ -45,8 +53,9 @@ struct ListSets {
     query: String,
     /// Include sets with at least one owned printing in this universe or franchise.
     universe: UniverseFilter,
-    /// By default, sort by name. Use price_asc or price_desc for saved set value.
-    sort: Option<SetValueSort>,
+    /// Defaults to name. Use year_asc or year_desc for set release year,
+    /// or price_asc or price_desc for saved set value. Unknown values sort last.
+    sort: Option<ListSetSort>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -82,13 +91,15 @@ struct SearchCards {
     no_faction: bool,
     /// Exact artist name, case-insensitive, including face-specific credits.
     artist: Option<String>,
+    /// Exact saved printing release year. Requires collection: true or a deck.
+    release_year: Option<u16>,
     /// Actual owned-copy language code or custom label. Includes only matching
     /// owned copies, independently of the languages available in the catalog.
     language: Option<String>,
     /// Include only owned Foil and Etched copies, excluding nonfoil and unowned finishes.
     foils_only: bool,
-    /// Optional order: default, name, quantity_asc, quantity_desc, price_asc or price_desc.
-    /// Non-default values require collection: true. Unquoted finishes sort last.
+    /// Optional order: default, name, year_asc, year_desc, quantity_asc, quantity_desc, price_asc or price_desc.
+    /// Non-default values require collection: true or a deck. Unknown values sort last.
     sort: GallerySort,
     /// Skip this many result rows.
     offset: usize,
@@ -114,6 +125,7 @@ impl Default for SearchCards {
             universe: UniverseFilter::Any,
             no_faction: false,
             artist: None,
+            release_year: None,
             language: None,
             foils_only: false,
             sort: GallerySort::Default,
@@ -282,7 +294,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "List sets with owned cards. Filter by set name or code and by universe (magic, crossovers, unknown, or a franchise such as star_trek), or sort by saved total value. A set matches if it contains an owned printing in that universe. Includes full-set owned estimates and local album links without loading new sets or refreshing prices.",
+        description = "List sets with owned cards. Filter by set name or code and by universe (magic, crossovers, unknown, or a franchise such as star_trek), or sort by release year or saved total value. A set matches if it contains an owned printing in that universe. Includes full-set owned estimates and local album links without loading new sets or refreshing prices.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_sets(&self, Parameters(input): Parameters<ListSets>) -> CallToolResult {
@@ -324,9 +336,15 @@ impl Mcp {
                             )
                         })
                         .collect();
-                    if let Some(sort) = input.sort {
-                        // The collection snapshot is already ordered by name and code.
-                        rows.sort_by(|(_, a), (_, b)| sort.compare(a, b));
+                    // The collection snapshot is already ordered by name and code.
+                    match input.sort {
+                        Some(ListSetSort::ReleaseYear(sort)) => {
+                            rows.sort_by_key(|(catalog, _)| sort.key(catalog.release_year));
+                        }
+                        Some(ListSetSort::Value(sort)) => {
+                            rows.sort_by(|(_, a), (_, b)| sort.compare(a, b));
+                        }
+                        None => {}
                     }
                     let rows: Vec<_> = rows
                         .into_iter()
@@ -415,7 +433,7 @@ impl Mcp {
 
     #[tool(
         title = "Search the collection or a saved set",
-        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Use fuzzy: true with a collection or deck for typo-tolerant offline ranking. Owned gallery results are split by actual copy language and finish and can sort by latest addition, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, universe, exact artist name, actual owned-copy language and foils_only (owned Foil and Etched). Set universe to magic for confirmed Magic worlds or crossovers for any known crossover. Returns printing IDs, owned copies, and local Sleeveleaf links. Use card_url on an owned gallery row to open its exact language and finish.",
+        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Use fuzzy: true with a collection or deck for typo-tolerant offline ranking. Owned gallery results are split by actual copy language and finish and can sort by latest addition, printing release year, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, universe, exact artist name, actual owned-copy language and foils_only (owned Foil and Etched). Use release_year for an exact year in a collection or deck. Set universe to magic for confirmed Magic worlds or crossovers for any known crossover. Returns printing IDs, owned copies, and local Sleeveleaf links. Use card_url on an owned gallery row to open its exact language and finish.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
@@ -972,6 +990,7 @@ fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
             .as_deref()
             .map(normalize)
             .filter(|key| !key.is_empty()),
+        release_year: input.release_year,
         language: input
             .language
             .as_deref()
@@ -989,6 +1008,10 @@ fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
     ensure!(
         input.sort == GallerySort::Default,
         "Gallery sorting requires collection: true or a deck."
+    );
+    ensure!(
+        filters.release_year.is_none(),
+        "Filtering by release year requires collection: true or a deck."
     );
     let catalog = set_catalog(db, input.set.as_deref())?;
     let copies = db.copies()?;
@@ -1101,10 +1124,11 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
             });
             let mut result = search_row(
                 p,
-                catalog
-                    .printings
-                    .iter()
-                    .filter(|v| v.number == p.number && filters.matches_artist(v)),
+                catalog.printings.iter().filter(|v| {
+                    v.number == p.number
+                        && filters.matches_artist(v)
+                        && filters.matches_release_year(v)
+                }),
                 &inventory,
                 factions
                     .get(p.number.as_str())
@@ -1117,6 +1141,7 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
                 fields.insert("set_url".into(), json!(DeepLink::set_url(&catalog.code)));
                 fields.insert("set_name".into(), json!(catalog.name));
                 fields.insert("set_release_year".into(), json!(catalog.release_year));
+                fields.insert("release_year".into(), json!(p.release_year));
                 fields.insert("last_added_at".into(), json!(row.last_added_at));
                 fields.insert("finish".into(), json!(row.finish));
                 fields.insert("language".into(), json!(row.language));
@@ -1807,6 +1832,76 @@ mod tests {
                 .await?;
             assert_eq!(result["structuredContent"]["sets"], json!([]));
             assert_eq!(store.copies()?.len(), 2);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn year_sorts_use_set_and_printing_dates_respectively() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            for (code, set_year, printing_year) in [
+                ("birch", Some(2001), Some(2024)),
+                ("cedar", Some(2024), Some(2001)),
+                ("aster", None, None),
+            ] {
+                let catalog: Catalog = serde_json::from_value(json!({
+                    "code": code, "name": code, "release_year": set_year, "printings": [{
+                        "id": code, "set": code, "number": "1", "name": "Paper Card",
+                        "lang": "en", "finishes": ["nonfoil"], "release_year": printing_year,
+                    }],
+                }))?;
+                store.cache_full_set(catalog.clone())?;
+                store.apply(
+                    &catalog,
+                    &Batch {
+                        id: Uuid::new_v4(),
+                        set: code.into(),
+                        entries: vec![Entry {
+                            printing_id: code.into(),
+                            language: "en".into(),
+                            finish: "nonfoil".into(),
+                            quantity: 1,
+                        }],
+                    },
+                )?;
+            }
+            for (sort, first_set, second_set) in [
+                ("year_asc", "birch", "cedar"),
+                ("year_desc", "cedar", "birch"),
+            ] {
+                let result = client.call("list_sets", json!({"sort": sort})).await?;
+                let sets = &result["structuredContent"]["sets"];
+                assert_eq!(sets[0]["set"], first_set);
+                assert_eq!(sets[1]["set"], second_set);
+                assert_eq!(sets[2]["set"], "aster");
+                let result = client
+                    .call("search_cards", json!({"collection": true, "sort": sort}))
+                    .await?;
+                let cards = &result["structuredContent"]["cards"];
+                assert_eq!(cards[0]["set"], second_set);
+                assert_eq!(cards[1]["set"], first_set);
+                assert_eq!(cards[2]["set"], "aster");
+                assert_eq!(cards[2].get("release_year"), Some(&Value::Null));
+            }
+            let result = client
+                .call(
+                    "search_cards",
+                    json!({"collection": true, "release_year": 2001}),
+                )
+                .await?;
+            assert_eq!(result["structuredContent"]["total"], 1);
+            let card = &result["structuredContent"]["cards"][0];
+            assert_eq!(card["set"], "cedar");
+            assert_eq!(card["release_year"], 2001);
+            assert_eq!(card["set_release_year"], 2024);
+            let result = client
+                .call(
+                    "search_cards",
+                    json!({"collection": true, "release_year": 2001, "set": "birch"}),
+                )
+                .await?;
+            assert_eq!(result["structuredContent"]["total"], 0);
             Ok(())
         })
     }

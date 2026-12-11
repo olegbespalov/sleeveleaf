@@ -36,8 +36,10 @@ The `initialize` response includes workflow guidance for agent runners.
   `set_url`. The `estimate` uses the selected source's saved prices and includes
   `amount`, `currency`, `date`, `priced_copies`, and `total_copies`, or is
   `null` if no copies have a quote. Use `sort: "price_asc"` or
-  `sort: "price_desc"` to rank by the saved estimate, with unpriced sets last.
-  The default is name order. This tool doesn't load new sets or refresh prices.
+  `sort: "price_desc"` for saved estimates and `sort: "year_asc"` or
+  `sort: "year_desc"` for set release years. Sets with unknown values go
+  last in either direction. The default is name order. This tool doesn't
+  load new sets or refresh prices.
 - **`find_printings`** looks up a plain card `name` on Scryfall without
   requiring a set or changing the collection. Pick a printing using its
   `set`, collector number, language, and supported finishes. If `has_more`
@@ -137,15 +139,19 @@ The `initialize` response includes workflow guidance for agent runners.
   set, collector number, actual owned `language`, and `finish`.
   `owned_quantity`, `owned_copies`, and `last_added_at` (UTC Unix
   milliseconds, or `null` if unknown) describe that variant. `printing_id`
-  and `display_name` identify the printing used for display. `printings`
+  and `display_name` identify the printing used for display. `release_year`
+  is that printing's saved release year or `null`. `printings`
   lists catalog options for the finish, which can include unowned languages.
   `card_url` opens the exact language and finish, or is `null` when the set
   code or collector number is unknown. With an artist filter, only printings
   credited to that artist contribute to the row.
-  With `collection: true`, `sort` accepts `name`, `price_asc`, `price_desc`,
-  `quantity_asc`, `quantity_desc`, or `default` (newest additions). Name sorts
-  by the gallery's display name. Quantity sorts by copies of the row's
-  language and finish.
+  Pass `release_year` as an integer to include only owned copies with that
+  saved printing year. Use it with `collection: true` or `deck`.
+  Collection and deck searches accept `name`, `price_asc`, `price_desc`,
+  `quantity_asc`, `quantity_desc`, `year_asc`, `year_desc`, or `default`
+  (newest additions) as `sort`. Name sorts by the gallery's display name.
+  Quantity sorts by copies of the row's language and finish. Year sorts by
+  the printing's release year, with unknown years last.
   Price sorting uses the selected source's saved per-copy quote for that row's finish,
   without a refresh. Unquoted rows come last in either direction and ties
   keep their default order. Sorting runs before pagination.

@@ -7,7 +7,11 @@ use iced::{
     },
 };
 use sleeveleaf::{
-    album::SetCoverage, catalog::Catalog, i18n::I18n, pricing::SetValueSort, store::PriceTotals,
+    album::{ReleaseYearSort, SetCoverage},
+    catalog::Catalog,
+    i18n::I18n,
+    pricing::SetValueSort,
+    store::PriceTotals,
     universe::UniverseFilter,
 };
 use std::cmp::Ordering;
@@ -47,8 +51,8 @@ impl SetSort {
             key: self,
             label: l.t(match self {
                 Self::Name => "sets-sort-name",
-                Self::Newest => "sets-sort-newest",
-                Self::Oldest => "sets-sort-oldest",
+                Self::Newest => "sort-year-desc",
+                Self::Oldest => "sort-year-asc",
                 Self::MostComplete => "sets-sort-most-complete",
                 Self::LeastComplete => "sets-sort-least-complete",
                 Self::Value(SetValueSort::PriceAsc) => "sets-sort-value-asc",
@@ -61,13 +65,14 @@ impl SetSort {
         let order = match self {
             Self::Name => Ordering::Equal,
             Self::Newest | Self::Oldest => {
-                known_first(a.catalog.release_year, b.catalog.release_year, |a, b| {
-                    if self == Self::Newest {
-                        b.cmp(&a)
-                    } else {
-                        a.cmp(&b)
-                    }
-                })
+                let order = if self == Self::Newest {
+                    ReleaseYearSort::YearDesc
+                } else {
+                    ReleaseYearSort::YearAsc
+                };
+                order
+                    .key(a.catalog.release_year)
+                    .cmp(&order.key(b.catalog.release_year))
             }
             Self::MostComplete | Self::LeastComplete => {
                 known_first(
