@@ -392,6 +392,8 @@ impl DetailMerge {
                     field!(saved, source, oracle_id, ClassifiedFaces);
                     field!(saved, source, mana_value, ClassifiedFaces);
                     field!(saved, source, types, ClassifiedFaces);
+                    field!(saved, source, power, ClassifiedFaces);
+                    field!(saved, source, toughness, ClassifiedFaces);
                 }
             }
             _ => {

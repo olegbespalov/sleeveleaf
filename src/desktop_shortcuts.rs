@@ -33,6 +33,7 @@ pub fn wrap<'a>(
 pub(super) enum Modal {
     QuickSearch,
     CardZoom,
+    CardProperties,
 }
 
 struct Shortcuts {
@@ -72,7 +73,7 @@ impl Widget<Message, Theme, Renderer> for Shortcuts {
         shell: &mut Shell<'_, Message>,
         _: &Rectangle,
     ) {
-        if self.modal == Some(Modal::CardZoom)
+        if matches!(self.modal, Some(Modal::CardZoom | Modal::CardProperties))
             && let Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 modifiers,
@@ -83,7 +84,11 @@ impl Widget<Message, Theme, Renderer> for Shortcuts {
             && matches!(key.as_ref(), Key::Named(key::Named::Escape))
         {
             if !repeat {
-                shell.publish(Message::CloseCardZoom);
+                shell.publish(if self.modal == Some(Modal::CardProperties) {
+                    Message::CardProperties(crate::card_properties_view::Action::Close)
+                } else {
+                    Message::CloseCardZoom
+                });
             }
             shell.capture_event();
         } else if let Some(action) =

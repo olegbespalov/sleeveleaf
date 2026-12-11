@@ -258,6 +258,8 @@ struct Card {
     all_parts: Option<Vec<SourcePart>>,
     cmc: Option<serde_json::Number>,
     keywords: Option<Vec<String>>,
+    power: Option<String>,
+    toughness: Option<String>,
     color_identity: Option<Vec<String>>,
     layout: Option<String>,
     set_type: Option<String>,
@@ -294,6 +296,8 @@ struct Face {
     mana_cost: Option<String>,
     oracle_id: Option<String>,
     cmc: Option<serde_json::Number>,
+    power: Option<String>,
+    toughness: Option<String>,
     artist: Option<String>,
     released_at: Option<String>,
     image_uris: Option<Images>,
@@ -419,20 +423,28 @@ impl Card {
             Some(labels)
         }
 
+        fn stat(value: Option<&str>) -> Option<String> {
+            value
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        }
+
         let faces = if self.card_faces.is_empty() {
-            self.type_line
-                .as_deref()
-                .map(|line| {
-                    line.split("//")
-                        .filter_map(|line| {
-                            Some(ClassifiedFace {
-                                types: Some(ClassifiedTypes::from_type_line(line)?),
-                                ..ClassifiedFace::default()
-                            })
-                        })
-                        .collect()
+            let line = self.type_line.as_deref().unwrap_or_default();
+            let mut faces: Vec<_> = line
+                .split("//")
+                .map(|line| ClassifiedFace {
+                    types: ClassifiedTypes::from_type_line(line),
+                    ..ClassifiedFace::default()
                 })
-                .filter(|faces: &Vec<_>| !faces.is_empty())
+                .collect();
+            if let [face] = faces.as_mut_slice() {
+                face.power = stat(self.power.as_deref());
+                face.toughness = stat(self.toughness.as_deref());
+            }
+            faces.retain(|f| f.types.is_some() || f.power.is_some() || f.toughness.is_some());
+            (!faces.is_empty()).then_some(faces)
         } else {
             Some(
                 self.card_faces
@@ -445,6 +457,8 @@ impl Card {
                             .type_line
                             .as_deref()
                             .and_then(ClassifiedTypes::from_type_line),
+                        power: stat(face.power.as_deref()),
+                        toughness: stat(face.toughness.as_deref()),
                     })
                     .collect(),
             )
@@ -1685,6 +1699,37 @@ mod tests {
             Some(0)
         );
         assert!(face.oracle_id.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn combat_stats_keep_the_printed_value_and_face() -> Result<()> {
+        let mut data = serde_json::json!({
+            "id": "test", "set": "demo", "set_name": "Set Name", "name": "Paper Scout",
+            "collector_number": "1", "lang": "en", "games": ["paper"],
+            "finishes": ["nonfoil"], "type_line": "Creature — Scout",
+            "power": "0", "toughness": "1+*"
+        });
+        let stats = |data: &serde_json::Value| -> Result<Vec<_>> {
+            let card = serde_json::from_value::<Card>(data.clone())?;
+            Ok(card
+                .classification()
+                .faces
+                .context("classified faces")?
+                .into_iter()
+                .map(|face| (face.power, face.toughness))
+                .collect())
+        };
+        assert_eq!(stats(&data)?, [(Some("0".into()), Some("1+*".into()))]);
+
+        data["card_faces"] = serde_json::json!([
+            {"type_line": "Creature — Scout", "power": "2", "toughness": "3"},
+            {"type_line": "Artifact", "power": null}
+        ]);
+        assert_eq!(
+            stats(&data)?,
+            [(Some("2".into()), Some("3".into())), (None, None)]
+        );
         Ok(())
     }
 

@@ -100,6 +100,16 @@ The `initialize` response includes workflow guidance for agent runners.
   including `language`, and returns no matches with `scope: "missing"`.
   For example, `{"collection":true,"language":"de","foils_only":true}`
   finds your German foils across sets.
+  Use the optional `properties` object to add an exact, case-insensitive
+  `subtype` or `keyword`, such as `"Time Lord"` or `"Flying"`.
+  `mana_value`, `power` and `toughness` accept an inclusive range object
+  with `min`, `max`, or both. Power and toughness also accept
+  `"variable"` for a printed expression such as `"1+*"`. Unknown values
+  never satisfy a filter. The type, subtype, power and toughness must match the
+  same face. Mana value and keyword use the saved card-level values.
+  For example, `{"collection":true,"properties":{"keyword":"Flying","mana_value":{"max":3},"power":{"min":2}}}`
+  finds owned cards matching all three properties. The same filters work
+  for decks and cached-set searches.
   Pass `universe: "magic"` for known Magic worlds, `"crossovers"` for
   known crossovers, `"unknown"` for unclassified printings, or a franchise
   key such as `"teenage_mutant_ninja_turtles"`, `"star_trek"`, or
@@ -247,8 +257,8 @@ the set name. The set and printing years are separate metadata.
 Both tools include a per-printing `classification` object, or `null` when
 uncached. Its known fields include a numeric `mana_value`, `oracle_id` for
 grouping reprints, `color_identity`, `keywords`, ordered `faces` with
-canonical type lines and derived supertypes and subtypes, and `treatment`
+canonical type lines, derived supertypes and subtypes, printed
+`power` and `toughness` as strings, and `treatment`
 with layout, set type, frame, border, frame effects, full art, promo types
 and reprint information. Omitted values are unknown, not zero, empty or
 false. A reversible layout can carry its Oracle ID and mana value per face.
-These fields are returned as data and do not add new search parameters yet.

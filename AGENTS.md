@@ -43,6 +43,8 @@
 
 ## Data and synchronization
 
+- In Collection, set albums, and Decks, group offline subtype, keyword, mana value, power, and toughness filters under Card properties. Offer searchable subtype and keyword options from the owned cards in the current gallery. Use inclusive numeric ranges and allow variable printed power or toughness as a separate choice. Match subtype and combat stats on the same face and use saved card-level mana value and keywords. Share the filters with MCP. Cache printed power and toughness as source strings, backfill them for older owned printings, and keep them out of Android sync.
+
 - In collection and deck galleries, put the universe filter before the set filter. The set menu lists only sets with matching owned printings in that gallery. When changing universes makes a selected set unavailable, clear that set without changing the other filters.
 
 - Filter the owned collection, decks, and set list by Magic worlds, all crossovers, individual franchises, or unknown universe. Classify offline by known set code and use known collector numbers for mixed sets. Never assume that unclassified cards are part of the Magic worlds. A set matches when at least one owned printing does. Opening a matching album still shows all owned cards in it, and progress and value still cover the whole set. This classification follows the printing and must not change inventory, collection summaries, or Android sync.

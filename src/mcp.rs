@@ -2,7 +2,9 @@ pub mod http;
 mod numbered;
 
 use crate::{
-    album::{self, ColorFilter, FactionFilter, Filters, GallerySort, Scope, TypeFilter},
+    album::{
+        self, CardProperties, ColorFilter, FactionFilter, Filters, GallerySort, Scope, TypeFilter,
+    },
     catalog::{
         Batch, Catalog, Entry, ManualCard, ManualFinish, Printing, Rarity, language_key, normalize,
     },
@@ -68,6 +70,8 @@ struct SearchCards {
     /// Only catalog-confirmed physical tokens. Use instead of a rarity.
     tokens_only: bool,
     card_type: TypeFilter,
+    /// Saved subtype, keyword, mana value, power and toughness filters.
+    properties: CardProperties,
     /// Single colors include multicolor cards of that color. Uses card colors, not color identity.
     color: ColorFilter,
     /// Exact faction name, case-insensitive, including local overrides.
@@ -104,6 +108,7 @@ impl Default for SearchCards {
             rarity: None,
             tokens_only: false,
             card_type: TypeFilter::Any,
+            properties: CardProperties::default(),
             color: ColorFilter::Any,
             faction: None,
             universe: UniverseFilter::Any,
@@ -941,6 +946,7 @@ fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
         !input.tokens_only || input.rarity.is_none(),
         "Select tokens_only or a rarity, not both."
     );
+    input.properties.validate()?;
     let faction = match (input.faction.as_deref().map(normalize), input.no_faction) {
         (None, false) => FactionFilter::Any,
         (None, true) => FactionFilter::Unassigned,
@@ -957,6 +963,7 @@ fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
         rarity: input.rarity,
         tokens_only: input.tokens_only,
         card_type: input.card_type,
+        properties: std::mem::take(&mut input.properties),
         color: input.color,
         faction,
         universe: input.universe,
@@ -3242,6 +3249,103 @@ mod tests {
                 None,
             );
             assert_eq!(live["printings"][0]["is_token"], true);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn search_cards_combines_properties_in_sets_collection_and_decks() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let mut catalog = fixture::catalog();
+            catalog.printings[0].classification = serde_json::from_value(json!({
+                "mana_value": 2.5,
+                "keywords": ["Flying"],
+                "faces": [
+                    {"power": "2", "toughness": "4", "types": {
+                        "type_line": "Creature — Time Lord", "supertypes": [], "subtypes": ["Time Lord"]
+                    }},
+                    {"power": "6", "toughness": "1+*", "types": {
+                        "type_line": "Artifact — Vehicle", "supertypes": [], "subtypes": ["Vehicle"]
+                    }}
+                ]
+            }))?;
+            catalog.printings[0].card_types = vec![crate::catalog::CardType::Creature];
+            let deck = store.create_deck("Sky patrol")?;
+            let entry = |finish: &str| Entry {
+                printing_id: "en-47a".into(),
+                language: "en".into(),
+                finish: finish.into(),
+                quantity: 1,
+            };
+            store.cache_full_set(catalog.clone())?;
+            store.apply_album_batch_to(
+                &catalog,
+                Batch {
+                    id: Uuid::new_v4(),
+                    set: catalog.code.clone(),
+                    entries: vec![entry("foil"), entry("nonfoil")],
+                },
+                Some(DeckTarget::Existing(deck.id)),
+            )?;
+
+            for mut args in [
+                json!({"set": "demo"}),
+                json!({"collection": true}),
+                json!({"deck": "Sky patrol"}),
+            ] {
+                args["foils_only"] = json!(true);
+                args["card_type"] = json!("creature");
+                args["properties"] = json!({
+                    "subtype": "time LORD", "keyword": "FLYING", "mana_value": {"max": 2.5},
+                    "power": {"min": 2}, "toughness": {"min": 4, "max": 4}
+                });
+                let result = client.call("search_cards", args).await?;
+                assert_eq!(result["isError"], false, "{result}");
+                let result = &result["structuredContent"];
+                assert_eq!(result["total"], 1);
+                assert_eq!(result["cards"][0]["collector_number"], "47a");
+                assert_eq!(result["cards"][0]["owned_quantity"], 1);
+                assert_eq!(
+                    result["cards"][0]["printings"][0]["classification"]["faces"][0]["power"],
+                    "2"
+                );
+            }
+            for properties in [
+                json!({"subtype": "Time"}),
+                json!({"power": {"min": 6}, "toughness": {"min": 4}}),
+                json!({"subtype": "Time Lord", "toughness": "variable"}),
+                json!({"mana_value": {"max": 2}}),
+            ] {
+                let result = client
+                    .call("search_cards", json!({"properties": properties}))
+                    .await?;
+                assert_eq!(result["isError"], false, "{result}");
+                assert_eq!(result["structuredContent"]["total"], 0);
+            }
+            let result = client
+                .call(
+                    "search_cards",
+                    json!({"properties": {"toughness": "variable"}}),
+                )
+                .await?;
+            assert_eq!(result["structuredContent"]["total"], 1);
+            let result = client
+                .call(
+                    "search_cards",
+                    json!({"card_type": "creature", "properties": {"toughness": "variable"}}),
+                )
+                .await?;
+            assert_eq!(result["structuredContent"]["total"], 0);
+            for properties in [
+                json!({"mana_value": {"max": -1}}),
+                json!({"power": {"min": 5, "max": 3}}),
+            ] {
+                let result = client
+                    .call("search_cards", json!({"properties": properties}))
+                    .await?;
+                assert_eq!(result["isError"], true, "{result}");
+            }
             Ok(())
         })
     }

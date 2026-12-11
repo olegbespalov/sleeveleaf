@@ -2,6 +2,7 @@ mod about_view;
 mod badge_picker;
 mod brand;
 mod card_art;
+mod card_properties_view;
 mod card_rim;
 mod card_search;
 mod decks_view;
@@ -496,6 +497,7 @@ enum Message {
     Rarity(Choice<Option<Rarity>>),
     Tokens,
     CardType(Choice<TypeFilter>),
+    CardProperties(card_properties_view::Action),
     CardColor(Choice<ColorFilter>),
     Faction(Choice<FactionFilter>),
     GalleryLanguage(Choice<Option<String>>),
@@ -642,6 +644,7 @@ struct App {
     summary_icons: Icons,
     art: card_art::Cache,
     card_zoom_open: bool,
+    card_properties: Option<card_properties_view::Draft>,
     view: View,
     collection_gallery: GalleryState,
     album_gallery: GalleryState,
@@ -771,6 +774,7 @@ impl App {
             summary_icons: Icons::new(appearance.dark(system_dark), &CARD_TYPES, &RARITIES),
             art: card_art::Cache::default(),
             card_zoom_open: false,
+            card_properties: None,
             view: View::Collection,
             collection_gallery: GalleryState::default(),
             album_gallery: GalleryState::default(),
@@ -1285,7 +1289,14 @@ impl App {
                 years.push(catalog.code.clone());
             }
             ids.extend(owned_paper.filter_map(|(p, id)| {
-                (p.mana_costs.is_none() || p.token_status().is_none() || p.related_parts.is_none())
+                let missing_stats = p.classification.faces.as_deref().map_or_else(
+                    || p.card_types.contains(&CardType::Creature),
+                    |faces| faces.iter().any(ClassifiedFace::missing_combat_stats),
+                );
+                (p.mana_costs.is_none()
+                    || p.token_status().is_none()
+                    || p.related_parts.is_none()
+                    || missing_stats)
                     .then_some(id)
             }));
         }
@@ -1363,7 +1374,13 @@ impl App {
                 return Task::batch([focus, link]);
             }
             Message::Card(action) => return self.update_card_search(action),
-            Message::QuickSearch(action) => return self.update_quick_search(action),
+            Message::QuickSearch(action) => {
+                if matches!(action, quick_search_view::Action::Toggle) {
+                    self.card_properties = None;
+                }
+                return self.update_quick_search(action);
+            }
+            Message::CardProperties(action) => return self.update_card_properties(action),
             Message::Manual(action) => return self.update_manual_card(action),
             Message::Deck(action) => return self.update_deck(action),
             Message::SetQuery(value) => {
@@ -1448,8 +1465,9 @@ impl App {
                     .db
                     .as_mut()
                     .is_some_and(|db| db.fill_gallery_metadata(fields).unwrap_or_default())
+                    && self.reload_inventory()
                 {
-                    self.reload_inventory();
+                    return self.load_art();
                 }
             }
             Message::RefreshCardDetails(printing_id) => {
@@ -1557,6 +1575,7 @@ impl App {
                 }
                 self.view = view;
                 self.card_zoom_open = false;
+                self.card_properties = None;
                 self.notice = None;
                 if view != View::Details {
                     self.detail_panel = DetailPanel::Closed;
@@ -2508,7 +2527,11 @@ impl App {
         let overlay = self
             .quick_search_overlay()
             .map(|view| (Modal::QuickSearch, view))
-            .or_else(|| self.card_zoom_overlay().map(|view| (Modal::CardZoom, view)));
+            .or_else(|| self.card_zoom_overlay().map(|view| (Modal::CardZoom, view)))
+            .or_else(|| {
+                self.card_properties_overlay()
+                    .map(|view| (Modal::CardProperties, view))
+            });
         desktop_shortcuts::wrap(self.view(), overlay, self.can_step_details())
     }
 
@@ -2777,6 +2800,7 @@ impl App {
                 ),
             );
         }
+        controls = controls.push(self.card_properties_button(filters.properties.active()));
         if filters.color != ColorFilter::Any || facets().any(|f| f.colors) {
             controls = controls.push(
                 self.badge_filter(
@@ -4099,6 +4123,12 @@ impl App {
             face.mana_value.as_ref().map(|value| {
                 self.metadata_pair("detail-mana-value", Self::mana_value_label(value))
             }),
+            face.power
+                .as_ref()
+                .map(|value| self.metadata_pair("properties-power", value.clone())),
+            face.toughness
+                .as_ref()
+                .map(|value| self.metadata_pair("properties-toughness", value.clone())),
             face.oracle_id
                 .map(|id| self.metadata_pair("detail-oracle-id", id.to_string())),
         ]
@@ -7170,7 +7200,7 @@ mod tests {
                                 "mana_value": 3.0,
                                 "color_identity": ["blue"],
                                 "keywords": ["Flying"],
-                                "faces": [{"types": {
+                                "faces": [{"power": "2", "toughness": "3", "types": {
                                     "type_line": "Creature — Wizard",
                                     "supertypes": [],
                                     "subtypes": ["Wizard"]

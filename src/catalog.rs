@@ -110,6 +110,24 @@ pub struct ClassifiedFace {
     pub mana_value: Option<serde_json::Number>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub types: Option<ClassifiedTypes>,
+    /// Printed values may be numeric or expressions such as "*" or "1+*".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toughness: Option<String>,
+}
+
+impl ClassifiedFace {
+    pub fn missing_combat_stats(&self) -> bool {
+        (self.power.is_none() || self.toughness.is_none())
+            && self.types.as_ref().is_some_and(|types| {
+                CardType::from_type_lines([types.type_line.as_str()]).contains(&CardType::Creature)
+                    || types
+                        .subtypes
+                        .iter()
+                        .any(|kind| matches!(kind.as_str(), "Vehicle" | "Spacecraft"))
+            })
+    }
 }
 
 /// Keep the canonical line alongside the derived facet values.

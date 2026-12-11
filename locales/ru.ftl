@@ -262,6 +262,20 @@ faction-saved = Фракция сохранена.
 faction-save-error = Не удалось сохранить фракцию.
 filter-instant-or-sorcery = Мгновенное заклинание или волшебство
 filter-clear = Сбросить фильтры
+card-properties = Свойства карты
+properties-subtype = Подтип
+properties-keyword = Ключевая способность
+properties-search-subtypes = Поиск по подтипам
+properties-search-keywords = Поиск по способностям
+properties-any = Любой вариант
+properties-power = Сила
+properties-toughness = Выносливость
+properties-min = Мин.
+properties-max = Макс.
+properties-variable = Переменное
+properties-invalid-range = Введите числа. Минимум не может быть больше максимума, а мана-ценность не может быть отрицательной.
+properties-apply = Применить
+properties-clear = Сбросить свойства
 filter-results =
     { $count ->
         [one] { $count } подходящая карта

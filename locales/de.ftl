@@ -262,6 +262,20 @@ faction-saved = Fraktion gespeichert.
 faction-save-error = Die Fraktion konnte nicht gespeichert werden.
 filter-instant-or-sorcery = Spontanzauber oder Hexerei
 filter-clear = Filter zurücksetzen
+card-properties = Karteneigenschaften
+properties-subtype = Untertyp
+properties-keyword = Schlüsselwortfähigkeit
+properties-search-subtypes = Untertypen suchen
+properties-search-keywords = Schlüsselwörter suchen
+properties-any = Beliebig
+properties-power = Stärke
+properties-toughness = Widerstandskraft
+properties-min = Min.
+properties-max = Max.
+properties-variable = Variabel
+properties-invalid-range = Gib Zahlen ein. Das Minimum darf nicht über dem Maximum liegen und der Manabetrag darf nicht negativ sein.
+properties-apply = Anwenden
+properties-clear = Eigenschaften zurücksetzen
 filter-results =
     { $count ->
         [one] { $count } passende Karte

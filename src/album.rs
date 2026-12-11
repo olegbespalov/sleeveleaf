@@ -10,6 +10,9 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
 };
 
+mod properties;
+pub use properties::{CardProperties, NumberRange, StatFilter};
+
 pub type FactionOverrides = HashMap<String, HashMap<String, String>>;
 pub type FinishDates = HashMap<String, HashMap<String, HashMap<String, i64>>>;
 
@@ -82,6 +85,7 @@ pub struct Filters {
     pub rarity: Option<Rarity>,
     pub tokens_only: bool,
     pub card_type: TypeFilter,
+    pub properties: CardProperties,
     pub color: ColorFilter,
     pub faction: FactionFilter,
     pub universe: UniverseFilter,
@@ -99,6 +103,7 @@ impl Filters {
             || self.rarity.is_some()
             || self.tokens_only
             || self.card_type != TypeFilter::Any
+            || self.properties.active()
             || self.color != ColorFilter::Any
             || self.faction != FactionFilter::Any
             || self.universe != UniverseFilter::Any
@@ -188,6 +193,7 @@ impl Filters {
                     && (!self.tokens_only || p.token_status() == Some(true))
                     && self.rarity.is_none_or(|r| p.non_token_rarity() == Some(r))
                     && self.card_type.accepts(&p.card_types)
+                    && self.properties.matches(&p.classification, self.card_type)
                     && self.color.accepts(p.colors.as_deref())
                     && faction_matches
                     && self.universe.accepts(p)

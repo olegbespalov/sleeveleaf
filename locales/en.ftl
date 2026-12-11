@@ -262,6 +262,20 @@ faction-saved = Faction label saved.
 faction-save-error = The faction label could not be saved.
 filter-instant-or-sorcery = Instant or sorcery
 filter-clear = Clear filters
+card-properties = Card properties
+properties-subtype = Subtype
+properties-keyword = Keyword ability
+properties-search-subtypes = Search subtypes
+properties-search-keywords = Search keywords
+properties-any = Any
+properties-power = Power
+properties-toughness = Toughness
+properties-min = Min
+properties-max = Max
+properties-variable = Variable
+properties-invalid-range = Enter numbers with the minimum at or below the maximum. Mana value cannot be negative.
+properties-apply = Apply
+properties-clear = Clear properties
 filter-results =
     { $count ->
         [one] { $count } matching card

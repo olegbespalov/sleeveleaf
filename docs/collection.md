@@ -27,6 +27,15 @@ filter uses the language of your actual copies, including custom labels.
 The type filter checks both faces, and a single-color filter can include a
 multicolor card with that color. It uses card colors, not Commander color
 identity. Choose **Tokens** in the rarity filter to find physical tokens.
+
+Open **Card properties** to combine a subtype or keyword with ranges for
+mana value, printed power, or printed toughness. The subtype and keyword
+menus are searchable and use the cards in the current collection, album, or
+deck. Enter either bound or both. Select **Variable** to match a printed
+expression such as `*` or `1+*`. For multi-face cards, the selected type,
+subtype, power, and toughness must match the same face. Mana value and keywords use
+the saved card-level data. These filters work offline and combine with the
+rest of the gallery toolbar.
 They’re marked with a **T**.
 
 The collection, set albums, and decks show more cards as you scroll. The **Sets**
