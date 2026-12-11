@@ -7,8 +7,8 @@ use iced::{
     },
 };
 use sleeveleaf::{
-    album::{CardProperties, NumberRange, StatFilter},
-    catalog::normalize,
+    album::{CardProperties, NumberRange, StatFilter, TypeFilter},
+    catalog::{CardType, normalize},
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -82,6 +82,36 @@ impl RangeDraft {
 
 type LabelChoices = combo_box::State<Choice<Option<String>>>;
 
+#[derive(Default)]
+struct PropertyOptions<'a> {
+    subtypes: BTreeMap<String, &'a str>,
+    keywords: BTreeMap<String, &'a str>,
+    combat_stats: bool,
+}
+
+impl PropertyOptions<'_> {
+    fn retain_available(&self, properties: &mut CardProperties) {
+        if properties
+            .subtype
+            .as_ref()
+            .is_some_and(|label| !self.subtypes.contains_key(&normalize(label)))
+        {
+            properties.subtype = None;
+        }
+        if properties
+            .keyword
+            .as_ref()
+            .is_some_and(|label| !self.keywords.contains_key(&normalize(label)))
+        {
+            properties.keyword = None;
+        }
+        if !self.combat_stats {
+            properties.power = None;
+            properties.toughness = None;
+        }
+    }
+}
+
 pub(super) struct Draft {
     view: View,
     subtypes: LabelChoices,
@@ -89,6 +119,7 @@ pub(super) struct Draft {
     subtype: Option<Choice<Option<String>>>,
     keyword: Option<Choice<Option<String>>>,
     mana_value: RangeDraft,
+    combat_stats: bool,
     power: RangeDraft,
     toughness: RangeDraft,
 }
@@ -96,12 +127,17 @@ pub(super) struct Draft {
 impl Draft {
     fn properties(&self) -> Option<CardProperties> {
         let selected = |choice: &Option<Choice<Option<String>>>| choice.as_ref()?.key.clone();
+        let (power, toughness) = if self.combat_stats {
+            (self.power.stat().ok()?, self.toughness.stat().ok()?)
+        } else {
+            (None, None)
+        };
         let properties = CardProperties {
             subtype: selected(&self.subtype),
             keyword: selected(&self.keyword),
             mana_value: self.mana_value.bounds().ok()?,
-            power: self.power.stat().ok()?,
-            toughness: self.toughness.stat().ok()?,
+            power,
+            toughness,
         };
         properties.is_valid().then_some(properties)
     }
@@ -116,29 +152,27 @@ impl Draft {
 }
 
 impl App {
-    fn open_card_properties(&self) -> Draft {
-        let state = self.gallery_state(self.view);
-        let properties = &state.filters.properties;
+    fn card_property_options(&self, view: View) -> PropertyOptions<'_> {
+        let state = self.gallery_state(view);
+        let card_type = state.filters.card_type;
         let owned_ids: HashSet<_> = self
-            .gallery_entries(self.view)
+            .gallery_entries(view)
             .iter()
             .filter(|entry| entry.quantity > 0)
             .map(|entry| entry.printing_id.as_str())
             .collect();
-        let mut subtypes = BTreeMap::new();
-        let mut keywords = BTreeMap::new();
+        let mut options = PropertyOptions::default();
+        let set = if view == View::Album {
+            self.selected_set.as_deref()
+        } else {
+            state.set.as_deref()
+        };
+        let can_show_stats = card_type != TypeFilter::Exact(CardType::Land);
         for catalog in self
             .sets
             .iter()
             .map(|saved| &saved.catalog)
-            .filter(|catalog| {
-                let set = if self.view == View::Album {
-                    self.selected_set.as_deref()
-                } else {
-                    state.set.as_deref()
-                };
-                set.is_none_or(|code| code == catalog.code)
-            })
+            .filter(|catalog| set.is_none_or(|code| code == catalog.code))
         {
             let owned = self.owned_printings.printings(catalog);
             let numbers: HashSet<_> = owned
@@ -147,27 +181,50 @@ impl App {
                 .map(|p| p.number.as_str())
                 .collect();
             for p in owned.filter(|p| {
-                numbers.contains(p.number.as_str()) && state.filters.universe.accepts(p)
+                numbers.contains(p.number.as_str())
+                    && state.filters.universe.accepts(p)
+                    && card_type.accepts(&p.card_types)
             }) {
-                for subtype in p
+                for face in p
                     .classification
                     .faces
                     .iter()
                     .flatten()
-                    .filter_map(|face| face.types.as_ref())
-                    .flat_map(|types| &types.subtypes)
+                    .filter(|face| card_type.accepts_face(face))
                 {
-                    subtypes
-                        .entry(normalize(subtype))
-                        .or_insert(subtype.as_str());
+                    options.combat_stats |=
+                        can_show_stats && (face.power.is_some() || face.toughness.is_some());
+                    for subtype in face.types.iter().flat_map(|types| &types.subtypes) {
+                        options
+                            .subtypes
+                            .entry(normalize(subtype))
+                            .or_insert(subtype.as_str());
+                    }
                 }
                 for keyword in p.classification.keywords.iter().flatten() {
-                    keywords
+                    options
+                        .keywords
                         .entry(normalize(keyword))
                         .or_insert(keyword.as_str());
                 }
             }
         }
+        options
+    }
+
+    pub(super) fn remove_unavailable_card_properties(&mut self, view: View) {
+        let mut properties = self.gallery_state(view).filters.properties.clone();
+        if properties.active() {
+            self.card_property_options(view)
+                .retain_available(&mut properties);
+            self.gallery_state_mut(view).filters.properties = properties;
+        }
+    }
+
+    fn open_card_properties(&self) -> Draft {
+        let options = self.card_property_options(self.view);
+        let filters = &self.gallery_state(self.view).filters;
+        let properties = &filters.properties;
         let make_choice = |label: &str| Choice {
             key: Some(label.to_owned()),
             label: label.to_owned(),
@@ -184,11 +241,14 @@ impl App {
         };
         Draft {
             view: self.view,
-            subtypes: choices(subtypes),
-            keywords: choices(keywords),
+            subtypes: choices(options.subtypes),
+            keywords: choices(options.keywords),
             subtype: properties.subtype.as_deref().map(make_choice),
             keyword: properties.keyword.as_deref().map(make_choice),
             mana_value: RangeDraft::new(properties.mana_value.map(StatFilter::Range)),
+            combat_stats: options.combat_stats
+                || (filters.card_type != TypeFilter::Exact(CardType::Land)
+                    && (properties.power.is_some() || properties.toughness.is_some())),
             power: RangeDraft::new(properties.power),
             toughness: RangeDraft::new(properties.toughness),
         }
@@ -309,6 +369,35 @@ impl App {
             controls.spacing(8).align_y(Alignment::Center)
         };
         let valid = draft.properties().is_some();
+        let show_subtype = draft.subtype.is_some() || draft.subtypes.options().len() > 1;
+        let show_keyword = draft.keyword.is_some() || draft.keywords.options().len() > 1;
+        let label_pickers = row![].spacing(12).extend(
+            [
+                show_subtype.then(|| {
+                    label_picker(
+                        Label::Subtype,
+                        "properties-subtype",
+                        "properties-search-subtypes",
+                        &draft.subtypes,
+                        draft.subtype.as_ref(),
+                    )
+                    .into()
+                }),
+                show_keyword.then(|| {
+                    label_picker(
+                        Label::Keyword,
+                        "properties-keyword",
+                        "properties-search-keywords",
+                        &draft.keywords,
+                        draft.keyword.as_ref(),
+                    )
+                    .into()
+                }),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        let show_label_pickers = show_subtype || show_keyword;
         let form = column![
             row![
                 self.font
@@ -318,28 +407,24 @@ impl App {
                 self.quiet("close", msg(Action::Close)),
             ]
             .align_y(Alignment::Center),
-            row![
-                label_picker(
-                    Label::Subtype,
-                    "properties-subtype",
-                    "properties-search-subtypes",
-                    &draft.subtypes,
-                    draft.subtype.as_ref()
-                ),
-                label_picker(
-                    Label::Keyword,
-                    "properties-keyword",
-                    "properties-search-keywords",
-                    &draft.keywords,
-                    draft.keyword.as_ref()
-                ),
-            ]
-            .spacing(12),
-            rule::horizontal(1),
-            measure_row(Measure::ManaValue, "detail-mana-value", &draft.mana_value),
-            measure_row(Measure::Power, "properties-power", &draft.power),
-            measure_row(Measure::Toughness, "properties-toughness", &draft.toughness),
         ]
+        .push_maybe(show_label_pickers.then_some(label_pickers))
+        .push_maybe(show_label_pickers.then(|| rule::horizontal(1)))
+        .push(measure_row(
+            Measure::ManaValue,
+            "detail-mana-value",
+            &draft.mana_value,
+        ))
+        .push_maybe(
+            draft
+                .combat_stats
+                .then(|| measure_row(Measure::Power, "properties-power", &draft.power)),
+        )
+        .push_maybe(
+            draft
+                .combat_stats
+                .then(|| measure_row(Measure::Toughness, "properties-toughness", &draft.toughness)),
+        )
         .push_maybe((!valid).then(|| self.font.at(13.0, self.l.t("properties-invalid-range"))))
         .push(row![
             self.quiet("properties-clear", msg(Action::Clear)),
@@ -379,6 +464,133 @@ mod tests {
     };
     use std::collections::HashMap;
     use uuid::Uuid;
+
+    #[test]
+    fn card_properties_follow_the_selected_type_and_matching_faces() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let catalog: Catalog = serde_json::from_value(json!({
+            "code": "demo", "name": "Paper Deck", "printings": [
+                {"id": "crypt", "number": "1", "set": "demo", "name": "Crypt // Island",
+                 "lang": "en", "finishes": ["foil"], "card_types": ["creature", "land"],
+                 "classification": {
+                    "mana_value": 3, "keywords": ["Cycling"],
+                    "faces": [
+                        {"power": "3", "toughness": "2", "types": {
+                            "type_line": "Creature — Zombie", "supertypes": [], "subtypes": ["Zombie"]
+                        }},
+                        {"types": {"type_line": "Land — Island", "supertypes": [], "subtypes": ["Island"]}}
+                    ]
+                 }},
+                {"id": "bird", "number": "2", "set": "demo", "name": "Paper Bird",
+                 "lang": "en", "finishes": ["foil"], "card_types": ["creature"],
+                 "classification": {"mana_value": 2, "keywords": ["Flying"], "faces": [
+                    {"power": "2", "toughness": "1", "types": {
+                        "type_line": "Creature — Bird", "supertypes": [], "subtypes": ["Bird"]
+                    }}
+                 ]}},
+                {"id": "ship", "number": "3", "set": "demo", "name": "Paper Ship",
+                 "lang": "en", "finishes": ["foil"], "card_types": ["artifact"],
+                 "classification": {"faces": [
+                    {"power": "4", "toughness": "3", "types": {
+                        "type_line": "Artifact — Vehicle", "supertypes": [], "subtypes": ["Vehicle"]
+                    }}
+                 ]}}
+            ]
+        }))?;
+        let mut store = Store::open(&path)?;
+        store.cache_full_set(catalog.clone())?;
+        store.apply_album_batch(
+            &catalog,
+            Batch {
+                id: Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: catalog
+                    .printings
+                    .iter()
+                    .map(|p| Entry {
+                        printing_id: p.id.clone(),
+                        language: "en".into(),
+                        finish: "foil".into(),
+                        quantity: 1,
+                    })
+                    .collect(),
+            },
+        )?;
+        let (mut app, _) = App::open_at(path, tmp.path().join("images"), true);
+        let type_choice = |kind, label: &str| {
+            Message::CardType(Choice {
+                key: TypeFilter::Exact(kind),
+                label: label.to_owned(),
+            })
+        };
+        let labels = |choices: &LabelChoices| {
+            choices
+                .options()
+                .iter()
+                .filter_map(|choice| choice.key.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let _ = app.update(type_choice(CardType::Creature, "Creature"));
+        let _ = app.update(Message::CardProperties(Action::Open));
+        let draft = app.card_properties.as_ref().unwrap();
+        assert_eq!(labels(&draft.subtypes), ["Bird", "Zombie"]);
+        assert!(draft.combat_stats);
+        let zombie = draft
+            .subtypes
+            .options()
+            .iter()
+            .find(|c| c.key.as_deref() == Some("Zombie"))
+            .unwrap()
+            .clone();
+        let flying = draft
+            .keywords
+            .options()
+            .iter()
+            .find(|c| c.key.as_deref() == Some("Flying"))
+            .unwrap()
+            .clone();
+        for action in [
+            Action::Select(Label::Subtype, zombie),
+            Action::Select(Label::Keyword, flying),
+            Action::Bound(Measure::ManaValue, false, "3".into()),
+            Action::Bound(Measure::Power, true, "2".into()),
+            Action::Variable(Measure::Toughness, true),
+            Action::Apply,
+        ] {
+            let _ = app.update(Message::CardProperties(action));
+        }
+
+        let _ = app.update(type_choice(CardType::Land, "Land"));
+        let properties = &app.collection_gallery.filters.properties;
+        assert_eq!(
+            properties,
+            &CardProperties {
+                mana_value: Some(NumberRange {
+                    min: None,
+                    max: Some(3.0)
+                }),
+                ..CardProperties::default()
+            }
+        );
+        let rows = app.collection_cards();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].printing.id, "crypt");
+        let _ = app.update(Message::CardProperties(Action::Open));
+        let draft = app.card_properties.as_ref().unwrap();
+        assert_eq!(labels(&draft.subtypes), ["Island"]);
+        assert_eq!(labels(&draft.keywords), ["Cycling"]);
+        assert!(!draft.combat_stats);
+        let _ = app.update(Message::CardProperties(Action::Close));
+
+        let _ = app.update(type_choice(CardType::Artifact, "Artifact"));
+        let _ = app.update(Message::CardProperties(Action::Open));
+        let draft = app.card_properties.as_ref().unwrap();
+        assert_eq!(labels(&draft.subtypes), ["Vehicle"]);
+        assert!(draft.combat_stats);
+        Ok(())
+    }
 
     #[test]
     fn card_properties_use_owned_options_and_compose_with_foil_after_backfill() -> anyhow::Result<()>

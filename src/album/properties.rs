@@ -1,5 +1,5 @@
 use super::TypeFilter;
-use crate::catalog::{CardClassification, CardType, normalize};
+use crate::catalog::{CardClassification, normalize};
 use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -77,12 +77,7 @@ impl CardProperties {
         }) && ((self.subtype.is_none() && self.power.is_none() && self.toughness.is_none())
             || classification.faces.as_ref().is_some_and(|faces| {
                 faces.iter().any(|face| {
-                    let type_matches = card_type == TypeFilter::Any
-                        || face.types.as_ref().is_some_and(|types| {
-                            card_type
-                                .accepts(&CardType::from_type_lines([types.type_line.as_str()]))
-                        });
-                    type_matches
+                    card_type.accepts_face(face)
                         && self.subtype.as_ref().is_none_or(|wanted| {
                             face.types.as_ref().is_some_and(|types| {
                                 types

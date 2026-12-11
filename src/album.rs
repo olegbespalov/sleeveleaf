@@ -1,6 +1,6 @@
 use crate::catalog::{
-    CardColor, CardType, Catalog, Entry, Printing, Rarity, SearchNames, is_foil_finish, normalize,
-    number_key,
+    CardColor, CardType, Catalog, ClassifiedFace, Entry, Printing, Rarity, SearchNames,
+    is_foil_finish, normalize, number_key,
 };
 use crate::universe::UniverseFilter;
 use schemars::JsonSchema;
@@ -36,7 +36,7 @@ pub enum TypeFilter {
 }
 
 impl TypeFilter {
-    fn accepts(self, types: &[CardType]) -> bool {
+    pub fn accepts(self, types: &[CardType]) -> bool {
         match self {
             Self::Any => true,
             Self::InstantOrSorcery => {
@@ -44,6 +44,13 @@ impl TypeFilter {
             }
             Self::Exact(t) => types.contains(&t),
         }
+    }
+
+    pub fn accepts_face(self, face: &ClassifiedFace) -> bool {
+        self == Self::Any
+            || face.types.as_ref().is_some_and(|types| {
+                self.accepts(&CardType::from_type_lines([types.type_line.as_str()]))
+            })
     }
 }
 

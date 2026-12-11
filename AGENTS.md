@@ -43,7 +43,7 @@
 
 ## Data and synchronization
 
-- In Collection, set albums, and Decks, group offline subtype, keyword, mana value, power, and toughness filters under Card properties. Offer searchable subtype and keyword options from the owned cards in the current gallery. Use inclusive numeric ranges and allow variable printed power or toughness as a separate choice. Match subtype and combat stats on the same face and use saved card-level mana value and keywords. Share the filters with MCP. Cache printed power and toughness as source strings, backfill them for older owned printings, and keep them out of Android sync.
+- In Collection, set albums, and Decks, group offline subtype, keyword, mana value, power, and toughness filters under Card properties. Use searchable options from owned cards in the current gallery and respect the selected card type. Subtypes come only from faces matching that type. Hide power and toughness for Land, and for other types show them if a matching face has saved combat stats. Clear unavailable properties when the type changes. Use inclusive numeric ranges and allow variable printed power or toughness as a separate choice. Match subtype and combat stats on the same face and use saved card-level mana value and keywords. Share the filters with MCP. Cache printed power and toughness as source strings, backfill them for older owned printings, and keep them out of Android sync.
 
 - In collection and deck galleries, put the universe filter before the set filter. The set menu lists only sets with matching owned printings in that gallery. When changing universes makes a selected set unavailable, clear that set without changing the other filters.
 

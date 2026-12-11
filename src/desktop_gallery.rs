@@ -215,7 +215,12 @@ impl App {
         &mut self,
         update: impl FnOnce(&mut Filters),
     ) -> Task<Message> {
-        update(&mut self.gallery_state_mut(self.view).filters);
+        let filters = &mut self.gallery_state_mut(self.view).filters;
+        let previous_type = filters.card_type;
+        update(filters);
+        if filters.card_type != previous_type {
+            self.remove_unavailable_card_properties(self.view);
+        }
         self.restart_gallery()
     }
 
