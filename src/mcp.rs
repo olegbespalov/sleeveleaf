@@ -251,7 +251,8 @@ impl ServerHandler for Mcp {
                  Use list_related_cards to find other printings and linked cards you own. \
                  For photos or stacks with readable set codes and collector numbers, use \
                  add_cards_by_number with the actual language, finish and quantity. Sleeveleaf \
-                 resolves the whole batch. Use preview: true only to review without adding. \
+                 resolves the whole batch. Put confirmed cards without a catalog match in \
+                 manual_entries within the same call. Use preview: true only to review without adding. \
                  Use find_printings and add_printing for lookup by name when identifiers \
                  are unavailable. \
                  Use add_cards for a batch of cached printings from one set, or \
@@ -579,7 +580,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Add one atomic batch across sets by the set code, collector number, actual language, finish and quantity on each card. No names or printing IDs needed. Uses local catalogs first and loads missing set references when needed. Use preview: true to resolve without adding. If any row needs review, no copies are added. Retry with the same batch ID and unchanged entries.",
+        description = "Add one atomic batch across sets by set code, collector number, actual language, finish and quantity. Uses the local catalog first. For a confirmed token without an exact localization, can use a unique English reference while preserving the owned language. Put confirmed cards without a catalog match in optional manual_entries in the same call. Use preview: true to resolve without adding. If any row needs review, no copies are added. Retry with the same batch ID and unchanged input.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1521,6 +1522,133 @@ mod tests {
                 Ok(())
             },
         )
+    }
+
+    #[test]
+    fn numbered_mcp_batch_saves_token_references_and_manual_copies_together() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let mut catalog = fixture::catalog();
+            let token: Printing = serde_json::from_value(json!({
+                "id": "coin-en", "set": "demo", "number": "1", "name": "Paper Coin",
+                "lang": "en", "finishes": ["nonfoil"],
+                "classification": {"treatment": {"layout": "token"}}
+            }))?;
+            let mut localized = token.clone();
+            localized.id = "coin-fr".into();
+            localized.lang = "fr".into();
+            catalog.printings.extend([token, localized]);
+            store.cache_full_set(catalog)?;
+
+            let mut payload = json!({
+                "deck": "Photo batch",
+                "entries": [
+                    {"set":"demo", "collector_number":"47a", "language":"en", "finish":"nonfoil", "quantity":1},
+                    {"set":"demo", "collector_number":"1", "language":"de", "finish":"nonfoil", "quantity":2},
+                    {"set":"demo", "collector_number":"1", "language":"fr", "finish":"nonfoil", "quantity":1}
+                ],
+                "manual_entries": [
+                    {"name":"Paper Sketch", "set":"sketch", "collector_number":"5", "language":"en", "finish":"nonfoil", "quantity":1}
+                ]
+            });
+            let mut preview = payload.clone();
+            preview["preview"] = json!(true);
+            let preview = client.call("add_cards_by_number", preview).await?;
+            let preview = &preview["structuredContent"];
+            assert_eq!(preview["status"], "preview", "{preview}");
+            assert_eq!(preview["copies"], 5);
+            assert_eq!(preview["positions"][1]["reference_language"], "en");
+            assert_eq!(preview["manual_entries"], payload["manual_entries"]);
+            assert!(store.copies()?.is_empty());
+            assert!(store.decks()?.is_empty());
+
+            payload["batch_id"] = json!(Uuid::new_v4());
+            let result = client.call("add_cards_by_number", payload.clone()).await?;
+            let result = &result["structuredContent"];
+            assert_eq!(result["status"], "added", "{result}");
+            assert_eq!(result["copies_added"], 5);
+            let token = &result["positions"][1];
+            assert_eq!(token["language"], "de");
+            assert_eq!(token["reference_language"], "en");
+            assert_eq!(token["owned_quantity"], 2);
+            assert_eq!(token["card_url"], "sleeveleaf://variant/demo/1/nonfoil/de");
+            assert!(result["positions"][2].get("reference_language").is_none());
+
+            let deck = client
+                .call("search_cards", json!({"deck":"Photo batch"}))
+                .await?;
+            let cards = deck["structuredContent"]["cards"]
+                .as_array()
+                .context("deck cards")?;
+            assert_eq!(cards.len(), 4);
+            assert!(
+                cards
+                    .iter()
+                    .any(|card| card["display_name"] == "Paper Sketch")
+            );
+            assert!(cards.iter().any(|card| card["printing_id"] == "coin-fr"));
+            let german = client
+                .call(
+                    "search_cards",
+                    json!({
+                        "collection": true, "tokens_only": true, "language": "de"
+                    }),
+                )
+                .await?;
+            let german = &german["structuredContent"];
+            assert_eq!(german["total"], 1);
+            assert_eq!(german["cards"][0]["owned_quantity"], 2);
+
+            let retry = client.call("add_cards_by_number", payload.clone()).await?;
+            assert_eq!(retry["structuredContent"]["status"], "duplicate");
+            payload["manual_entries"][0]["quantity"] = json!(2);
+            let conflict = client.call("add_cards_by_number", payload).await?;
+            assert_eq!(conflict["isError"], true);
+            assert_eq!(
+                store
+                    .copies()?
+                    .iter()
+                    .map(|copy| copy.quantity)
+                    .sum::<u32>(),
+                5
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn numbered_mcp_batch_rolls_back_numbered_copies_if_a_manual_write_fails() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            store.cache_full_set(fixture::catalog())?;
+            let mut manual = json!({
+                "name":"Paper Sketch", "language":"en", "finish":"nonfoil",
+                "quantity":crate::store::MAX_QUANTITY
+            });
+            let seeded = client
+                .call(
+                    "add_cards_by_number",
+                    json!({
+                        "batch_id":Uuid::new_v4(), "entries":[], "manual_entries":[manual]
+                    }),
+                )
+                .await?;
+            assert_eq!(seeded["structuredContent"]["status"], "added", "{seeded}");
+            let original = store.copies()?;
+            assert_eq!(original.len(), 1);
+            assert_eq!(original[0].quantity, crate::store::MAX_QUANTITY);
+
+            manual["quantity"] = json!(1);
+            let response = client.call("add_cards_by_number", json!({
+                "batch_id":Uuid::new_v4(), "deck":"Uncreated",
+                "entries":[{"set":"demo", "collector_number":"47a", "language":"en", "finish":"nonfoil", "quantity":1}],
+                "manual_entries":[manual]
+            })).await?;
+            assert_eq!(response["isError"], true, "{response}");
+            assert_eq!(store.copies()?, original);
+            assert!(store.decks()?.is_empty());
+            Ok(())
+        })
     }
 
     #[test]

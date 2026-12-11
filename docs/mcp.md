@@ -142,8 +142,10 @@ The agent chooses the tool based on what it knows about your cards.
   `add_cards_by_number` takes the codes, numbers, languages, finishes, and
   quantities in one call, even across sets. Sleeveleaf uses saved references
   first and loads missing ones when needed. It saves the whole batch or
-  reports only the rows that need attention without adding anything. Ask for
-  a preview to see the matches before saving.
+  reports only the rows that need attention without adding anything. Tokens
+  with only an English catalog reference still keep their actual language.
+  Include confirmed cards that are missing from the catalog in `manual_entries`
+  of the same request. Ask for a preview to see the matches before saving.
 - **You know the name but can't read the set code or collector number.**
   `find_printings` looks up the card on Scryfall without saving anything.
   Once you know which version you have, `add_printing` records it and the

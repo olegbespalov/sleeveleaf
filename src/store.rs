@@ -1361,14 +1361,21 @@ impl Store {
         self.apply_album_batch_to(catalog, batch, None)
     }
 
-    pub(crate) fn has_numbered_receipt(
-        &self,
-        id: Uuid,
+    pub(crate) fn numbered_batch_hash(
         submitted: &[NumberedEntry],
+        manual: &[ManualCard],
         deck: Option<DeckTarget<'_>>,
-    ) -> Result<bool> {
-        let hash = Self::addition_hash(("numbered-cards", submitted), deck)?;
-        Self::has_receipt(&self.0, &id.to_string(), &hash)
+    ) -> Result<[u8; 32]> {
+        if manual.is_empty() {
+            // Existing numbered-only batches must keep their receipts after upgrade.
+            Self::addition_hash(("numbered-cards", submitted), deck)
+        } else {
+            Self::addition_hash(("numbered-and-manual-cards", submitted, manual), deck)
+        }
+    }
+
+    pub(crate) fn has_numbered_receipt(&self, id: Uuid, hash: &[u8; 32]) -> Result<bool> {
+        Self::has_receipt(&self.0, &id.to_string(), hash)
     }
 
     /// Commit already resolved positions across sets and return their quantities
@@ -1376,21 +1383,29 @@ impl Store {
     pub(crate) fn apply_numbered_batch(
         &mut self,
         id: Uuid,
-        submitted: &[NumberedEntry],
+        hash: &[u8; 32],
         positions: &[Entry],
+        manual: Vec<ManualAddition>,
         deck: Option<DeckTarget<'_>>,
     ) -> Result<Option<Vec<u64>>> {
-        let hash = Self::addition_hash(("numbered-cards", submitted), deck)?;
         let id = id.to_string();
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if Self::has_receipt(&tx, &id, &hash)? {
+        if Self::has_receipt(&tx, &id, hash)? {
             return Ok(None);
         }
         let deck = deck.map(|target| target.resolve(&tx)).transpose()?;
         for position in positions {
             Self::write_entry(&tx, position, deck)?;
+        }
+        let mut sets = HashMap::new();
+        for (index, row) in manual.into_iter().enumerate() {
+            Self::write_manual_row(&tx, &mut sets, row, None, deck)
+                .with_context(|| format!("manual row {}", index + 1))?;
+        }
+        for saved in sets.values() {
+            Self::write_set(&tx, &saved.catalog, saved.complete)?;
         }
         let mut query = tx.prepare_cached(
             "SELECT quantity FROM inventory WHERE printing_id=? AND language=? AND finish=?",
@@ -1400,7 +1415,7 @@ impl Store {
             .map(|p| query.query_row(params![p.printing_id, p.language, p.finish], |r| r.get(0)))
             .collect::<rusqlite::Result<_>>()?;
         drop(query);
-        Self::record_receipt(&tx, &id, &hash)?;
+        Self::record_receipt(&tx, &id, hash)?;
         tx.commit()?;
         Ok(Some(totals))
     }

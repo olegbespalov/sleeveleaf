@@ -1,6 +1,6 @@
 use super::Mcp;
 use crate::{
-    catalog::{Catalog, Entry, NumberedEntry, Printing, language_key, number_key},
+    catalog::{Catalog, Entry, ManualCard, NumberedEntry, Printing, language_key, number_key},
     decks::DeckTarget,
     deep_link::DeepLink,
     sources,
@@ -23,9 +23,13 @@ pub(super) struct AddCardsByNumber {
     preview: bool,
     /// Optional deck to attach the added positions to. Created only on save.
     deck: Option<String>,
-    /// Reviewed cards. Entries may come from different sets.
-    #[schemars(length(min = 1, max = MAX_BATCH))]
+    /// Reviewed cards from any set. May be empty when manual entries are supplied.
+    #[schemars(length(max = MAX_BATCH))]
     entries: Vec<NumberedEntry>,
+    /// Reviewed cards without a matching catalog reference. Saved with the numbered rows.
+    #[serde(default)]
+    #[schemars(length(max = MAX_BATCH))]
+    manual_entries: Vec<ManualCard>,
 }
 
 #[derive(Serialize)]
@@ -34,6 +38,8 @@ struct Position<'a> {
     collector_number: &'a str,
     name: &'a str,
     language: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference_language: Option<&'a str>,
     finish: &'static str,
     quantity: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,9 +88,29 @@ fn resolve<'a>(
     if numbers.peek().is_none() {
         return Err(Unmatched::NumberNotFound);
     }
-    let mut languages = numbers.filter(|p| p.lang == row.language).peekable();
+    let mut languages = numbers
+        .clone()
+        .filter(|p| p.lang == row.language)
+        .peekable();
     if languages.peek().is_none() {
-        return Err(Unmatched::LanguageNotFound);
+        // A partial catalog cannot establish that the exact localization is absent.
+        if !set.complete {
+            return Err(Unmatched::LanguageNotFound);
+        }
+        let mut english = numbers.filter(|p| p.lang == "en");
+        let reference = english
+            .next()
+            .filter(|p| p.token_status() == Some(true))
+            .ok_or(Unmatched::LanguageNotFound)?;
+        if english.next().is_some() {
+            return Err(Unmatched::Ambiguous);
+        }
+        return reference
+            .finishes
+            .iter()
+            .any(|f| f == row.finish.key())
+            .then_some(reference)
+            .ok_or(Unmatched::FinishNotAvailable);
     }
     let mut finishes = languages.filter(|p| p.finishes.iter().any(|f| f == row.finish.key()));
     let exact = finishes.next().ok_or(Unmatched::FinishNotAvailable)?;
@@ -139,17 +165,26 @@ impl Mcp {
 
     pub(super) async fn add_numbered(&self, input: AddCardsByNumber) -> Result<Value> {
         ensure!(
-            (1..=MAX_BATCH).contains(&input.entries.len()),
+            (1..=MAX_BATCH).contains(
+                &input
+                    .entries
+                    .len()
+                    .saturating_add(input.manual_entries.len())
+            ),
             "invalid batch size"
         );
-        let id = if input.preview {
+        let receipt = if input.preview {
             None
         } else {
-            Some(
-                input
-                    .batch_id
-                    .context("batch_id is required to save copies")?,
-            )
+            let id = input
+                .batch_id
+                .context("batch_id is required to save copies")?;
+            let hash = Store::numbered_batch_hash(
+                &input.entries,
+                &input.manual_entries,
+                input.deck.as_deref().map(DeckTarget::Name),
+            )?;
+            Some((id, hash))
         };
 
         let mut rows = Vec::with_capacity(input.entries.len());
@@ -160,24 +195,28 @@ impl Mcp {
                 Err(reason) => issues.push(json!({"row": i + 1, "reason": reason, "entry": row})),
             }
         }
+        let mut manual = Vec::with_capacity(input.manual_entries.len());
+        for (i, row) in input.manual_entries.iter().enumerate() {
+            match Store::prepare_manual_card(row) {
+                Ok(addition) => manual.push(addition),
+                Err(error) => issues.push(json!({
+                    "input": "manual_entries", "row": i + 1, "entry": row,
+                    "reason": "invalid_manual_entry", "detail": error.to_string(),
+                })),
+            }
+        }
         if !issues.is_empty() {
             return Ok(review(issues));
         }
 
         let codes: BTreeSet<_> = rows.iter().map(|row| row.set.clone()).collect();
         let path = self.db.clone();
-        let submitted = input.entries.clone();
-        let deck = input.deck.clone();
         let cached = tokio::task::spawn_blocking(move || -> Result<_> {
             let mut cached = HashMap::new();
             if path.try_exists()? {
                 let db = Store::open_existing(&path, false)?;
-                if let Some(id) = id
-                    && db.has_numbered_receipt(
-                        id,
-                        &submitted,
-                        deck.as_deref().map(DeckTarget::Name),
-                    )?
+                if let Some((id, hash)) = receipt
+                    && db.has_numbered_receipt(id, &hash)?
                 {
                     return Ok(None);
                 }
@@ -191,7 +230,9 @@ impl Mcp {
         })
         .await??;
         let Some(mut cached) = cached else {
-            return Ok(duplicate(id.context("missing batch ID for receipt")?));
+            return Ok(duplicate(
+                receipt.context("missing batch ID for receipt")?.0,
+            ));
         };
 
         let missing: BTreeSet<_> = rows
@@ -252,10 +293,11 @@ impl Mcp {
                             collector_number: &p.number,
                             name: p.display_name(),
                             language: &row.language,
+                            reference_language: (p.lang != row.language).then_some(p.lang.as_str()),
                             finish,
                             quantity: 0,
                             owned_quantity: None,
-                            card_url: id.and_then(|_| {
+                            card_url: receipt.and_then(|_| {
                                 DeepLink::variant_url(
                                     &row.set,
                                     &p.number,
@@ -290,31 +332,39 @@ impl Mcp {
         if !issues.is_empty() {
             return Ok(review(issues));
         }
-        let copies: u64 = positions.iter().map(|p| u64::from(p.quantity)).sum();
+        let copies: u64 = positions.iter().map(|p| u64::from(p.quantity)).sum::<u64>()
+            + manual.iter().map(|p| u64::from(p.quantity())).sum::<u64>();
         for (detail, position) in details.iter_mut().zip(&positions) {
             detail.quantity = position.quantity;
         }
-        let Some(id) = id else {
-            return Ok(
-                json!({"status": "preview", "copies_added": 0, "copies": copies, "positions": details}),
-            );
+        let mut result = if let Some((id, hash)) = receipt {
+            let totals = self
+                .write_collection(move |db| {
+                    db.apply_numbered_batch(
+                        id,
+                        &hash,
+                        &positions,
+                        manual,
+                        input.deck.as_deref().map(DeckTarget::Name),
+                    )
+                })
+                .await?;
+            let Some(totals) = totals else {
+                return Ok(duplicate(id));
+            };
+            for (detail, total) in details.iter_mut().zip(totals) {
+                detail.owned_quantity = Some(total);
+            }
+            json!({"status": "added", "batch_id": id, "copies_added": copies, "positions": details})
+        } else {
+            json!({"status": "preview", "copies_added": 0, "copies": copies, "positions": details})
         };
-        let totals = self
-            .write_collection(move |db| {
-                db.apply_numbered_batch(
-                    id,
-                    &input.entries,
-                    &positions,
-                    input.deck.as_deref().map(DeckTarget::Name),
-                )
-            })
-            .await?;
-        let Some(totals) = totals else {
-            return Ok(duplicate(id));
-        };
-        for (detail, total) in details.iter_mut().zip(totals) {
-            detail.owned_quantity = Some(total);
+        if !input.manual_entries.is_empty() {
+            result
+                .as_object_mut()
+                .context("expected a numbered batch result object")?
+                .insert("manual_entries".into(), json!(input.manual_entries));
         }
-        Ok(json!({"status": "added", "batch_id": id, "copies_added": copies, "positions": details}))
+        Ok(result)
     }
 }
