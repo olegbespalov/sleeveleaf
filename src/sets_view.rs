@@ -1,4 +1,4 @@
-use crate::{App, Choice, Message, OptionalChild, brand, card_surface};
+use crate::{App, Choice, Message, OptionalChild, PAGE, View, brand, card_surface};
 use iced::{
     Alignment, Element, Length, Task, Theme,
     widget::{
@@ -12,7 +12,7 @@ use sleeveleaf::{
 };
 use std::cmp::Ordering;
 
-const SET_LIST_ID: &str = "set-list";
+pub(super) const SET_LIST_ID: &str = "set-list";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum SetSort {
@@ -109,25 +109,24 @@ impl App {
             .unwrap_or(SetCoverage::Unknown { owned: 0 })
     }
 
+    fn matching_set_catalogs(&self) -> impl Iterator<Item = &Catalog> {
+        self.sets.iter().map(|set| &set.catalog).filter(|c| {
+            self.owned_set_codes.contains(&c.code)
+                && c.matches_set_query(&self.set_query)
+                && (self.set_universe == UniverseFilter::Any
+                    || self
+                        .owned_set_universes
+                        .get(&c.code)
+                        .is_some_and(|universes| {
+                            universes
+                                .iter()
+                                .any(|&u| self.set_universe.accepts_universe(u))
+                        }))
+        })
+    }
+
     pub(super) fn set_rows(&self) -> Vec<SetRow<'_>> {
-        let catalogs: Vec<_> = self
-            .sets
-            .iter()
-            .map(|set| &set.catalog)
-            .filter(|c| {
-                self.owned_set_codes.contains(&c.code)
-                    && c.matches_set_query(&self.set_query)
-                    && (self.set_universe == UniverseFilter::Any
-                        || self
-                            .owned_set_universes
-                            .get(&c.code)
-                            .is_some_and(|universes| {
-                                universes
-                                    .iter()
-                                    .any(|&u| self.set_universe.accepts_universe(u))
-                            }))
-            })
-            .collect();
+        let catalogs: Vec<_> = self.matching_set_catalogs().collect();
         let mut prices = self
             .prices
             .totals_by_set(catalogs.iter().copied(), &self.copies);
@@ -143,11 +142,21 @@ impl App {
         rows
     }
 
-    pub(super) fn scroll_sets_to_top() -> Task<Message> {
+    pub(super) fn restart_set_list(&mut self) -> Task<Message> {
+        self.set_page = PAGE;
         iced::widget::operation::snap_to(
             SET_LIST_ID,
             iced::widget::operation::RelativeOffset::START,
         )
+    }
+
+    pub(super) fn extend_set_list(&mut self, page: usize) {
+        if self.view == View::Sets
+            && self.set_page == page
+            && self.matching_set_catalogs().count() > page
+        {
+            self.set_page += PAGE;
+        }
     }
 
     pub(super) fn sets_view(&self) -> Element<'_, Message> {
@@ -202,11 +211,14 @@ impl App {
                 }),
             )]
         } else {
+            let total = rows.len();
             rows.into_iter()
+                .take(self.set_page)
                 .fold(Column::new().spacing(7), |list, row| {
                     let value = self.price_total_label(row.price);
                     list.push(self.set_row(row.catalog, row.coverage, value))
                 })
+                .push_maybe(self.pagination_footer(View::Sets, self.set_page, total))
         };
         self.panel(
             "sets",

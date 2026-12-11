@@ -29,6 +29,10 @@ multicolor card with that color. It uses card colors, not Commander color
 identity. Choose **Tokens** in the rarity filter to find physical tokens.
 They’re marked with a **T**.
 
+The collection, set albums, and decks show more cards as you scroll. The **Sets**
+list works the same way. Turn off **Infinite scroll** in **Settings → Appearance**
+to use **Load more** instead.
+
 Open **All universes** in the collection or a deck to show **Magic worlds
 only**, **All crossovers**, or a known franchise represented in that view.
 The set menu then shows only sets with matching owned printings in that
@@ -85,7 +89,7 @@ size in the background without adding printings or copies.
 
 In card details, click the **←** and **→** buttons or use the corresponding
 arrow keys. They follow the current collection, set album, or deck in its
-filtered, sorted order, including cards beyond **Load more**. Each owned
+filtered, sorted order, including cards farther down the gallery. Each owned
 language and finish pair is a separate step. Navigation stops at the first and last cards.
 
 Click the set name in card details to open its album. The copy counts and

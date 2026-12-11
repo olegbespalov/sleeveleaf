@@ -193,6 +193,20 @@ impl App {
         Task::batch([self.load_art(), Self::scroll_gallery_to_top()])
     }
 
+    pub(super) fn extend_gallery(&mut self, view: View, page: usize) -> Task<Message> {
+        if self.view != view || self.gallery_state(view).page != page {
+            return Task::none();
+        }
+        let Some(rows) = self.projected_gallery(view) else {
+            return Task::none();
+        };
+        if rows.len() <= page {
+            return Task::none();
+        }
+        self.gallery_state_mut(view).page = page + PAGE;
+        self.load_art()
+    }
+
     pub(super) fn scroll_gallery_to_top() -> Task<Message> {
         operation::snap_to(GALLERY_ID, operation::RelativeOffset::START)
     }

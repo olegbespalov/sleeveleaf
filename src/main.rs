@@ -21,8 +21,8 @@ use iced::{
     Alignment, Color, Element, Length, Subscription, Task, Theme,
     widget::{
         Column, Row, button, column, container, grid, image, mouse_area, opaque, pick_list,
-        responsive, rich_text, row, rule, scrollable, space, span, stack, text, text_editor,
-        text_input, toggler, tooltip,
+        responsive, rich_text, row, rule, scrollable, sensor, space, span, stack, text,
+        text_editor, text_input, toggler, tooltip,
     },
 };
 use sleeveleaf::{
@@ -64,6 +64,7 @@ use sets_view::SetSort;
 use summary_icons::{Badge, Icons, SymbolIcon};
 
 const PAGE: usize = 18;
+const LOAD_MORE_DISTANCE: f32 = 210.0;
 const RELATED_PRINTINGS_PREVIEW: usize = 4;
 const QUERY_ID: &str = "batch-query";
 const NOTE_ID: &str = "card-note";
@@ -78,6 +79,7 @@ const FILTER_PADDING: [u16; 2] = [5, 8];
 const APPEARANCE_SETTING: &str = "appearance";
 const UI_LANGUAGE_SETTING: &str = "ui-language";
 const FONT_SIZE_SETTING: &str = "font-size";
+const INFINITE_SCROLL_SETTING: &str = "infinite-scroll";
 
 trait OptionalChild<'a> {
     fn push_maybe(self, child: Option<impl Into<Element<'a, Message>>>) -> Self;
@@ -522,7 +524,7 @@ enum Message {
     Inspect(String, String, String),
     InspectCollection(String, String, String, String),
     StepCard(CardStep),
-    More,
+    More(View, usize),
     Art(card_art::Event),
     OpenCardZoom,
     CloseCardZoom,
@@ -544,6 +546,7 @@ enum Message {
     SetAppearance(Appearance),
     SetUiLanguage(UiLanguage),
     SetFontSize(FontSize),
+    SetInfiniteScroll(bool),
     StepFontSize(bool),
     Settings(desktop_settings::Action),
     TogglePrices(bool),
@@ -620,6 +623,7 @@ struct App {
     owned_relations: OnceCell<OwnedRelations>,
     catalog_facets: OnceCell<HashMap<String, desktop_gallery::CatalogFacets>>,
     set_sort: SetSort,
+    set_page: usize,
     set_query: String,
     set_universe: UniverseFilter,
     unavailable_set_catalogs: HashSet<String>,
@@ -670,6 +674,7 @@ struct App {
     pairing: Option<Arc<receive::Session>>,
     qr: Option<image::Handle>,
     appearance: Appearance,
+    infinite_scroll: bool,
     settings: desktop_settings::Settings,
     system_dark: bool,
 }
@@ -708,6 +713,7 @@ impl App {
         let s = |k| db.as_ref().and_then(|d| d.setting(k).ok().flatten());
         let draft_lang = s("batch-language").unwrap_or_else(|| "en".into());
         let prices_on = s("price-sync").as_deref() == Some("on");
+        let infinite_scroll = s(INFINITE_SCROLL_SETTING).as_deref() != Some("off");
         let appearance = s(APPEARANCE_SETTING)
             .as_deref()
             .map(Appearance::from_setting)
@@ -746,6 +752,7 @@ impl App {
             owned_relations: OnceCell::new(),
             catalog_facets: OnceCell::new(),
             set_sort: SetSort::default(),
+            set_page: PAGE,
             set_query: String::new(),
             set_universe: UniverseFilter::Any,
             unavailable_set_catalogs: HashSet::new(),
@@ -796,6 +803,7 @@ impl App {
             pairing: None,
             qr: None,
             appearance,
+            infinite_scroll,
             settings,
             system_dark,
         };
@@ -1360,15 +1368,15 @@ impl App {
             Message::Deck(action) => return self.update_deck(action),
             Message::SetQuery(value) => {
                 self.set_query = value;
-                return Self::scroll_sets_to_top();
+                return self.restart_set_list();
             }
             Message::SetUniverse(choice) => {
                 self.set_universe = choice.key;
-                return Self::scroll_sets_to_top();
+                return self.restart_set_list();
             }
             Message::SetSort(choice) => {
                 self.set_sort = choice.key;
-                return Self::scroll_sets_to_top();
+                return self.restart_set_list();
             }
             Message::SetCatalogFetched(code, result) => {
                 if self.set_catalog_pending.as_ref() != Some(&code) {
@@ -1784,10 +1792,8 @@ impl App {
                 return self.inspect(id, finish, language, self.view, false);
             }
             Message::StepCard(step) => return self.step_card(step),
-            Message::More => {
-                self.gallery_state_mut(self.view).page += PAGE;
-                return self.load_art();
-            }
+            Message::More(View::Sets, page) => self.extend_set_list(page),
+            Message::More(view, page) => return self.extend_gallery(view, page),
             Message::Art(event) => {
                 self.art.complete(event);
                 return self.load_art();
@@ -1992,6 +1998,19 @@ impl App {
                     } else {
                         self.notice = Some("font-size-save-error");
                     }
+                }
+            }
+            Message::SetInfiniteScroll(enabled) => {
+                if self.db.as_ref().is_some_and(|db| {
+                    db.set_setting(INFINITE_SCROLL_SETTING, if enabled { "on" } else { "off" })
+                        .is_ok()
+                }) {
+                    self.infinite_scroll = enabled;
+                    if self.notice == Some("infinite-scroll-save-error") {
+                        self.notice = None;
+                    }
+                } else {
+                    self.notice = Some("infinite-scroll-save-error");
                 }
             }
             Message::Settings(action) => {
@@ -2646,9 +2665,9 @@ impl App {
         content
             .push(controls)
             .push(self.gallery(
+                view,
                 cells,
                 count,
-                page,
                 active,
                 if deck.is_some() {
                     "deck-empty"
@@ -3401,9 +3420,9 @@ impl App {
                 count,
             ))
             .push(self.gallery(
+                View::Album,
                 cells,
                 count,
-                page,
                 filters.active(),
                 "empty-collection-body",
             ))
@@ -3414,9 +3433,9 @@ impl App {
 
     fn gallery<'a>(
         &'a self,
+        view: View,
         cells: impl Iterator<Item = Element<'a, Message>>,
         count: usize,
-        page: usize,
         active: bool,
         empty_body: &str,
     ) -> Element<'a, Message> {
@@ -3443,15 +3462,35 @@ impl App {
             .into()
         } else {
             let gallery = grid(cells).fluid(218).spacing(15).height(Length::Shrink);
+            let page = self.gallery_state(view).page;
             scrollable(
                 column![gallery]
-                    .push_maybe((count > page).then(|| self.action("more", Message::More)))
+                    .push_maybe(self.pagination_footer(view, page, count))
                     .spacing(15),
             )
             .id(GALLERY_ID)
             .height(Length::Fill)
             .into()
         }
+    }
+
+    fn pagination_footer(
+        &self,
+        view: View,
+        page: usize,
+        total: usize,
+    ) -> Option<Element<'_, Message>> {
+        (total > page).then(|| {
+            if self.infinite_scroll {
+                sensor(space().width(Length::Fill).height(1))
+                    .key((view, page))
+                    .anticipate(LOAD_MORE_DISTANCE)
+                    .on_show(move |_| Message::More(view, page))
+                    .into()
+            } else {
+                self.action("more", Message::More(view, page)).into()
+            }
+        })
     }
 
     fn art_view(
@@ -4331,14 +4370,21 @@ impl App {
         };
         self.settings_section(
             "appearance",
-            row![
-                field("ui-language", ui_language.into()),
-                field("theme-label", appearance.into()),
-                field("font-size", font_size.into()),
+            column![
+                row![
+                    field("ui-language", ui_language.into()),
+                    field("theme-label", appearance.into()),
+                    field("font-size", font_size.into()),
+                ]
+                .spacing(22)
+                .wrap()
+                .vertical_spacing(12),
+                toggler(self.infinite_scroll)
+                    .text_size(self.font.base())
+                    .label(self.l.t("infinite-scroll"))
+                    .on_toggle(Message::SetInfiniteScroll),
             ]
-            .spacing(22)
-            .wrap()
-            .vertical_spacing(12),
+            .spacing(12),
         )
     }
 
@@ -6449,6 +6495,126 @@ mod tests {
     }
 
     #[test]
+    fn sets_page_after_filtering_and_sorting_all_owned_sets() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::{
+            Size,
+            advanced::{renderer::Headless, widget::Tree},
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let mut store = Store::open(&path)?;
+        let fixture = deck_fixture()?;
+        let total = 2 * PAGE + 3;
+        let title = |number| format!("Paper Set {number:02}");
+        for number in 1..=total {
+            let mut catalog = fixture.clone();
+            catalog.code = format!("q{number:02}");
+            catalog.name = title(number);
+            catalog.release_year = Some(1980 + u16::try_from(number)?);
+            let printing = &mut catalog.printings[0];
+            printing.set = catalog.code.clone();
+            printing.id = format!("card-{number}");
+            let batch = Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: vec![Entry {
+                    printing_id: printing.id.clone(),
+                    language: "en".into(),
+                    finish: "nonfoil".into(),
+                    quantity: 1,
+                }],
+            };
+            store.cache_full_set(catalog.clone())?;
+            store.apply(&catalog, &batch)?;
+        }
+
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let redraw = |app: &App, tree: &mut Tree, scroll| {
+            redraw_scrolled(
+                app,
+                &renderer,
+                tree,
+                sets_view::SET_LIST_ID,
+                scroll,
+                Size::new(1080.0, 770.0),
+            )
+        };
+        let titles = |visible: &VisibleText| {
+            let mut items: Vec<_> = (1..=total)
+                .filter_map(|number| {
+                    visible
+                        .0
+                        .get(&title(number))
+                        .map(|bounds| (number, bounds.y))
+                })
+                .collect();
+            items.sort_by(|a, b| a.1.total_cmp(&b.1));
+            items
+                .into_iter()
+                .map(|(number, _)| number)
+                .collect::<Vec<_>>()
+        };
+        let (mut app, _) = App::open_at(path, tmp.path().join("art"), true);
+        let _ = app.update(Message::View(View::Sets));
+        let mut tree = Tree::empty();
+        let (messages, visible) = redraw(&app, &mut tree, 0.0);
+        assert!(messages.is_empty() && !visible.0.contains_key("Load more"));
+        assert_eq!(titles(&visible), (1..=PAGE).collect::<Vec<_>>());
+
+        for end in [2 * PAGE, total] {
+            let (messages, _) = redraw(&app, &mut tree, 10_000.0);
+            let [next] = messages.as_slice() else {
+                anyhow::bail!("expected one request for the next page of sets");
+            };
+            let _ = app.update(next.clone());
+            let _ = app.update(next.clone());
+            let (_, visible) = redraw(&app, &mut tree, 0.0);
+            assert_eq!(titles(&visible), (1..=end).collect::<Vec<_>>());
+        }
+        assert!(redraw(&app, &mut tree, 10_000.0).0.is_empty());
+
+        let _ = app.update(Message::SetUniverse(Choice {
+            key: UniverseFilter::Unknown,
+            label: String::new(),
+        }));
+        assert_eq!(
+            titles(&redraw(&app, &mut Tree::empty(), 0.0).1),
+            (1..=PAGE).collect::<Vec<_>>()
+        );
+        let _ = app.update(Message::SetSort(Choice {
+            key: SetSort::Newest,
+            label: String::new(),
+        }));
+        let (messages, visible) = redraw(&app, &mut Tree::empty(), 10_000.0);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(
+            titles(&visible),
+            (total - PAGE + 1..=total).rev().collect::<Vec<_>>()
+        );
+        for message in messages {
+            let _ = app.update(message);
+        }
+        let _ = app.update(Message::SetQuery("q01".into()));
+        let (messages, visible) = redraw(&app, &mut Tree::empty(), 10_000.0);
+        assert!(messages.is_empty() && !visible.0.contains_key("Load more"));
+        assert_eq!(titles(&visible), [1]);
+
+        let _ = app.update(Message::SetInfiniteScroll(false));
+        let _ = app.update(Message::SetQuery(String::new()));
+        let (messages, visible) = redraw(&app, &mut Tree::empty(), 10_000.0);
+        assert!(messages.is_empty() && visible.0.contains_key("Load more"));
+        assert_eq!(titles(&visible).len(), PAGE);
+        Ok(())
+    }
+
+    #[test]
     fn sets_universe_filter_combines_with_search_and_keeps_mixed_albums_whole() -> anyhow::Result<()>
     {
         let tmp = tempfile::tempdir()?;
@@ -7810,6 +7976,160 @@ mod tests {
         assert_eq!(visible(&app, 1), (2, vec![("en-122".into(), 3)]));
         let _ = app.update(Message::Search("47a".into()));
         assert_eq!(visible(&app, 1), (1, vec![("en-47a".into(), 2)]));
+        Ok(())
+    }
+
+    fn redraw_scrolled(
+        app: &App,
+        renderer: &iced::Renderer,
+        tree: &mut iced::advanced::widget::Tree,
+        id: &'static str,
+        scroll: f32,
+        size: iced::Size,
+    ) -> (Vec<Message>, VisibleText) {
+        use iced::{
+            Event,
+            advanced::{
+                Shell, clipboard,
+                layout::{Layout, Limits},
+                widget::operation::scrollable::{AbsoluteOffset, scroll_by},
+            },
+            mouse, window,
+        };
+
+        let mut view = app.view();
+        tree.diff(view.as_widget());
+        let widget = view.as_widget_mut();
+        let node = widget.layout(tree, renderer, &Limits::new(size, size));
+        let layout = Layout::new(&node);
+        widget.operate(
+            tree,
+            layout,
+            renderer,
+            &mut scroll_by(id.into(), AbsoluteOffset { x: 0.0, y: scroll }),
+        );
+        let mut messages = Vec::new();
+        widget.update(
+            tree,
+            &Event::Window(window::Event::RedrawRequested(Instant::now())),
+            layout,
+            mouse::Cursor::Unavailable,
+            renderer,
+            &mut clipboard::Null,
+            &mut Shell::new(&mut messages),
+            &node.bounds(),
+        );
+        let mut visible = VisibleText::default();
+        widget.operate(tree, layout, renderer, &mut visible);
+        (messages, visible)
+    }
+
+    #[test]
+    fn galleries_load_more_near_the_end_unless_infinite_scroll_is_disabled() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::{
+            Size,
+            advanced::{renderer::Headless, widget::Tree},
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("copies.db");
+        let open = || App::open_at(path.clone(), tmp.path().join("art"), true).0;
+        let card_count = 2 * PAGE + 3;
+        let printings: Vec<_> = (1..=card_count)
+            .map(|number| {
+                serde_json::json!({
+                    "id": format!("card-{number}"), "set": "demo", "number": number.to_string(),
+                    "name": format!("Paper Card {number}"), "lang": "en", "finishes": ["nonfoil"]
+                })
+            })
+            .collect();
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "code": "demo", "name": "Paper Garden", "printings": printings
+        }))?;
+        let mut store = Store::open(&path)?;
+        store.cache_full_set(catalog.clone())?;
+        let deck = store.create_deck("Paper tools")?;
+        store.apply_album_batch_to(
+            &catalog,
+            Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: catalog
+                    .printings
+                    .iter()
+                    .map(|printing| Entry {
+                        printing_id: printing.id.clone(),
+                        language: "en".into(),
+                        finish: "nonfoil".into(),
+                        quantity: 1,
+                    })
+                    .collect(),
+            },
+            Some(decks::DeckTarget::Existing(deck.id)),
+        )?;
+
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let redraw = |app: &App, tree: &mut Tree, scroll: f32, size: Size| {
+            let (messages, visible) =
+                redraw_scrolled(app, &renderer, tree, GALLERY_ID, scroll, size);
+            (messages, visible.0.contains_key("Load more"))
+        };
+        let size = Size::new(1080.0, 770.0);
+        let shown = |app: &App| {
+            app.visible_gallery_rows(app.view, app.gallery_state(app.view).page)
+                .1
+                .len()
+        };
+        let mut app = open();
+        for action in [
+            Message::View(View::Collection),
+            Message::OpenSavedSet(catalog.code),
+            Message::Deck(decks_view::Action::Open(deck.id)),
+        ] {
+            let _ = app.update(action);
+            let mut tree = Tree::empty();
+            assert_eq!(shown(&app), PAGE);
+            let (messages, button) = redraw(&app, &mut tree, 0.0, size);
+            assert!(messages.is_empty() && !button);
+            for expected in [2 * PAGE, card_count] {
+                let (messages, button) = redraw(&app, &mut tree, 10_000.0, size);
+                assert!(!button);
+                let [next] = messages.as_slice() else {
+                    anyhow::bail!("expected one page request from {:?}", app.view);
+                };
+                let _ = app.update(next.clone());
+                let _ = app.update(next.clone());
+                assert_eq!(shown(&app), expected);
+            }
+            assert!(redraw(&app, &mut tree, 10_000.0, size).0.is_empty());
+            let _ = app.update(Message::Search("Paper Card".into()));
+            assert_eq!(shown(&app), PAGE);
+        }
+
+        let tall = Size::new(1080.0, 2500.0);
+        let (messages, button) = redraw(&open(), &mut Tree::empty(), 0.0, tall);
+        assert_eq!(
+            messages.len(),
+            1,
+            "fill a viewport taller than the first page"
+        );
+        assert!(!button);
+
+        let _ = app.update(Message::SetInfiniteScroll(false));
+        let mut app = open();
+        let (messages, button) = redraw(&app, &mut Tree::empty(), 10_000.0, size);
+        assert!(messages.is_empty() && button);
+        assert_eq!(shown(&app), PAGE);
+        let _ = app.update(Message::SetInfiniteScroll(true));
+        let (messages, button) = redraw(&open(), &mut Tree::empty(), 10_000.0, size);
+        assert_eq!(messages.len(), 1);
+        assert!(!button);
         Ok(())
     }
 
@@ -9461,7 +9781,6 @@ mod tests {
         }));
         let _ = app.update(Message::Search("Lantern".into()));
         assert_eq!(visible(&app), ["Lantern"]);
-        let _ = app.update(Message::More);
 
         let renderer = iced::futures::executor::block_on(iced::Renderer::new(
             brand::BODY_FONT,
