@@ -95,6 +95,24 @@ settings = Einstellungen
 settings-subtitle = Wähle die Sprache und das Aussehen der Oberfläche, verwalte Sammlungsdateien und verbinde lokale Werkzeuge.
 ui-language = Oberflächensprache
 ui-language-save-error = Die Oberflächensprache konnte nicht gespeichert werden.
+backup-heading = Sammlungssicherung
+backup-explainer = Speichere deine Exemplare, Decks, Notizen, Fraktionszuordnungen und den Verlauf der hinzugefügten Karten in einer lokalen Datei.
+backup-save = Sicherung speichern …
+backup-open = Sicherung wiederherstellen …
+backup-file-type = Sleeveleaf-Sicherungen
+backup-working = Sicherung wird verarbeitet …
+backup-review =
+    { $file }
+    Exemplare { $copies } · Positionen { $positions } · Decks { $decks } · Notizen { $notes }
+    Eigene Fraktionszuordnungen { $factions } · Positionen mit Datum { $dated } · Verlaufseinträge { $batches }
+backup-replace-warning = Beim Wiederherstellen wird deine gesamte aktuelle Sammlung samt Decks, Notizen, Fraktionszuordnungen und Verlauf ersetzt.
+backup-confirm = Sammlung ersetzen
+backup-saved = Sammlungssicherung gespeichert.
+backup-restored = Sammlung aus der Sicherung wiederhergestellt.
+backup-invalid = Es konnte keine gültige Sleeveleaf-Sicherung gelesen werden. Deine Sammlung bleibt unverändert.
+backup-version-error = Diese Sicherung verwendet eine nicht unterstützte Formatversion. Deine Sammlung bleibt unverändert.
+backup-save-error = Die Sammlungssicherung konnte nicht gespeichert werden.
+backup-restore-error = Die Sicherung konnte nicht wiederhergestellt werden. Deine Sammlung bleibt unverändert.
 csv-heading = Sammlungsdaten
 csv-explainer = Exportiere die gesamte Sammlung oder füge Exemplare aus einer Sleeveleaf-CSV-Datei hinzu. Decks, Notizen, Preise und zwischengespeicherte Kartendetails sind nicht enthalten.
 csv-import = CSV importieren…

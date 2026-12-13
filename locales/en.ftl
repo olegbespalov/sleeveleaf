@@ -95,6 +95,24 @@ settings = Settings
 settings-subtitle = Choose the interface language and appearance, manage collection files, and connect local tools.
 ui-language = Interface language
 ui-language-save-error = Could not save the interface language.
+backup-heading = Collection backup
+backup-explainer = Save your copies, decks, notes, faction overrides, and addition history to a local file.
+backup-save = Save backup…
+backup-open = Restore backup…
+backup-file-type = Sleeveleaf backups
+backup-working = Working with collection backup…
+backup-review =
+    { $file }
+    Copies { $copies } · Positions { $positions } · Decks { $decks } · Notes { $notes }
+    Faction overrides { $factions } · Dated positions { $dated } · Activity batches { $batches }
+backup-replace-warning = Restoring this backup replaces your entire current collection, including its decks, notes, overrides, and activity.
+backup-confirm = Replace collection
+backup-saved = Collection backup saved.
+backup-restored = Collection restored from backup.
+backup-invalid = Could not read a valid Sleeveleaf backup. Your collection is unchanged.
+backup-version-error = This backup uses an unsupported format version. Your collection is unchanged.
+backup-save-error = Could not save the collection backup.
+backup-restore-error = Could not restore the backup. Your collection is unchanged.
 csv-heading = Collection data
 csv-explainer = Export the entire inventory or add copies from a Sleeveleaf CSV file. Decks, notes, prices, and cached card details are not included.
 csv-import = Import CSV…

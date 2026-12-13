@@ -2061,18 +2061,21 @@ impl App {
                 }
             }
             Message::Settings(action) => {
-                let imported = matches!(
+                let collection_changed = matches!(
                     action,
                     desktop_settings::Action::TransferDone(
                         desktop_settings::Direction::Import,
                         Ok(Some(_))
+                    ) | desktop_settings::Action::BackupDone(
+                        desktop_settings::Direction::Import,
+                        Ok(Some(()))
                     )
                 );
                 let task = self
                     .settings
                     .update(action, &self.l, self.db.as_ref(), &self.db_path)
                     .map(Message::Settings);
-                if imported && self.reload_inventory() {
+                if collection_changed && self.reload_inventory() {
                     return Task::batch([task, self.load_art(), self.backfill_set_catalogs()]);
                 }
                 return task;
@@ -4552,6 +4555,12 @@ impl App {
         let body = column![
             self.font.text(self.l.t("settings-subtitle")),
             self.appearance_settings(),
+            self.settings_section(
+                "backup-heading",
+                self.settings
+                    .backup_view(&self.l, self.font, available)
+                    .map(Message::Settings)
+            ),
             self.settings_section(
                 "csv-heading",
                 self.settings

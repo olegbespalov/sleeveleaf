@@ -10,5 +10,6 @@
 *.jks
 *.keystore
 *.sqlite3*
+*.sleeveleaf-backup
 .env
 .DS_Store

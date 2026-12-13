@@ -199,6 +199,24 @@ set. Refresh fills gaps and asks before replacing details that changed. It
 doesn’t alter your copies or custom factions. Sleeveleaf can also fill some
 missing catalog details for owned cards when it starts.
 
+## Back up or restore your collection
+
+Open **Settings → Collection backup → Save backup** to create a
+`.sleeveleaf-backup` file. Keep that file somewhere you can access if you
+move to another computer or lose the original collection.
+
+The backup includes all owned printings, languages, finishes, and quantities,
+including manual entries. It also includes decks and their memberships, card
+notes, faction overrides, recorded addition dates, Activity, and saved card
+details for offline use. App preferences, MCP credentials, cached images, and
+price downloads stay on the original device.
+
+On the destination computer, open **Restore backup**, choose the backup file,
+and review the counts. **Replace collection** restores the whole backup in one
+operation. If restore fails, the current collection stays intact. If you want
+to keep a copy of the current collection, save a separate backup before
+replacing it. Both operations work offline.
+
 ## Transfer your inventory as CSV
 
 Use **Settings → Collection data** to export or import a UTF-8, comma-separated

@@ -66,6 +66,7 @@ collection. Click the artwork to enlarge it and press **Esc** to return.
 
 Go to **Settings → Appearance** to change the language, text size, or theme.
 See the [collection guide](docs/collection.md) for filters, notes,
+[local backup and restore](docs/collection.md#back-up-or-restore-your-collection),
 [CSV import and export](docs/collection.md#transfer-your-inventory-as-csv),
 and [optional prices](docs/collection.md#how-price-estimates-work).
 

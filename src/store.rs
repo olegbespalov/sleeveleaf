@@ -19,6 +19,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 pub mod activity;
+pub mod backup;
 mod schema;
 
 use activity::{AdditionSource, Recorder};
