@@ -224,13 +224,12 @@ pub(crate) fn attach(
     printing: &str,
     language: &str,
     finish: &str,
-) -> Result<()> {
-    db.execute(
+) -> Result<bool> {
+    Ok(db.execute(
         "INSERT INTO deck_members(deck_id,printing_id,language,finish) VALUES(?,?,?,?)
          ON CONFLICT(deck_id,printing_id,language,finish) DO NOTHING",
         params![id.to_string(), printing, language, finish],
-    )?;
-    Ok(())
+    )? != 0)
 }
 
 fn require_deck(db: &Connection, id: &str) -> Result<()> {

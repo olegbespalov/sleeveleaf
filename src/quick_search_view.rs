@@ -16,10 +16,11 @@ use uuid::Uuid;
 const INPUT: &str = "quick-search-input";
 const RESULTS: &str = "quick-search-results";
 const LIMIT: usize = 8;
-const SECTIONS: [(&str, View); 5] = [
+const SECTIONS: [(&str, View); 6] = [
     ("collection", View::Collection),
     ("sets", View::Sets),
     ("decks", View::Decks),
+    ("activity", View::Activity),
     ("settings", View::Settings),
     ("about", View::About),
 ];

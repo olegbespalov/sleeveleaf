@@ -18,7 +18,10 @@ use std::path::Path;
 use std::time::Duration;
 use uuid::Uuid;
 
+pub mod activity;
 mod schema;
+
+use activity::{AdditionSource, Recorder};
 
 pub const MAX_QUANTITY: u32 = 1_000_000;
 pub const MAX_BATCH: usize = 1000;
@@ -37,7 +40,7 @@ pub enum Receipt {
     Duplicate,
 }
 
-pub struct Store(Connection);
+pub struct Store(Connection, AdditionSource);
 
 #[derive(Clone, Debug)]
 pub(crate) struct ManualAddition {
@@ -91,7 +94,7 @@ impl ProductPrices {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct PriceTotals {
     cents: u128,
     priced: u64,
@@ -101,6 +104,15 @@ pub struct PriceTotals {
 impl PriceTotals {
     pub(crate) fn estimated_cents(&self) -> Option<u128> {
         (self.priced > 0).then_some(self.cents)
+    }
+
+    fn add_copies(&mut self, quantity: u32, unit_cents: Option<i64>) {
+        let quantity = u64::from(quantity);
+        self.total += quantity;
+        if let Some(unit) = unit_cents.and_then(|cents| u128::try_from(cents).ok()) {
+            self.cents += unit * u128::from(quantity);
+            self.priced += quantity;
+        }
     }
 }
 
@@ -126,15 +138,10 @@ impl SavedPrices {
     }
 
     fn tally(&self, totals: &mut PriceTotals, copy: &Entry, printing: Option<&Printing>) {
-        let quantity = u64::from(copy.quantity);
-        totals.total += quantity;
-        if let Some(unit) = printing
-            .and_then(|p| self.finish_cents(p, &copy.finish))
-            .and_then(|cents| u128::try_from(cents).ok())
-        {
-            totals.cents += unit * u128::from(quantity);
-            totals.priced += quantity;
-        }
+        totals.add_copies(
+            copy.quantity,
+            printing.and_then(|p| self.finish_cents(p, &copy.finish)),
+        );
     }
 
     pub fn total<'a>(
@@ -416,7 +423,7 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let mut c = Self::connect(path, OpenFlags::default())?;
         schema::initialize(&mut c)?;
-        Ok(Self(c))
+        Ok(Self(c, AdditionSource::Desktop))
     }
 
     pub fn open_existing(path: &Path, write: bool) -> Result<Self> {
@@ -425,10 +432,16 @@ impl Store {
         } else {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         };
-        Ok(Self(Self::connect(
-            path,
-            mode | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?))
+        let mut connection = Self::connect(path, mode | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        if write {
+            schema::initialize(&mut connection)?;
+        }
+        Ok(Self(connection, AdditionSource::Desktop))
+    }
+
+    pub(crate) fn with_addition_source(mut self, source: AdditionSource) -> Self {
+        self.1 = source;
+        self
     }
 
     fn connect(path: &Path, flags: OpenFlags) -> Result<Connection> {
@@ -713,7 +726,14 @@ impl Store {
             set: p.set.clone(),
             entries: vec![entry],
         };
-        let receipt = Self::write_batch(&tx, &set.catalog, Cow::Borrowed(&batch), deck, false)?;
+        let receipt = Self::write_batch(
+            &tx,
+            &set.catalog,
+            Cow::Borrowed(&batch),
+            deck,
+            false,
+            self.1,
+        )?;
         if changed {
             Self::write_set(&tx, &set.catalog, set.complete)?;
         }
@@ -768,16 +788,18 @@ impl Store {
             return Ok(Receipt::Duplicate);
         }
         let deck = deck.map(|target| target.resolve(&tx)).transpose()?;
+        let activity = Recorder::start(&tx, self.1)?;
         let mut sets = HashMap::new();
         for (index, row) in rows.iter().enumerate() {
             Self::prepare_manual_card(row)
-                .and_then(|row| Self::write_manual_row(&tx, &mut sets, row, None, deck))
+                .and_then(|row| Self::write_manual_row(&activity, &mut sets, row, None, deck))
                 .with_context(|| format!("manual row {}", index + 1))?;
         }
         for saved in sets.values() {
             Self::write_set(&tx, &saved.catalog, saved.complete)?;
         }
         Self::record_receipt(&tx, &id, &hash)?;
+        activity.finish()?;
         tx.commit()?;
         Ok(Receipt::Added)
     }
@@ -792,21 +814,28 @@ impl Store {
         if Self::has_receipt(&tx, &id, &hash)? {
             return Ok(Receipt::Duplicate);
         }
+        let source = if self.1 == AdditionSource::Mcp {
+            AdditionSource::McpCsv
+        } else {
+            AdditionSource::Csv
+        };
+        let activity = Recorder::start(&tx, source)?;
         let mut sets = HashMap::new();
         for row in csv.rows() {
-            Self::write_manual_row(&tx, &mut sets, row.addition.clone(), row.id, None)
+            Self::write_manual_row(&activity, &mut sets, row.addition.clone(), row.id, None)
                 .with_context(|| CsvError::Row(row.line))?;
         }
         for saved in sets.values() {
             Self::write_set(&tx, &saved.catalog, saved.complete)?;
         }
         Self::record_receipt(&tx, &id, &hash)?;
+        activity.finish()?;
         tx.commit()?;
         Ok(Receipt::Added)
     }
 
     fn write_manual_row(
-        tx: &rusqlite::Transaction<'_>,
+        activity: &Recorder<'_>,
         sets: &mut HashMap<String, SavedSet>,
         addition: ManualAddition,
         exact: Option<Uuid>,
@@ -818,15 +847,16 @@ impl Store {
             set_name,
         } = addition;
         if let std::collections::hash_map::Entry::Vacant(slot) = sets.entry(printing.set.clone()) {
-            let saved = Self::read_set(tx, &printing.set)?.unwrap_or_else(|| SavedSet {
-                catalog: Catalog {
-                    code: printing.set.clone(),
-                    name: String::new(),
-                    release_year: None,
-                    printings: vec![],
-                },
-                complete: false,
-            });
+            let saved =
+                Self::read_set(activity.connection(), &printing.set)?.unwrap_or_else(|| SavedSet {
+                    catalog: Catalog {
+                        code: printing.set.clone(),
+                        name: String::new(),
+                        release_year: None,
+                        printings: vec![],
+                    },
+                    complete: false,
+                });
             slot.insert(saved);
         }
         let saved = sets
@@ -887,7 +917,7 @@ impl Store {
                 saved.catalog.printings.push(printing);
             }
         }
-        Self::write_entry(tx, &entry, deck)
+        Self::write_entry(activity, &entry, deck)
     }
 
     pub(crate) fn prepare_manual_card(row: &ManualCard) -> Result<ManualAddition> {
@@ -1325,24 +1355,23 @@ impl Store {
     }
 
     pub fn adjust_quantity(&mut self, entry: &Entry, increase: bool) -> Result<()> {
+        // Use the current row so a concurrent addition cannot be overwritten
+        // by a quantity cached in the desktop.
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let key = params![entry.printing_id, entry.language, entry.finish];
         if increase {
-            self.0.execute(
-                "UPDATE inventory SET quantity=quantity+1
-                 WHERE printing_id=? AND language=? AND finish=? AND quantity<?",
-                params![
-                    entry.printing_id,
-                    entry.language,
-                    entry.finish,
-                    MAX_QUANTITY
-                ],
-            )?;
+            if tx.query_row(
+                "SELECT quantity<?4 FROM inventory WHERE printing_id=?1 AND language=?2 AND finish=?3",
+                params![entry.printing_id, entry.language, entry.finish, MAX_QUANTITY],
+                |row| row.get::<_, bool>(0),
+            ).optional()? == Some(true) {
+                let activity = Recorder::start(&tx, self.1)?;
+                Self::write_entry(&activity, &Entry { quantity: 1, ..entry.clone() }, None)?;
+                activity.finish()?;
+            }
         } else {
-            // Read the current quantity in SQLite so an agent's concurrent
-            // addition cannot be overwritten by the desktop's cached row.
-            let tx = self
-                .0
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let removed = tx.execute(
                 "DELETE FROM inventory WHERE printing_id=? AND language=? AND finish=? AND quantity=1",
                 key,
@@ -1354,8 +1383,8 @@ impl Store {
                     key,
                 )?;
             }
-            tx.commit()?;
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1398,12 +1427,13 @@ impl Store {
             return Ok(None);
         }
         let deck = deck.map(|target| target.resolve(&tx)).transpose()?;
+        let activity = Recorder::start(&tx, self.1)?;
         for position in positions {
-            Self::write_entry(&tx, position, deck)?;
+            Self::write_entry(&activity, position, deck)?;
         }
         let mut sets = HashMap::new();
         for (index, row) in manual.into_iter().enumerate() {
-            Self::write_manual_row(&tx, &mut sets, row, None, deck)
+            Self::write_manual_row(&activity, &mut sets, row, None, deck)
                 .with_context(|| format!("manual row {}", index + 1))?;
         }
         for saved in sets.values() {
@@ -1418,6 +1448,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         drop(query);
         Self::record_receipt(&tx, &id, hash)?;
+        activity.finish()?;
         tx.commit()?;
         Ok(Some(totals))
     }
@@ -1463,7 +1494,7 @@ impl Store {
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let receipt = Self::write_batch(&tx, catalog, batch, deck, localize)?;
+        let receipt = Self::write_batch(&tx, catalog, batch, deck, localize, self.1)?;
         tx.commit()?;
         Ok(receipt)
     }
@@ -1474,6 +1505,7 @@ impl Store {
         mut batch: Cow<'_, Batch>,
         deck: Option<DeckTarget<'_>>,
         localize: bool,
+        source: AdditionSource,
     ) -> Result<Receipt> {
         ensure!(
             batch.set == catalog.code
@@ -1514,14 +1546,16 @@ impl Store {
             return Ok(Receipt::Duplicate);
         }
         let deck = deck.map(|target| target.resolve(tx)).transpose()?;
+        let activity = Recorder::start(tx, source)?;
         for item in &batch.entries {
             let p = catalog
                 .printing(&item.printing_id)
                 .context("unknown printing")?;
             ensure!(p.finishes.contains(&item.finish), "finish not available");
-            Self::write_entry(tx, item, deck)?;
+            Self::write_entry(&activity, item, deck)?;
         }
         Self::record_receipt(tx, &id, &submitted)?;
+        activity.finish()?;
         Ok(Receipt::Added)
     }
 
@@ -1556,19 +1590,28 @@ impl Store {
         Ok(())
     }
 
-    fn write_entry(conn: &Connection, item: &Entry, deck: Option<Uuid>) -> Result<()> {
+    fn write_entry(activity: &Recorder<'_>, item: &Entry, deck: Option<Uuid>) -> Result<()> {
         let language = language_key(&item.language).context("invalid language")?;
         ensure!(
             (1..=MAX_QUANTITY).contains(&item.quantity),
             "invalid quantity"
         );
-        conn.execute(
+        let conn = activity.connection();
+        activity.record_before(item, &language)?;
+        conn.prepare_cached(
             "INSERT INTO inventory VALUES(?,?,?,?) ON CONFLICT(printing_id,language,finish)
              DO UPDATE SET quantity=inventory.quantity+excluded.quantity",
-            params![item.printing_id, language, item.finish, item.quantity],
-        )?;
-        if let Some(deck) = deck {
-            decks::attach(conn, deck, &item.printing_id, &language, &item.finish)?;
+        )?
+        .execute(params![
+            item.printing_id,
+            language,
+            item.finish,
+            item.quantity
+        ])?;
+        if let Some(deck) = deck
+            && decks::attach(conn, deck, &item.printing_id, &language, &item.finish)?
+        {
+            activity.record_deck(item, &language, deck)?;
         }
         Ok(())
     }

@@ -16,7 +16,7 @@ use crate::{
     quick_search::{CardKey, Query},
     relations::{OwnedRelations, other_variants, owned_variants},
     sources::{self, CardMatch, PrintingPage},
-    store::{MAX_BATCH, Receipt, SavedPrices, Store},
+    store::{MAX_BATCH, Receipt, SavedPrices, Store, activity::AdditionSource},
     universe::{self, Universe, UniverseFilter},
 };
 use anyhow::{Context, Result, ensure};
@@ -771,7 +771,7 @@ impl Mcp {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            operation(&mut Store::open(&path)?)
+            operation(&mut Store::open(&path)?.with_addition_source(AdditionSource::Mcp))
         })
         .await?
     }
@@ -794,7 +794,9 @@ impl Mcp {
         let path = self.db.clone();
         let result = tokio::task::spawn_blocking(move || {
             ensure!(path.try_exists()?, NO_SET);
-            operation(&mut Store::open_existing(&path, write)?)
+            operation(
+                &mut Store::open_existing(&path, write)?.with_addition_source(AdditionSource::Mcp),
+            )
         })
         .await;
         match result {
@@ -1378,6 +1380,84 @@ mod tests {
                     .with_context(|| format!("{name} description"))?;
                 assert!(description.contains(guidance), "{name}: {description}");
             }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn successful_mcp_additions_each_appear_once_in_desktop_activity() -> Result<()> {
+        protocol(async |mut client, path| {
+            let store = Store::open(&path)?;
+            let mut writer = Store::open(&path)?;
+            writer.cache_full_set(fixture::catalog())?;
+            let printing = json!({
+                "printing_id": "en-122", "language": "en", "finish": "nonfoil", "quantity": 2
+            });
+            let manual = json!({
+                "name": "Paper Fox", "language": "fr", "finish": "foil", "quantity": 1
+            });
+            let numbered = json!({
+                "set": "demo", "collector_number": "47a", "language": "de",
+                "finish": "foil", "quantity": 4
+            });
+            let preview = client.call("add_cards_by_number", json!({
+                "preview": true, "entries": [numbered.clone()], "manual_entries": [manual.clone()]
+            })).await?;
+            assert_eq!(preview["structuredContent"]["status"], "preview");
+            assert!(store.inventory_activity(10)?.is_empty());
+
+            let calls = [
+                (
+                    "add_printing",
+                    json!({"batch_id": Uuid::new_v4(), "set": "demo", "entry": printing.clone()}),
+                ),
+                (
+                    "add_cards",
+                    json!({"batch_id": Uuid::new_v4(), "set": "demo", "entries": [printing]}),
+                ),
+                (
+                    "add_manual_cards",
+                    json!({"batch_id": Uuid::new_v4(), "entries": [manual.clone()]}),
+                ),
+                (
+                    "add_cards_by_number",
+                    json!({
+                        "batch_id": Uuid::new_v4(), "entries": [numbered], "manual_entries": [manual]
+                    }),
+                ),
+                (
+                    "import_collection_csv",
+                    json!({
+                        "batch_id": Uuid::new_v4(), "csv": "name,language,finish,quantity\nExample,en,foil,3\n"
+                    }),
+                ),
+            ];
+            for (tool, args) in calls {
+                let saved = client.call(tool, args.clone()).await?;
+                assert_eq!(
+                    saved["structuredContent"]["status"], "added",
+                    "{tool}: {saved}"
+                );
+                let retried = client.call(tool, args).await?;
+                assert_eq!(
+                    retried["structuredContent"]["status"], "duplicate",
+                    "{tool}: {retried}"
+                );
+            }
+            let history = store.inventory_activity(10)?;
+            assert_eq!(
+                history
+                    .iter()
+                    .map(|b| (b.source, b.positions, b.copies))
+                    .collect::<Vec<_>>(),
+                [
+                    (AdditionSource::McpCsv, 1, 3),
+                    (AdditionSource::Mcp, 2, 5),
+                    (AdditionSource::Mcp, 1, 1),
+                    (AdditionSource::Mcp, 1, 2),
+                    (AdditionSource::Mcp, 1, 2),
+                ]
+            );
             Ok(())
         })
     }

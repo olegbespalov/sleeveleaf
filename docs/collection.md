@@ -18,6 +18,24 @@ printing** to pick another language or printing. The review screen uses a
 **Foil** switch when the printing has both nonfoil and foil, and an explicit
 finish choice when Etched is available.
 
+## Review or undo a recent addition
+
+Open **Activity** to see recent batches with their local time and source,
+including desktop entry, CSV imports, Android scans, and MCP additions.
+Open a batch to see which printings, languages, and finishes it added, and
+how many copies of each. Activity shows the estimated value of each batch
+and each position. For multiple copies of a position, it also shows the
+price per copy. Estimates use the latest saved prices for the selected source
+and count the copies recorded in the batch, including any you later removed.
+If prices are missing, the batch total shows how many copies it covers.
+History starts when you upgrade to a version with Activity.
+
+Open the latest active batch and choose **Preview undo** to see how many
+copies will remain. **Undo this batch** removes the added copies and any
+deck links that batch created. If another batch has been added or one of the
+affected positions has since had its quantity or deck links edited, Sleeveleaf
+leaves the entire batch in place. Undone batches remain visible in Activity.
+
 ## Find the copies you own
 
 Choose **Any set** to narrow the collection to one set or to cards with no set

@@ -2,7 +2,7 @@ use crate::{catalog::Catalog, decks};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
     if is_current(connection)? {
@@ -11,7 +11,8 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
 
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // Another desktop or MCP writer may have upgraded while we waited.
-    if !is_current(&tx)? {
+    let version = version(&tx)?;
+    if version != VERSION {
         tx.execute_batch(&format!(
             r#"
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -62,7 +63,10 @@ END;
 "#,
             decks = decks::SCHEMA
         ))?;
-        migrate_single_set(&tx)?;
+        if version < 2 {
+            migrate_single_set(&tx)?;
+        }
+        tx.execute_batch(super::activity::SCHEMA)?;
         tx.pragma_update(None, "user_version", VERSION)?;
     }
     tx.commit()?;
@@ -70,12 +74,16 @@ END;
 }
 
 fn is_current(connection: &Connection) -> Result<bool> {
+    Ok(version(connection)? == VERSION)
+}
+
+fn version(connection: &Connection) -> Result<u32> {
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     ensure!(
         version <= VERSION,
         "collection was created by a newer version"
     );
-    Ok(version == VERSION)
+    Ok(version)
 }
 
 fn migrate_single_set(tx: &Transaction<'_>) -> Result<()> {

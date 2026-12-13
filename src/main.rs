@@ -1,4 +1,5 @@
 mod about_view;
+mod activity_view;
 mod badge_picker;
 mod brand;
 mod card_art;
@@ -141,6 +142,7 @@ fn main() -> anyhow::Result<()> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Collection,
+    Activity,
     FindCard,
     Manual,
     Sets,
@@ -482,6 +484,7 @@ enum Message {
     Card(card_search::Action),
     Manual(card_search::ManualAction),
     QuickSearch(quick_search_view::Action),
+    Activity(activity_view::Action),
     Deck(decks_view::Action),
     SetQuery(String),
     SetUniverse(Choice<UniverseFilter>),
@@ -567,6 +570,7 @@ impl std::fmt::Debug for View {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Collection => "Collection",
+            Self::Activity => "Activity",
             Self::FindCard => "FindCard",
             Self::Manual => "Manual",
             Self::Sets => "Sets",
@@ -635,6 +639,7 @@ struct App {
     set_catalog_retry_at: Option<Instant>,
     card_search: card_search::CardSearch,
     quick_search: quick_search_view::Palette,
+    activity: activity_view::Activity,
     manual_card: card_search::ManualDraft,
     manual_back: View,
     copies: Vec<Entry>,
@@ -766,6 +771,7 @@ impl App {
             set_catalog_retry_at: None,
             card_search: card_search::CardSearch::default(),
             quick_search: quick_search_view::Palette::default(),
+            activity: activity_view::Activity::default(),
             manual_card: card_search::ManualDraft::default(),
             manual_back: View::Collection,
             copies: vec![],
@@ -986,6 +992,9 @@ impl App {
         self.update_album_summary();
         self.deck_after_reload();
         self.rebuild_quick_search();
+        if self.view == View::Activity {
+            self.refresh_activity();
+        }
         true
     }
 
@@ -1146,6 +1155,9 @@ impl App {
 
     fn replace_prices(&mut self, prices: SavedPrices) {
         self.prices = prices;
+        if self.view == View::Activity {
+            self.refresh_activity();
+        }
         for view in [View::Collection, View::Album, View::Deck] {
             let gallery = self.gallery_state_mut(view);
             if gallery.sort.by_price() {
@@ -1380,6 +1392,7 @@ impl App {
                 return Task::batch([focus, link]);
             }
             Message::Card(action) => return self.update_card_search(action),
+            Message::Activity(action) => return self.update_activity(action),
             Message::QuickSearch(action) => {
                 if matches!(action, quick_search_view::Action::Toggle) {
                     self.card_properties = None;
@@ -1585,6 +1598,12 @@ impl App {
                 self.notice = None;
                 if view != View::Details {
                     self.detail_panel = DetailPanel::Closed;
+                }
+                if view == View::Activity {
+                    if previous != View::Activity {
+                        self.activity = activity_view::Activity::default();
+                    }
+                    self.refresh_activity();
                 }
                 if view == View::Manual {
                     self.manual_back = if previous == View::FindCard {
@@ -2438,6 +2457,7 @@ impl App {
             View::FindCard | View::Manual if self.adding_from_deck() => View::Decks,
             View::About | View::AboutLicenses => View::About,
             View::Settings => View::Settings,
+            View::Activity => View::Activity,
             _ => View::Collection,
         }
     }
@@ -2521,6 +2541,7 @@ impl App {
             self.nav_tab("collection", View::Collection, active),
             self.nav_tab("sets", View::Sets, active),
             self.nav_tab("decks", View::Decks, active),
+            self.nav_tab("activity", View::Activity, active),
             self.nav_tab("settings", View::Settings, active),
             self.nav_tab("about", View::About, active),
             self.theme_button(),
@@ -2550,6 +2571,7 @@ impl App {
         }
         let body = match self.view {
             View::Collection => self.collection(),
+            View::Activity => self.activity_view(),
             View::FindCard => self.card_search_view(false),
             View::Manual => self.manual_card_view(),
             View::Sets => self.sets_view(),
@@ -2570,12 +2592,11 @@ impl App {
             View::Pair => self.pair_view(),
             View::Details => self.details(),
         };
-        let notice = self.notice.map(|k| {
-            container(self.font.at(14.0, self.l.t(k)))
-                .style(container::rounded_box)
-                .padding([9, 12])
-                .width(Length::Fill)
-        });
+        let notice = if self.view == View::Activity {
+            None
+        } else {
+            self.notice_banner()
+        };
         let content = column![self.header(), body]
             .push_maybe(notice)
             .spacing(17)
@@ -2590,6 +2611,16 @@ impl App {
             .center_x(Length::Fill)
             .height(Length::Fill)
             .into()
+    }
+
+    fn notice_banner(&self) -> Option<Element<'_, Message>> {
+        self.notice.map(|key| {
+            container(self.font.at(14.0, self.l.t(key)))
+                .style(container::rounded_box)
+                .padding([9, 12])
+                .width(Length::Fill)
+                .into()
+        })
     }
 
     fn welcome(&self) -> Element<'_, Message> {
@@ -4797,7 +4828,8 @@ impl App {
             && p.finishes.contains(&self.detail_finish)
     }
 
-    fn price_label(&self, cents: i64) -> String {
+    fn price_label(&self, cents: impl Into<i128>) -> String {
+        let cents = cents.into();
         let amount = format!(
             "{}{}{:02}",
             cents / 100,
@@ -9777,6 +9809,200 @@ mod tests {
         }
         assert_eq!(messages.len(), 1, "clicking {label} should emit one action");
         messages.pop().context("summary button click")
+    }
+
+    fn activity_labels(app: &App, renderer: &iced::Renderer) -> HashSet<String> {
+        use iced::{
+            Size,
+            advanced::{
+                layout::{Layout, Limits},
+                widget::Tree,
+            },
+        };
+
+        let mut view = app.view();
+        let mut tree = Tree::new(view.as_widget());
+        let widget = view.as_widget_mut();
+        let size = Size::new(1080., 770.);
+        let node = widget.layout(&mut tree, renderer, &Limits::new(size, size));
+        let mut visible = VisibleText::default();
+        widget.operate(&mut tree, Layout::new(&node), renderer, &mut visible);
+        visible
+            .0
+            .into_keys()
+            .map(|text| text.replace(['\u{2068}', '\u{2069}'], ""))
+            .collect()
+    }
+
+    #[test]
+    fn activity_estimates_use_saved_finish_prices_and_all_added_copies() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::advanced::renderer::Headless;
+        use sources::Quote;
+
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("collection.sqlite3");
+        let mut db = Store::open(&path)?;
+        let mut catalog = deck_fixture()?;
+        let template = catalog.printings[0].clone();
+        catalog.printings = (0..=40)
+            .map(|index| Printing {
+                id: format!("demo-{index:02}"),
+                number: index.to_string(),
+                marketplace_id: match index {
+                    0 => Some(1),
+                    40 => Some(2),
+                    _ => None,
+                },
+                ..template.clone()
+            })
+            .collect();
+        db.cache_full_set(catalog.clone())?;
+        let entries: Vec<_> = catalog
+            .printings
+            .iter()
+            .enumerate()
+            .map(|(index, printing)| Entry {
+                printing_id: printing.id.clone(),
+                language: "en".into(),
+                finish: if index == 0 { "foil" } else { "nonfoil" }.into(),
+                quantity: match index {
+                    0 => 3,
+                    40 => 2,
+                    _ => 1,
+                },
+            })
+            .collect();
+        for entries in [
+            vec![Entry {
+                quantity: 7,
+                ..entries[0].clone()
+            }],
+            entries,
+        ] {
+            db.apply(
+                &catalog,
+                &Batch {
+                    id: uuid::Uuid::new_v4(),
+                    set: catalog.code.clone(),
+                    entries,
+                },
+            )?;
+        }
+        db.save_prices(&PriceSnapshot {
+            date: "2026-01-01".into(),
+            quotes: [(1, "foil", 250), (1, "nonfoil", 900), (2, "nonfoil", 125)]
+                .map(|(id, finish, cents)| Quote { id, finish, cents })
+                .to_vec(),
+        })?;
+        let (mut app, _) = App::open_at(path, temp.path().join("art"), true);
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let click = |app: &mut App, label| -> anyhow::Result<()> {
+            let _ = app.update(click_summary_label(app, &renderer, label)?);
+            Ok(())
+        };
+        let batch_value = "Saved estimate €10.00 · 5 of 44 copies priced";
+
+        click(&mut app, "Activity")?;
+        assert!(activity_labels(&app, &renderer).contains(batch_value));
+        click(&mut app, "44 copies")?;
+        let labels = activity_labels(&app, &renderer);
+        for expected in [batch_value, "≈€7.50", "€2.50 per copy", "No saved price"] {
+            assert!(labels.contains(expected), "missing {expected}");
+        }
+        assert!(!labels.contains("€1.25 per copy"));
+        click(&mut app, "Next page")?;
+        let labels = activity_labels(&app, &renderer);
+        for expected in [batch_value, "≈€2.50", "€1.25 per copy"] {
+            assert!(labels.contains(expected), "missing {expected}");
+        }
+
+        let _ = app.update(Message::SetPriceSource(PriceSource::Scryfall));
+        let labels = activity_labels(&app, &renderer);
+        assert!(labels.contains("No saved prices"));
+        assert!(labels.contains("No saved price"));
+        assert!(!labels.contains(batch_value));
+        let _ = app.update(Message::SetPriceSource(PriceSource::Cardmarket));
+        click(&mut app, "Preview undo")?;
+        click(&mut app, "Undo this batch")?;
+        assert!(activity_labels(&app, &renderer).contains(batch_value));
+        Ok(())
+    }
+
+    #[test]
+    fn activity_previews_saved_variants_before_undoing_and_refreshes_the_collection()
+    -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iced::advanced::renderer::Headless;
+
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("collection.sqlite3");
+        let mut writer = Store::open(&path)?;
+        let catalog = deck_fixture()?;
+        writer.cache_full_set(catalog.clone())?;
+        let copies = Entry {
+            printing_id: "en-47a".into(),
+            language: "de".into(),
+            finish: "foil".into(),
+            quantity: 3,
+        };
+        writer.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: vec![Entry {
+                    quantity: 1,
+                    ..copies.clone()
+                }],
+            },
+        )?;
+        let (mut app, _) = App::open_at(path, temp.path().join("art"), true);
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            brand::BODY_FONT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .context("headless renderer")?;
+        let labels = |app: &App| activity_labels(app, &renderer);
+        let click = |app: &mut App, label| -> anyhow::Result<()> {
+            let action = click_summary_label(app, &renderer, label)?;
+            let _ = app.update(action);
+            Ok(())
+        };
+
+        click(&mut app, "Activity")?;
+        writer.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: vec![copies.clone()],
+            },
+        )?;
+        let _ = app.update(Message::CheckInventory);
+        click(&mut app, "3 copies")?;
+        assert!(labels(&app).contains("DEMO · #47a · German · Foil"));
+        assert!(labels(&app).contains("+3"));
+        click(&mut app, "Preview undo")?;
+        assert!(labels(&app).contains("4 → 1"));
+        assert!(labels(&app).contains("Undo this batch"));
+        assert_eq!(writer.copies()?[0].quantity, 4);
+        click(&mut app, "Back")?;
+        assert!(labels(&app).contains("+3"));
+        assert_eq!(writer.copies()?[0].quantity, 4);
+        click(&mut app, "Preview undo")?;
+        click(&mut app, "Undo this batch")?;
+        assert!(labels(&app).contains("Undone"));
+        assert!(labels(&app).contains("Batch undone."));
+        assert_eq!(app.copies[0].quantity, 1);
+        assert_eq!(writer.copies()?[0].quantity, 1);
+        Ok(())
     }
 
     #[test]

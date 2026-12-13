@@ -1,6 +1,6 @@
 use crate::{
     catalog::{Batch, Catalog},
-    store::{Receipt, Store},
+    store::{Receipt, Store, activity::AdditionSource},
 };
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -244,6 +244,7 @@ async fn submit_batch(
     let task = tokio::task::spawn_blocking(move || -> Result<Receipt> {
         Store::open(&state.db)
             .context("open receiving database")?
+            .with_addition_source(AdditionSource::Android)
             .apply(&state.catalog, &batch)
     });
     match task.await {
@@ -274,6 +275,60 @@ mod tests {
     use super::*;
     use crate::catalog::{Entry, ManualCard, PartKind, RelatedPart, fixture};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn undoing_an_android_batch_keeps_its_retry_acknowledgement() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let db = temp.path().join("collection.sqlite3");
+        let catalog = fixture::catalog();
+        let mut store = Store::open(&db)?;
+        store.cache_full_set(catalog.clone())?;
+        let batch = Batch {
+            id: uuid::Uuid::new_v4(),
+            set: catalog.code.clone(),
+            entries: vec![Entry {
+                printing_id: "ja-47a".into(),
+                language: "ja".into(),
+                finish: "foil".into(),
+                quantity: 3,
+            }],
+        };
+        let receiver = Receiver {
+            catalog: Arc::new(catalog),
+            db,
+            token: Arc::from("test-token"),
+            changed: Arc::new(AtomicBool::new(false)),
+            expires: Instant::now() + TIMEOUT,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer test-token".parse()?);
+        let send = || async {
+            submit_batch(
+                State(receiver.clone()),
+                headers.clone(),
+                Json(batch.clone()),
+            )
+            .await
+            .map_err(|status| anyhow::anyhow!("unexpected scanner response: {status}"))
+        };
+
+        assert!(!send().await?.0.duplicate);
+        let history = store.inventory_activity(10)?;
+        let [addition] = history.as_slice() else {
+            anyhow::bail!("expected one Android batch");
+        };
+        assert_eq!(
+            (addition.source, addition.copies),
+            (AdditionSource::Android, 3)
+        );
+        assert!(store.undo_latest_addition(addition.id)?);
+        assert!(send().await?.0.duplicate);
+        assert!(store.copies()?.is_empty());
+        let history = store.inventory_activity(10)?;
+        assert_eq!(history.len(), 1);
+        assert!(history[0].undone);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn scanner_v1_catalog_only_sends_fields_read_by_android() -> Result<()> {
