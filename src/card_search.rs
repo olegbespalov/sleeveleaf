@@ -307,7 +307,12 @@ impl App {
                             .iter()
                             .find(|set| set.catalog.code == card.printing.set)
                             .and_then(|set| set.catalog.printing(&card.printing.id))
-                            .and_then(|p| p.marketplace_id);
+                            .and_then(|p| p.marketplace_id)
+                            .or_else(|| {
+                                let set =
+                                    self.db.as_ref()?.set_catalog(&card.printing.set).ok()??;
+                                set.catalog.printing(&card.printing.id)?.marketplace_id
+                            });
                     }
                     let p = &card.printing;
                     let finish = p

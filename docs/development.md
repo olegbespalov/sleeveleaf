@@ -163,6 +163,14 @@ same submission returns the same acknowledgement without increasing counts.
 
 ## Local data and bundled assets
 
+The desktop builds a local gallery cache on the first launch after upgrading
+to database schema 4. It keeps translations for owned collector numbers and
+cards referenced by Activity. Opening an album, starting batch entry or
+pairing a scanner loads the full set from the canonical catalog. Catalog
+updates invalidate that set's cache. Backups omit the cache and the desktop
+can rebuild it offline. Older builds that support only schema 3 cannot open
+an upgraded database.
+
 Keep collection databases, card images, photos, downloaded card data, and
 price guides out of the repository and distributed builds. Use synthetic data
 in checked-in tests. The application code is [GPL-3.0-only](../LICENSE).

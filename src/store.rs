@@ -10,6 +10,7 @@ use crate::{
     sources::CardMatch,
 };
 use anyhow::{Context, Result, ensure};
+use rayon::prelude::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -21,6 +22,7 @@ use uuid::Uuid;
 pub mod activity;
 pub mod backup;
 mod schema;
+mod startup;
 
 use activity::{AdditionSource, Recorder};
 
@@ -236,6 +238,7 @@ pub struct DesktopInventory {
 pub enum DesktopCatalogs {
     All {
         sets: Vec<SavedSet>,
+        deferred: HashSet<String>,
         set_numbers: HashMap<String, HashSet<String>>,
     },
     Updated {
@@ -542,18 +545,35 @@ impl Store {
     }
 
     pub fn sets(&self) -> Result<Vec<SavedSet>> {
-        Self::read_sets(&self.0)
+        Self::decode_sets(&self.0, "SELECT body, complete FROM set_catalogs")
     }
 
-    fn read_sets(conn: &Connection) -> Result<Vec<SavedSet>> {
-        let mut query = conn.prepare("SELECT body, complete FROM set_catalogs")?;
+    fn decode_sets(conn: &Connection, sql: &str) -> Result<Vec<SavedSet>> {
+        let mut query = conn.prepare(sql)?;
         let mut sets = Vec::new();
-        let mut rows = query.query([])?;
-        while let Some(row) = rows.next()? {
-            sets.push(SavedSet {
-                catalog: serde_json::from_str(&row.get::<_, String>(0)?)?,
-                complete: row.get(1)?,
-            });
+        let mut rows = query.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })?;
+        // Keep SQLite on the snapshot thread. Bound the raw JSON held alongside
+        // decoded catalogs, even when the collection spans hundreds of sets.
+        loop {
+            let batch = rows
+                .by_ref()
+                .take(24)
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if batch.is_empty() {
+                break;
+            }
+            let decoded = batch
+                .into_par_iter()
+                .map(|(body, complete)| {
+                    Ok(SavedSet {
+                        catalog: serde_json::from_str(&body)?,
+                        complete,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            sets.extend(decoded);
         }
         sets.sort_by(|a, b| {
             a.catalog
@@ -1278,7 +1298,11 @@ impl Store {
         // poll can see its newer version and retry.
         Ok(DesktopUpdate {
             data_version,
-            catalogs: DesktopCatalogs::All { sets, set_numbers },
+            catalogs: DesktopCatalogs::All {
+                sets,
+                set_numbers,
+                deferred: HashSet::new(),
+            },
             inventory,
         })
     }
@@ -1930,6 +1954,39 @@ pub fn progress(catalog: &Catalog, entries: &[Entry]) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_keeps_all_catalogs_in_name_and_code_order_with_their_completion_flags() -> Result<()>
+    {
+        let tmp = tempfile::tempdir()?;
+        let db = Store::open(&tmp.path().join("collection.sqlite3"))?;
+        let mut expected = Vec::new();
+        for i in 0..53 {
+            let catalog = Catalog {
+                code: format!("s{i:02}"),
+                name: format!("Set {}", i % 3),
+                release_year: None,
+                printings: vec![],
+            };
+            let complete = i % 2 == 0;
+            Store::write_set(&db.0, &catalog, complete)?;
+            expected.push((catalog.name, catalog.code, complete));
+        }
+        expected.sort();
+        let actual: Vec<_> = db
+            .desktop_snapshot()?
+            .sets
+            .into_iter()
+            .map(|s| (s.catalog.name, s.catalog.code, s.complete))
+            .collect();
+        assert_eq!(actual, expected);
+        db.0.execute(
+            "UPDATE set_catalogs SET body='invalid' WHERE code='s52'",
+            [],
+        )?;
+        assert!(db.desktop_snapshot().is_err());
+        Ok(())
+    }
 
     #[test]
     fn desktop_update_returns_only_the_catalogs_invalidated_by_the_write() -> Result<()> {

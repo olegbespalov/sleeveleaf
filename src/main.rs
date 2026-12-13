@@ -646,6 +646,7 @@ struct App {
     owned_printings: OwnedPrintings,
     latest_additions: FinishDates,
     data_version: Option<i64>,
+    deferred_sets: HashSet<String>,
     summary: CollectionSummary,
     collection_summary: CollectionSummary,
     summary_icons: Icons,
@@ -778,6 +779,7 @@ impl App {
             owned_printings: OwnedPrintings::default(),
             latest_additions: HashMap::new(),
             data_version: None,
+            deferred_sets: HashSet::new(),
             summary: CollectionSummary::default(),
             collection_summary: CollectionSummary::default(),
             summary_icons: Icons::new(appearance.dark(system_dark), &CARD_TYPES, &RARITIES),
@@ -882,6 +884,10 @@ impl App {
         self.refresh_inventory(self.data_version, None)
     }
 
+    fn ensure_full_set(&mut self, code: &str) -> bool {
+        !self.deferred_sets.contains(code) || self.reload_set(code)
+    }
+
     fn reload_set(&mut self, code: &str) -> bool {
         self.refresh_inventory(self.data_version, Some(code))
     }
@@ -894,7 +900,12 @@ impl App {
         let Some(db) = &self.db else {
             return true;
         };
-        let Ok(update) = db.desktop_update(cached_version, changed_set) else {
+        let update = if self.data_version.is_none() && self.view == View::Collection {
+            db.desktop_startup()
+        } else {
+            db.desktop_update(cached_version, changed_set)
+        };
+        let Ok(update) = update else {
             self.data_version = None;
             self.notice = Some("storage-error");
             return false;
@@ -902,11 +913,17 @@ impl App {
         self.data_version = Some(update.data_version);
         let catalogs_changed = !matches!(&update.catalogs, DesktopCatalogs::Unchanged);
         match update.catalogs {
-            DesktopCatalogs::All { sets, set_numbers } => {
+            DesktopCatalogs::All {
+                sets,
+                set_numbers,
+                deferred,
+            } => {
+                self.deferred_sets = deferred;
                 self.sets = sets;
                 self.set_numbers = set_numbers;
             }
             DesktopCatalogs::Updated { set, numbers } => {
+                self.deferred_sets.remove(&set.catalog.code);
                 if let Some(numbers) = numbers {
                     self.set_numbers.insert(set.catalog.code.clone(), numbers);
                 } else {
@@ -1468,7 +1485,7 @@ impl App {
                 }
             }
             Message::OpenSavedSet(code) => {
-                if !self.loading && self.select_set(&code) {
+                if !self.loading && self.ensure_full_set(&code) && self.select_set(&code) {
                     self.view = View::Album;
                     self.notice = None;
                     let year = if self.album_complete() {
@@ -1578,6 +1595,13 @@ impl App {
             Message::View(view) => {
                 if self.view == View::Draft && view != View::Draft && !self.draft.is_empty() {
                     self.draft_discard = Some(DraftExit::Album);
+                    return Task::none();
+                }
+                // Gallery snapshots only include numbers needed for display.
+                if matches!(view, View::Draft | View::Pair)
+                    && let Some(code) = self.selected_set.clone()
+                    && !self.ensure_full_set(&code)
+                {
                     return Task::none();
                 }
                 if self.view == View::Pair && view != View::Pair {
@@ -1831,6 +1855,12 @@ impl App {
                 });
             }
             Message::InspectCollection(code, id, finish, language) => {
+                if Self::find_set(&self.sets, &code)
+                    .is_some_and(|s| s.catalog.printing(&id).is_none())
+                    && !self.ensure_full_set(&code)
+                {
+                    return Task::none();
+                }
                 if self.select_set(&code) {
                     return self.update(Message::Inspect(id, finish, language));
                 }

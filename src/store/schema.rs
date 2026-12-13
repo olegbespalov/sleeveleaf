@@ -2,7 +2,7 @@ use crate::{catalog::Catalog, decks};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
     if is_current(connection)? {
@@ -18,6 +18,13 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS set_catalogs(
     code TEXT PRIMARY KEY, body TEXT NOT NULL, complete INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS gallery_cache(
+    code TEXT PRIMARY KEY REFERENCES set_catalogs(code) ON DELETE CASCADE,
+    body TEXT NOT NULL, numbers TEXT NOT NULL, omitted TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS invalidate_gallery AFTER UPDATE ON set_catalogs
+BEGIN
+    DELETE FROM gallery_cache WHERE code=OLD.code;
+END;
 CREATE TABLE IF NOT EXISTS set_numbers(code TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS inventory(
     printing_id TEXT NOT NULL, language TEXT NOT NULL, finish TEXT NOT NULL,
