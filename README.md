@@ -42,7 +42,8 @@ how much of each set you own or [enter a stack from one set](docs/collection.md#
 by collector number. Use **Decks** to group cards you already own. Removing
 a card from a deck doesn't remove it from your collection.
 
-Open **Activity** to review additions by batch and preview undoing the latest
+Open **Activity** to see how many copies each batch added by type, rarity,
+color, and language, including a separate foil count. You can preview undoing the latest
 one. [See how undo handles later edits](docs/collection.md#review-or-undo-a-recent-addition).
 
 Click the Sleeveleaf logo to return to the top of your collection without

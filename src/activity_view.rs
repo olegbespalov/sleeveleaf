@@ -4,7 +4,7 @@ use iced::{
     widget::{button, column, container, row, scrollable, space},
 };
 use sleeveleaf::store::{
-    PriceTotals,
+    activity::AdditionSummary,
     activity::{AdditionBatch, AdditionPosition, AdditionSource},
 };
 use std::collections::HashMap;
@@ -28,7 +28,7 @@ pub(super) enum Action {
 pub(super) struct Activity {
     page: usize,
     batches: Vec<AdditionBatch>,
-    values: HashMap<i64, PriceTotals>,
+    summaries: HashMap<i64, AdditionSummary>,
     selected: Option<Selection>,
 }
 
@@ -50,15 +50,16 @@ impl App {
                 .flat_map(|set| &set.catalog.printings)
                 .map(|p| (p.id.as_str(), p))
                 .collect();
-            let selected = self.activity.selected.as_ref().map(|s| s.batch.id);
-            let ids = batches
+            let selected = self.activity.selected.as_ref().map(|s| &s.batch);
+            let receipts = batches
                 .iter()
-                .map(|batch| batch.id)
-                .chain(selected.filter(|id| !batches.iter().any(|batch| batch.id == *id)));
-            let values = db.addition_values(ids, &self.prices, |id| printings.get(id).copied())?;
-            Ok::<_, anyhow::Error>((batches, values))
+                .chain(selected.filter(|b| !batches.iter().any(|batch| batch.id == b.id)))
+                .map(|b| (b.id, b.positions));
+            let summaries =
+                db.addition_summaries(receipts, &self.prices, |id| printings.get(id).copied())?;
+            Ok::<_, anyhow::Error>((batches, summaries))
         });
-        if let Some(Ok((batches, values))) = history {
+        if let Some(Ok((batches, summaries))) = history {
             if let Some(selection) = &mut self.activity.selected {
                 if let Some(batch) = batches.iter().find(|batch| batch.id == selection.batch.id) {
                     selection.batch = batch.clone();
@@ -67,7 +68,7 @@ impl App {
                 }
             }
             self.activity.batches = batches;
-            self.activity.values = values;
+            self.activity.summaries = summaries;
         } else {
             self.notice = Some("activity-read-error");
         }
@@ -169,6 +170,49 @@ impl App {
         }
     }
 
+    fn activity_badges(&self, batch: &AdditionBatch) -> Element<'_, Message> {
+        use crate::{Badge, SummaryBucket, SummaryTarget::Activity};
+        let mut badges = iced::widget::Row::new().width(Length::Fill).spacing(5);
+        if let Some(summary) = self.activity.summaries.get(&batch.id) {
+            let cards = &summary.cards;
+            for bucket in Self::summary_buckets(cards, true)
+                .into_iter()
+                .flatten()
+                .filter(|b| b.copies > 0)
+            {
+                badges = badges.push(self.summary_badge(bucket, Activity));
+            }
+            if cards.foils > 0 {
+                badges = badges.push(self.summary_badge(
+                    SummaryBucket {
+                        badge: Badge::Foil,
+                        label: "summary-foil-finishes",
+                        copies: cards.foils,
+                        filter: None,
+                    },
+                    Activity,
+                ));
+            }
+            let mut languages: Vec<_> = cards.by_language.iter().collect();
+            languages.sort_by_key(|(key, _)| *key);
+            for (key, &count) in languages {
+                let code = if key.len() <= 3 {
+                    key.to_ascii_uppercase()
+                } else {
+                    key.clone()
+                };
+                badges = badges.push(self.summary_count_chip(
+                    self.font.at(13.0, code),
+                    self.l.language(key),
+                    count,
+                    None,
+                    Activity,
+                ));
+            }
+        }
+        badges.wrap().vertical_spacing(4).into()
+    }
+
     pub(super) fn activity_view(&self) -> Element<'_, Message> {
         if let Some(selection) = &self.activity.selected {
             return self.activity_batch_view(selection);
@@ -176,17 +220,23 @@ impl App {
         let visible = (self.activity.page + 1) * BATCH_PAGE;
         let batches = &self.activity.batches;
         let rows = column(batches.iter().take(visible).map(|batch| {
-            let source = row![self.font.at(16.0, self.activity_source(batch.source))]
-                .extend(
-                    batch
-                        .undone
-                        .then(|| self.font.at(14.0, self.l.t("activity-undone")).into()),
-                )
-                .align_y(Alignment::Center)
-                .spacing(12);
+            let source = row![
+                self.font
+                    .at(16.0, self.activity_source(batch.source))
+                    .font(brand::TITLE_FONT)
+            ]
+            .extend(
+                batch
+                    .undone
+                    .then(|| self.font.at(14.0, self.l.t("activity-undone")).into()),
+            )
+            .align_y(Alignment::Center)
+            .spacing(12);
             button(
                 row![
-                    column![source, self.font.at(14.0, &batch.local_time)].width(Length::Fill),
+                    column![source, self.font.at(14.0, &batch.local_time)]
+                        .width(self.font.scale(155.0)),
+                    self.activity_badges(batch),
                     column![
                         self.font
                             .at(14.0, self.format_count("copy-count", batch.copies)),
@@ -198,9 +248,9 @@ impl App {
                 .align_y(Alignment::Center),
             )
             .on_press(Message::Activity(Action::Open(batch.id)))
-            .padding([11, 14])
+            .padding([12, 14])
             .width(Length::Fill)
-            .style(button::secondary)
+            .style(super::card_surface)
             .into()
         }))
         .spacing(6)
@@ -404,9 +454,9 @@ impl App {
     fn activity_value(&self, batch: &AdditionBatch) -> String {
         let estimate = self
             .activity
-            .values
+            .summaries
             .get(&batch.id)
-            .and_then(|total| self.prices.estimate(*total));
+            .and_then(|total| self.prices.estimate(total.value));
         self.saved_value_label(estimate.as_ref(), batch.copies)
             .unwrap_or_default()
     }

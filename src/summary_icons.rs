@@ -16,6 +16,7 @@ pub enum Badge {
     AnyFilter,
     Multicolor,
     Etched,
+    Foil,
     Unknown,
     Refresh,
     Sun,
@@ -89,6 +90,7 @@ fn extra_badges() -> impl Iterator<Item = Badge> {
             Badge::AnyFilter,
             Badge::Multicolor,
             Badge::Etched,
+            Badge::Foil,
             Badge::Token,
             Badge::Spell,
             Badge::Refresh,
@@ -395,6 +397,15 @@ fn raster(badge: Badge, dark: bool) -> Pixmap {
                     (6.5, 6.5),
                 ],
             );
+        }
+        Badge::Foil => {
+            stroke(
+                &mut icon,
+                ink,
+                &[&[(8., 2.), (2.5, 2.), (2.5, 14.), (12., 14.), (12., 9.)]],
+            );
+            sparkle(&mut icon, ink, 11.5, 4.5, 3.5);
+            sparkle(&mut icon, ink, 6.5, 9., 2.);
         }
         Badge::Etched => {
             stroke(

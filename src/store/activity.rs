@@ -1,5 +1,5 @@
 use super::{PriceTotals, SavedPrices, Store};
-use crate::catalog::{Entry, Printing};
+use crate::catalog::{CollectionSummary, Entry, Printing};
 use anyhow::Result;
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::collections::HashMap;
@@ -161,6 +161,11 @@ impl<'a> Recorder<'a> {
     }
 }
 
+pub struct AdditionSummary {
+    pub cards: CollectionSummary,
+    pub value: PriceTotals,
+}
+
 impl Store {
     pub fn inventory_activity(&self, limit: usize) -> Result<Vec<AdditionBatch>> {
         let mut query = self.0.prepare(
@@ -212,30 +217,33 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Value every recorded addition in each batch, including positions outside
-    /// the current detail page and copies that have since been removed.
-    pub fn addition_values<'a>(
+    /// Include the entire receipt even when copies were removed or the detail view is paged.
+    pub fn addition_summaries<'a>(
         &self,
-        batches: impl IntoIterator<Item = i64>,
+        batches: impl IntoIterator<Item = (i64, usize)>,
         prices: &SavedPrices,
         printing: impl Fn(&str) -> Option<&'a Printing>,
-    ) -> Result<HashMap<i64, PriceTotals>> {
-        let mut query = self.0.prepare_cached(
-            "SELECT printing_id,finish,added FROM addition_positions WHERE batch_id=?",
-        )?;
-        let mut values = HashMap::new();
-        for id in batches {
-            let mut total = PriceTotals::default();
-            let mut rows = query.query([id])?;
-            while let Some(row) = rows.next()? {
-                let id = row.get_ref(0)?.as_str()?;
-                let finish = row.get_ref(1)?.as_str()?;
-                let unit = printing(id).and_then(|p| prices.finish_cents(p, finish));
-                total.add_copies(row.get(2)?, unit);
+    ) -> Result<HashMap<i64, AdditionSummary>> {
+        let mut summaries = HashMap::new();
+        for (id, count) in batches {
+            let entries: Vec<_> = self
+                .addition_positions(id, 0, count)?
+                .into_iter()
+                .map(|p| p.entry)
+                .collect();
+            let mut value = PriceTotals::default();
+            for entry in &entries {
+                let unit = printing(&entry.printing_id)
+                    .and_then(|p| prices.finish_cents(p, &entry.finish));
+                value.add_copies(entry.quantity, unit);
             }
-            values.insert(id, total);
+            let cards = CollectionSummary::from_printings(
+                entries.iter().filter_map(|e| printing(&e.printing_id)),
+                &entries,
+            );
+            summaries.insert(id, AdditionSummary { cards, value });
         }
-        Ok(values)
+        Ok(summaries)
     }
 
     pub fn can_undo_addition(&self, id: i64) -> Result<bool> {

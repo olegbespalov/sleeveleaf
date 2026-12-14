@@ -259,6 +259,7 @@ enum SummaryFilter {
 
 #[derive(Clone, Copy)]
 enum SummaryTarget<'a> {
+    Activity,
     Gallery(&'a Filters),
     DeckPreview(uuid::Uuid),
 }
@@ -3134,12 +3135,7 @@ impl App {
             .width(self.font.scale(138.0))
     }
 
-    fn summary_breakdown(
-        &self,
-        summary: &CollectionSummary,
-        target: SummaryTarget<'_>,
-        deck: bool,
-    ) -> Element<'_, Message> {
+    fn summary_buckets(summary: &CollectionSummary, deck: bool) -> [Vec<SummaryBucket>; 3] {
         let common_types = [
             CardType::Creature,
             CardType::Enchantment,
@@ -3225,6 +3221,16 @@ impl App {
                 "summary-unknown-color",
                 summary.unknown_color,
             ));
+        [types.collect(), rarities.collect(), colors.collect()]
+    }
+
+    fn summary_breakdown(
+        &self,
+        summary: &CollectionSummary,
+        target: SummaryTarget<'_>,
+        deck: bool,
+    ) -> Element<'_, Message> {
+        let [types, rarities, colors] = Self::summary_buckets(summary, deck);
         let groups = row![
             self.summary_group("summary-by-type", types, target),
             self.summary_group(
@@ -3233,12 +3239,16 @@ impl App {
                 } else {
                     "summary-by-rarity"
                 },
-                rarities.filter(|bucket| !deck || bucket.copies > 0),
+                rarities
+                    .into_iter()
+                    .filter(|bucket| !deck || bucket.copies > 0),
                 target,
             ),
             self.summary_group(
                 "summary-by-color",
-                colors.filter(|bucket| !deck || bucket.copies > 0),
+                colors
+                    .into_iter()
+                    .filter(|bucket| !deck || bucket.copies > 0),
                 target,
             ),
         ];
@@ -3250,6 +3260,48 @@ impl App {
         groups.spacing(22).wrap().vertical_spacing(9).into()
     }
 
+    fn summary_badge(
+        &self,
+        bucket: SummaryBucket,
+        target: SummaryTarget<'_>,
+    ) -> Element<'_, Message> {
+        let glyph = iced::widget::image(self.summary_icons.get(bucket.badge))
+            .width(15)
+            .height(15)
+            .opacity(if bucket.copies == 0 { 0.72_f32 } else { 1.0 });
+        self.summary_count_chip(
+            glyph,
+            self.l.t(bucket.label),
+            bucket.copies,
+            bucket.filter,
+            target,
+        )
+    }
+
+    fn summary_count_chip<'a>(
+        &self,
+        mark: impl Into<Element<'a, Message>>,
+        category: String,
+        copies: u64,
+        filter: Option<SummaryFilter>,
+        target: SummaryTarget<'_>,
+    ) -> Element<'a, Message> {
+        let mut args = FluentArgs::new();
+        args.set("category", category);
+        args.set("count", copies);
+        let label = self
+            .font
+            .at(13.0, self.l.format("summary-count", Some(&args)));
+        self.summary_chip(
+            row![mark.into(), label]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            &args,
+            filter,
+            target,
+        )
+    }
+
     fn summary_group(
         &self,
         title: &str,
@@ -3259,23 +3311,7 @@ impl App {
         let counts = buckets
             .into_iter()
             .fold(Row::new().spacing(5), |row, bucket| {
-                let mut args = FluentArgs::new();
-                args.set("category", self.l.t(bucket.label));
-                args.set("count", bucket.copies);
-                let glyph = iced::widget::image(self.summary_icons.get(bucket.badge))
-                    .width(15)
-                    .height(15)
-                    .opacity(if bucket.copies == 0 { 0.72_f32 } else { 1.0 });
-                let label = self
-                    .font
-                    .text(self.l.format("summary-count", Some(&args)))
-                    .size(self.font.scale(13.0));
-                row.push(self.summary_chip(
-                    row![glyph, label].spacing(5).align_y(Alignment::Center),
-                    &args,
-                    bucket.filter,
-                    target,
-                ))
+                row.push(self.summary_badge(bucket, target))
             });
         column![
             self.font.at(12.0, self.l.t(title)),
@@ -3329,16 +3365,17 @@ impl App {
         target: SummaryTarget<'_>,
     ) -> Element<'a, Message> {
         let padding = [3, 7];
-        let (chip, hint): (Element<'a, Message>, _) = if let Some(filter) = filter {
-            let (selected, message) = match target {
-                SummaryTarget::Gallery(filters) => {
-                    (filter.is_selected(filters), Message::SummaryFilter(filter))
-                }
-                SummaryTarget::DeckPreview(id) => (
-                    false,
-                    Message::Deck(decks_view::Action::OpenFiltered(id, filter)),
-                ),
-            };
+        let action = match (target, filter) {
+            (SummaryTarget::Activity, _) | (_, None) => None,
+            (SummaryTarget::Gallery(filters), Some(filter)) => {
+                Some((filter.is_selected(filters), Message::SummaryFilter(filter)))
+            }
+            (SummaryTarget::DeckPreview(id), Some(filter)) => Some((
+                false,
+                Message::Deck(decks_view::Action::OpenFiltered(id, filter)),
+            )),
+        };
+        let (chip, hint): (Element<'a, Message>, _) = if let Some((selected, message)) = action {
             let chip = button(content).padding(padding).on_press(message).style(
                 move |theme: &Theme, status| {
                     let palette = theme.extended_palette();
@@ -9949,6 +9986,12 @@ mod tests {
 
         click(&mut app, "Activity")?;
         assert!(activity_labels(&app, &renderer).contains(batch_value));
+        let labels = activity_labels(&app, &renderer);
+        for expected in ["44", "7", "3", "EN"] {
+            assert!(labels.contains(expected), "missing {expected}: {labels:?}");
+        }
+        assert!(!labels.contains("Artifact · 44"));
+        assert!(!labels.contains("English · 44"));
         click(&mut app, "44 copies")?;
         let labels = activity_labels(&app, &renderer);
         for expected in [batch_value, "≈€7.50", "€2.50 per copy", "No saved price"] {
