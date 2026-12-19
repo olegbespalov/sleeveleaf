@@ -24,6 +24,7 @@ pub mod backup;
 mod schema;
 mod startup;
 pub mod storage;
+mod sync;
 
 use storage::{StorageKey, StorageLocations, parse_location};
 

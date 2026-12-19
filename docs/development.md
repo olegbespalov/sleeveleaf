@@ -168,8 +168,19 @@ to database schema 4. It keeps translations for owned collector numbers and
 cards referenced by Activity. Opening an album, starting batch entry or
 pairing a scanner loads the full set from the canonical catalog. Catalog
 updates invalidate that set's cache. Backups omit the cache and the desktop
-can rebuild it offline. Older builds that support only schema 3 cannot open
-an upgraded database.
+can rebuild it offline.
+
+Schema 6 adds a local collection ID, a restore generation and a sync revision
+for every owned position. Older builds that support only schema 5 cannot
+open an upgraded database. The upgrade keeps existing quantities, dates,
+deck links and Activity intact. Undo restores the previous Activity revision
+and gives the position a fresh sync revision so an offline edit can detect
+the change.
+
+The [collection sync protocol](collection-sync.md) uses these values to
+identify stale edits. Backup format 2 stays unchanged. Restoring a backup
+keeps the destination's collection ID and replaces the generation in the
+same transaction as the inventory, even when restoring the same file twice.
 
 Keep collection databases, card images, photos, downloaded card data, and
 price guides out of the repository and distributed builds. Use synthetic data

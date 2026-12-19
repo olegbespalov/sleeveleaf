@@ -96,14 +96,10 @@ pub fn export_file(collection: &Path, destination: &Path) -> Result<()> {
         );
     }
     let file = NamedTempFile::new_in(&parent)?;
-    let mut backup = Store::open(file.path())?;
-    copy_collection(&mut backup.0, &collection, false)?;
-    backup
-        .0
-        .pragma_update(None, "application_id", APPLICATION_ID)?;
-    backup
-        .0
-        .pragma_update(None, "user_version", FORMAT_VERSION)?;
+    let mut backup = Store::connect(file.path(), OpenFlags::default())?;
+    copy_collection(&mut backup, &collection, CopyPurpose::Export)?;
+    backup.pragma_update(None, "application_id", APPLICATION_ID)?;
+    backup.pragma_update(None, "user_version", FORMAT_VERSION)?;
     drop(backup);
     file.as_file().sync_all()?;
     file.persist(destination)?;
@@ -116,8 +112,11 @@ impl ReviewedBackup {
     pub fn from_file(path: &Path) -> Result<Self> {
         ensure!(path.metadata()?.is_file(), BackupError::Invalid);
         let snapshot = NamedTempFile::new()?.into_temp_path();
-        let mut db = Store::open(&snapshot)?;
-        copy_collection(&mut db.0, path, true)?;
+        let mut db = Store(
+            Store::connect(&snapshot, OpenFlags::default())?,
+            super::AdditionSource::Desktop,
+        );
+        copy_collection(&mut db.0, path, CopyPurpose::Review)?;
         let summary = summarize(&db)?;
         Ok(Self { snapshot, summary })
     }
@@ -129,17 +128,18 @@ impl ReviewedBackup {
     pub fn restore(&self, collection: &Path) -> Result<()> {
         // Keep the database and its open connections in place. Readers see
         // either the old or the restored collection, and writers serialize.
-        let mut db = Store::connect(
-            collection,
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_URI
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        copy_collection(&mut db, &self.snapshot, false)
+        let mut db = Store::open_existing(collection, true)?;
+        copy_collection(&mut db.0, &self.snapshot, CopyPurpose::Restore)
     }
 }
 
-fn copy_collection(db: &mut Connection, source: &Path, check_format: bool) -> Result<()> {
+enum CopyPurpose {
+    Export,
+    Review,
+    Restore,
+}
+
+fn copy_collection(db: &mut Connection, source: &Path, purpose: CopyPurpose) -> Result<()> {
     let absolute = std::path::absolute(source)?;
     let mut uri = reqwest::Url::from_file_path(absolute)
         .map_err(|()| anyhow::anyhow!("invalid collection file path"))?;
@@ -147,7 +147,12 @@ fn copy_collection(db: &mut Connection, source: &Path, check_format: bool) -> Re
     db.pragma_update(None, "trusted_schema", false)?;
     db.execute("ATTACH DATABASE ? AS incoming", [uri.as_str()])?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let incoming_has_storage = if check_format {
+    if matches!(purpose, CopyPurpose::Restore) {
+        super::sync::rotate_generation(&tx)?;
+    } else {
+        super::schema::create_collection_tables(&tx)?;
+    }
+    let incoming_has_storage = if matches!(purpose, CopyPurpose::Review) {
         check_backup_format(&tx)? >= 2
     } else {
         has_table(&tx, STORAGE_TABLE)?

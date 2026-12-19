@@ -2,7 +2,7 @@ use crate::{catalog::Catalog, decks};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
     if is_current(connection)? {
@@ -13,8 +13,21 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
     // Another desktop or MCP writer may have upgraded while we waited.
     let version = version(&tx)?;
     if version != VERSION {
-        tx.execute_batch(&format!(
-            r#"
+        create_collection_tables(&tx)?;
+        if version < 2 {
+            migrate_single_set(&tx)?;
+        }
+        super::sync::initialize(&tx)?;
+        tx.pragma_update(None, "user_version", VERSION)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+// Backup files share the collection schema but have no local sync identity or revisions.
+pub(super) fn create_collection_tables(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(&format!(
+        r#"
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS set_catalogs(
     code TEXT PRIMARY KEY, body TEXT NOT NULL, complete INTEGER NOT NULL);
@@ -68,16 +81,10 @@ BEGIN
 END;
 {decks}
 "#,
-            decks = decks::SCHEMA
-        ))?;
-        if version < 2 {
-            migrate_single_set(&tx)?;
-        }
-        tx.execute_batch(super::activity::SCHEMA)?;
-        tx.execute_batch(super::storage::SCHEMA)?;
-        tx.pragma_update(None, "user_version", VERSION)?;
-    }
-    tx.commit()?;
+        decks = decks::SCHEMA
+    ))?;
+    tx.execute_batch(super::activity::SCHEMA)?;
+    tx.execute_batch(super::storage::SCHEMA)?;
     Ok(())
 }
 
