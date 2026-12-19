@@ -29,8 +29,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -38,10 +42,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.sleeveleaf.scanner.CameraScreen
 import io.sleeveleaf.scanner.R
 import io.sleeveleaf.scanner.Shoot
+import java.text.DateFormat
+import java.util.Date
 
 @Composable
 internal fun CollectionPairingApp(model: CollectionPairingModel) {
     val state by model.screen.collectAsStateWithLifecycle()
+    val snapshot = model.repository.confirmed.collectionState()?.getOrNull()
     val context = LocalContext.current
     var camera by rememberSaveable { mutableStateOf(false) }
     var paste by rememberSaveable { mutableStateOf(false) }
@@ -93,15 +100,25 @@ internal fun CollectionPairingApp(model: CollectionPairingModel) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(stringResource(R.string.collection_sharing), style = MaterialTheme.typography.headlineLarge)
+        snapshot?.let {
+            val locale = LocalConfiguration.current.locales[0]
+            val timestamp = remember(it.syncedAtMillis, locale) {
+                DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale)
+                    .format(Date(it.syncedAtMillis))
+            }
+            Text(stringResource(R.string.collection_last_sync, timestamp))
+        }
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (state.readable && !state.paired && !state.busy) {
             Text(stringResource(R.string.collection_pair_help))
         }
-        state.notice?.let { Text(stringResource(it)) }
+        state.notice?.let {
+            Text(stringResource(it), Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
         if (state.paired) {
             if (state.notice == null) Text(stringResource(R.string.collection_saved))
-            Button(onClick = model::reconnect, enabled = !state.busy) {
-                Text(stringResource(R.string.collection_check_connection))
+            Button(onClick = model::sync, enabled = !state.busy) {
+                Text(stringResource(R.string.collection_sync_now))
             }
         }
         if (state.readable) {

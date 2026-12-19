@@ -131,6 +131,25 @@ class CollectionSnapshotDeviceTest {
         }
     }
 
+    @Test fun onlyTheActiveSnapshotCanRecordAnUnchangedSync() {
+        withDatabase { _, repository ->
+            repository.install(source, manifest, chunks.asFlow())
+            val before = checkNotNull(repository.confirmed.first())
+            val rows = repository.gallery(GalleryQuery(), 0, 20).first()
+            val options = repository.galleryOptions.first()
+            assertEquals(listOf("grd", "rvr"), options.sets)
+            assertTrue(options.languages.containsAll(listOf("de", "en", "ancient greek")))
+            val binder = repository.gallery(GalleryQuery(search = "Binder B"), 0, 20).first().single()
+            assertEquals(Finish.FOIL, binder.variant.finish)
+            assertEquals("de", binder.variant.language)
+            assertTrue(!repository.markSynced(source.copy(generation = UUID.randomUUID()), before.snapshotId))
+            assertEquals(before, repository.confirmed.first())
+            assertTrue(repository.markSynced(source, before.snapshotId))
+            assertEquals(rows, repository.gallery(GalleryQuery(), 0, 20).first())
+            assertTrue(checkNotNull(repository.confirmed.first()).syncedAtMillis >= before.syncedAtMillis)
+        }
+    }
+
     @Test fun greekSigmaMatchesInNewAndUpgradedSearchIndexes() {
         withDatabase { database, repository ->
             val original = Json.decodeFromString<List<Position>>(chunks.first().decodeToString()).first()

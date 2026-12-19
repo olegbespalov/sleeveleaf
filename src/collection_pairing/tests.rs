@@ -1,7 +1,14 @@
 use super::*;
-use crate::{catalog::fixture, receive, store::backup};
+use crate::{
+    catalog::{ManualCard, fixture},
+    collection_sync::Manifest,
+    receive,
+    store::backup,
+};
+use flate2::read::GzDecoder;
 use reqwest::Client;
 use serde_json::json;
+use std::io::Read;
 use tokio::task::JoinHandle;
 
 fn client(cert: &[u8]) -> Result<Client> {
@@ -255,13 +262,21 @@ async fn scanner_and_collection_use_separate_routes_and_credentials() -> Result<
     let client = client(&cert)?;
     let paired = approve(&server, &client, "Phone").await?;
 
-    assert_eq!(
-        source_request(&server, &client, &scanner.pairing.token)
-            .send()
-            .await?
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
+    for path in [
+        SOURCE_PATH,
+        MANIFEST_PATH,
+        "/collection/v1/snapshots/unknown/0",
+    ] {
+        assert_eq!(
+            client
+                .get(format!("{}{path}", server.endpoint))
+                .bearer_auth(&scanner.pairing.token)
+                .send()
+                .await?
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
     let mut code = server.new_code()?.body;
     code.secret = scanner.pairing.token.clone();
     assert_eq!(
@@ -293,5 +308,78 @@ async fn scanner_and_collection_use_separate_routes_and_credentials() -> Result<
             .status(),
         StatusCode::NOT_FOUND
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn authenticated_download_keeps_frozen_chunks_and_handles_empty_and_revoked() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("collection.sqlite3");
+    let mut store = Store::open(&db)?;
+    let empty_archive = temp.path().join("empty.sleeveleaf-backup");
+    backup::export_file(&db, &empty_archive)?;
+    let (server, cert, _) = listen(&db, PAIRING_LIFETIME)?;
+    let client = client(&cert)?;
+    let paired = approve(&server, &client, "Phone").await?;
+    let get = |path: &str| {
+        client
+            .get(format!("{}{path}", server.endpoint))
+            .bearer_auth(&paired.credential)
+    };
+    let manifest = || async {
+        let response: Message<Manifest> = get(MANIFEST_PATH)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok::<_, anyhow::Error>(response.body)
+    };
+
+    let card = ManualCard {
+        name: "Paper Sail".into(),
+        language: "de".into(),
+        quantity: 1,
+        ..ManualCard::default()
+    };
+    store.add_manual_cards_at(
+        Uuid::new_v4(),
+        std::slice::from_ref(&card),
+        None,
+        "Binder B",
+    )?;
+    let first = manifest().await?;
+    assert_eq!(first.source, paired.source);
+    assert_eq!(first.position_count, 1);
+    assert_eq!(manifest().await?.snapshot_id, first.snapshot_id);
+
+    store.add_manual_cards(Uuid::new_v4(), &[card])?;
+    let updated = manifest().await?;
+    assert_ne!(updated.snapshot_id, first.snapshot_id);
+    let path = format!("/collection/v1/snapshots/{}/0", first.snapshot_id);
+    let response = get(&path).send().await?.error_for_status()?;
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+    let mut raw = Vec::new();
+    GzDecoder::new(response.bytes().await?.as_ref()).read_to_end(&mut raw)?;
+    let rows = first.chunks[0].decode(&raw)?;
+    assert_eq!(rows[0].name, "Paper Sail");
+    assert_eq!(rows[0].quantity, 1);
+    assert_eq!(rows[0].location.as_deref(), Some("Binder B"));
+
+    let reviewed = backup::ReviewedBackup::from_file(&empty_archive)?;
+    reviewed.restore(&db)?;
+    assert_eq!(get(&path).send().await?.status(), StatusCode::GONE);
+    let empty = manifest().await?;
+    assert_eq!(empty.source.collection_id, first.source.collection_id);
+    assert_ne!(empty.source.generation, first.source.generation);
+    assert_eq!(empty.position_count, 0);
+    assert!(empty.chunks.is_empty());
+
+    revoke(&store, paired.device_id)?;
+    assert_eq!(
+        get(MANIFEST_PATH).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(get(&path).send().await?.status(), StatusCode::UNAUTHORIZED);
     Ok(())
 }

@@ -75,7 +75,8 @@ Do not replay edits from another collection or a prior generation.
    consistent desktop snapshot. The entire `snapshot_id` must match
    `[A-Za-z0-9_-]+` even for an empty collection. It occupies one URL path
    segment and identifies immutable content, including display metadata.
-   Reuse it for unchanged content within a generation. Review outstanding
+   Reuse it for unchanged content within a generation. If the confirmed
+   source and snapshot ID both match, skip the chunk requests. Review outstanding
    edits after a generation change, even if the collection looks identical.
 2. Fetch chunks in manifest order, starting at index zero. The requested
    path and manifest identify the format of the raw array. Send
@@ -95,7 +96,8 @@ Do not replay edits from another collection or a prior generation.
    snapshot has zero positions and an empty chunk list. A download that
    stops after [chunk 0](../fixtures/collection-sync/chunk-0.json) of the
    example is incomplete until [chunk 1](../fixtures/collection-sync/chunk-1.json)
-   arrives. If the snapshot expires, restart with a fresh manifest.
+   arrives. The desktop retains up to two snapshots for ten minutes. If a
+   chunk request returns 410, retry with a fresh manifest.
 4. Switch the confirmed data and retire covered operations in one local
    transaction. Keep unresolved edits and the scanner outbox. Update the
    last successful sync time even when the snapshot is unchanged.

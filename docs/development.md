@@ -168,8 +168,17 @@ Turn on **Settings → Android collection sharing** on the desktop and choose
 QR, then approve the phone on the desktop. Android verifies the pinned desktop
 public key during TLS before sending the one-time pairing secret.
 
-After restarting the desktop, turn on sharing again. On the phone, tap
-**Check connection** to verify the saved desktop at the same address. Android
+On the phone, tap **Sync now** to download the owned variants. The Sync tab
+shows the last successful transfer. An unchanged collection skips the card
+download. If a transfer is interrupted, tap **Sync now** to retry. The phone
+keeps the previous collection until a complete snapshot has been validated.
+
+Open **Collection** to browse the saved variants offline. Search by card
+name, collector number, or storage location and combine it with set,
+language, and foil filters. Open a row for its copy count and printing
+details. The **Scanner** still has its own draft and receiver.
+
+After restarting the desktop, turn on sharing again. Android
 encrypts its per-device credential with Android Keystore and stores the
 pairing outside backups. A new desktop key or a revoked credential calls for
 another QR. Re-pairing preserves the original collection binding and does
@@ -177,8 +186,8 @@ not move changes to a different collection. **Clear saved connection** asks
 for confirmation and removes the phone's collection pairing independently
 of the scanner draft.
 
-This screen verifies a connection. See the [collection plan](android-collection-plan.md)
-for address discovery, snapshot transfer, and offline edits.
+See the [collection plan](android-collection-plan.md) for address discovery
+and offline edits.
 
 ## Local data and bundled assets
 

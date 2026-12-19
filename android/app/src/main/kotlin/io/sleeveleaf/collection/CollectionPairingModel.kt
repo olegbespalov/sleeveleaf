@@ -72,11 +72,11 @@ internal class CollectionPairingModel(app: Application) : AndroidViewModel(app) 
         }
     }
 
-    fun reconnect() {
+    fun sync() {
         val saved = pairing ?: return
-        run(R.string.collection_checking) {
-            val observed = withContext(Dispatchers.IO) { client.source(saved) }
-            connectionNotice(saved, observed)
+        run(R.string.collection_syncing, R.string.collection_data_error) {
+            val changed = withContext(Dispatchers.IO) { client.download(saved, repository) }
+            if (changed) R.string.collection_synced else R.string.collection_unchanged
         }
     }
 
@@ -96,7 +96,11 @@ internal class CollectionPairingModel(app: Application) : AndroidViewModel(app) 
             R.string.collection_generation_changed
         }
 
-    private fun run(waiting: Int? = null, block: suspend () -> Int?) {
+    private fun run(
+        waiting: Int? = null,
+        storageError: Int = R.string.collection_storage_error,
+        block: suspend () -> Int?
+    ) {
         if (mutable.value.busy) return
         mutable.value = mutable.value.copy(busy = true, notice = waiting)
         viewModelScope.launch {
@@ -107,7 +111,7 @@ internal class CollectionPairingModel(app: Application) : AndroidViewModel(app) 
             } catch (error: CollectionPairingFailure) {
                 error.problem.label()
             } catch (_: Exception) {
-                R.string.collection_storage_error
+                storageError
             }
             mutable.value = CollectionPairingScreen(readable = readable, paired = pairing != null, notice = notice)
         }
@@ -121,6 +125,7 @@ private fun PairingProblem.label(): Int = when (this) {
     PairingProblem.REVOKED -> R.string.collection_revoked
     PairingProblem.KEY_CHANGED -> R.string.collection_key_changed
     PairingProblem.COLLECTION_CHANGED -> R.string.collection_identity_changed
+    PairingProblem.SNAPSHOT_EXPIRED -> R.string.collection_snapshot_expired
     PairingProblem.INCOMPATIBLE -> R.string.collection_incompatible
     PairingProblem.UNREACHABLE -> R.string.collection_unreachable
     PairingProblem.SECURE_CONNECTION_FAILED -> R.string.collection_secure_connection_failed

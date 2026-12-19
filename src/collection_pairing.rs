@@ -1,12 +1,16 @@
-//! Desktop collection pairing. The scanner owns a separate listener and trust.
+//! Desktop collection sharing. The scanner owns a separate listener and trust.
 use crate::{
-    collection_sync::{Message, PairRequest, Paired, PairingCode, Protocol, Source},
+    collection_sync::{
+        Message, PairRequest, Paired, PairingCode, PreparedSnapshot, Protocol, Source,
+    },
     store::Store,
 };
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, DefaultBodyLimit, Request, State, rejection::JsonRejection},
+    extract::{
+        ConnectInfo, DefaultBodyLimit, Path as RoutePath, Request, State, rejection::JsonRejection,
+    },
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -21,6 +25,7 @@ use rustls::pki_types::PrivatePkcs8KeyDer;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::VecDeque,
     fs,
     io::{self, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener},
@@ -37,6 +42,10 @@ const PAIRING_LIFETIME: Duration = Duration::from_secs(120);
 const TOKEN_LENGTH: usize = 64;
 const PAIR_PATH: &str = "/collection/v1/pair";
 const SOURCE_PATH: &str = "/collection/v1/source";
+const MANIFEST_PATH: &str = "/collection/v1/manifest";
+const SNAPSHOT_PATH: &str = "/collection/v1/snapshots/{id}/{index}";
+const SNAPSHOT_LIFETIME: Duration = Duration::from_secs(10 * 60);
+const MAX_SERVED_SNAPSHOTS: usize = 2;
 
 #[derive(Clone)]
 pub struct Device {
@@ -76,6 +85,7 @@ impl Attempt {
 struct Shared {
     db: PathBuf,
     attempt: Mutex<Option<Attempt>>,
+    snapshots: Mutex<VecDeque<(Instant, PreparedSnapshot)>>,
     pairing_lifetime: Duration,
     ip: Ipv4Addr,
 }
@@ -90,6 +100,17 @@ impl Shared {
             *attempt = None;
         }
         Ok(attempt)
+    }
+
+    fn snapshots(
+        &self,
+    ) -> Result<MutexGuard<'_, VecDeque<(Instant, PreparedSnapshot)>>, StatusCode> {
+        let mut snapshots = self
+            .snapshots
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        snapshots.retain(|(expires, _)| Instant::now() < *expires);
+        Ok(snapshots)
     }
 }
 
@@ -151,12 +172,15 @@ impl Server {
         let shared = Arc::new(Shared {
             db,
             attempt: Mutex::new(None),
+            snapshots: Mutex::new(VecDeque::new()),
             pairing_lifetime,
             ip,
         });
         let app = Router::new()
             .route(PAIR_PATH, post(pair))
             .route(SOURCE_PATH, get(source))
+            .route(MANIFEST_PATH, get(manifest))
+            .route(SNAPSHOT_PATH, get(snapshot_chunk))
             .layer(DefaultBodyLimit::max(4096))
             .layer(middleware::from_fn_with_state(
                 shared.clone(),
@@ -409,6 +433,67 @@ async fn source(
     State(shared): State<Arc<Shared>>,
     headers: HeaderMap,
 ) -> Result<Json<Message<Source>>, StatusCode> {
+    let source = authorized_read(shared, &headers, |_, source| Ok(source)).await?;
+    Ok(Json(Message::new(source)))
+}
+
+async fn manifest(
+    State(shared): State<Arc<Shared>>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let snapshot = authorized_read(shared.clone(), &headers, |db, _| {
+        db.prepare_collection_snapshot()
+    })
+    .await?;
+    // Recheck because preparation may overlap with revocation or a restore.
+    let source = authorized_read(shared.clone(), &headers, |_, source| Ok(source)).await?;
+    let body = &snapshot.manifest().body;
+    if source != body.source {
+        return Err(StatusCode::GONE);
+    }
+    let response = Json(snapshot.manifest()).into_response();
+    let mut snapshots = shared.snapshots()?;
+    snapshots.retain(|(_, existing)| existing.manifest().body.snapshot_id != body.snapshot_id);
+    if snapshots.len() == MAX_SERVED_SNAPSHOTS {
+        snapshots.pop_front();
+    }
+    snapshots.push_back((Instant::now() + SNAPSHOT_LIFETIME, snapshot));
+    Ok(response)
+}
+
+async fn snapshot_chunk(
+    State(shared): State<Arc<Shared>>,
+    RoutePath((id, index)): RoutePath<(String, usize)>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, StatusCode> {
+    let source = authorized_read(shared.clone(), &headers, |_, source| Ok(source)).await?;
+    let snapshots = shared.snapshots()?;
+    let snapshot = snapshots
+        .iter()
+        .map(|(_, snapshot)| snapshot)
+        .find(|snapshot| {
+            let body = &snapshot.manifest().body;
+            body.source == source && body.snapshot_id == id
+        })
+        .ok_or(StatusCode::GONE)?;
+    let chunk = snapshot
+        .gzip_chunk(index)
+        .ok_or(StatusCode::NOT_FOUND)?
+        .to_vec();
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CONTENT_ENCODING, "gzip"),
+        ],
+        chunk,
+    ))
+}
+
+async fn authorized_read<T: Send + 'static>(
+    shared: Arc<Shared>,
+    headers: &HeaderMap,
+    read: impl FnOnce(&Store, Source) -> Result<T> + Send + 'static,
+) -> Result<T, StatusCode> {
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -416,14 +501,17 @@ async fn source(
         .filter(|value| valid_token(value))
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let hash = digest(token);
-    let source = tokio::task::spawn_blocking(move || {
-        Store::open_existing(&shared.db, false)?.sync_device_source(&hash)
+    tokio::task::spawn_blocking(move || {
+        let store = Store::open_existing(&shared.db, false)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let source = store
+            .sync_device_source(&hash)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        read(&store, source).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .ok_or(StatusCode::UNAUTHORIZED)?;
-    Ok(Json(Message::new(source)))
 }
 
 #[cfg(test)]

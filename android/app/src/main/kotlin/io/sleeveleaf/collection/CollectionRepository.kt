@@ -37,6 +37,9 @@ internal interface ConfirmedCollectionRepository {
      * Chunks are uncompressed and in manifest order.
      */
     suspend fun install(expectedSource: Source, manifest: ByteArray, chunks: Flow<ByteArray>)
+
+    /** Record a verified no-change transfer if this snapshot is still active. */
+    suspend fun markSynced(source: Source, snapshotId: String): Boolean
 }
 
 /** Once edits are enabled, local reads include pending changes over the confirmed snapshot. */

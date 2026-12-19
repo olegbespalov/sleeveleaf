@@ -216,6 +216,20 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         }
     }
 
+    override suspend fun markSynced(source: Source, snapshotId: String): Boolean = withContext(Dispatchers.IO) {
+        database.installs.withLock {
+            val timestamp = ContentValues().apply { put("synced_at", System.currentTimeMillis()) }
+            val updated = database.writableDatabase.update(
+                "confirmed_snapshot",
+                timestamp,
+                "singleton = 1 AND collection_id = ? AND generation = ? AND snapshot_id = ?",
+                arrayOf(source.collectionId.toString(), source.generation.toString(), snapshotId)
+            ) == 1
+            if (updated) database.changes.update { it + 1 }
+            updated
+        }
+    }
+
     private fun <T> read(query: (SQLiteDatabase) -> T): Flow<T> = database.changes.map {
         withContext(Dispatchers.IO) { query(database.readableDatabase) }
     }.distinctUntilChanged()

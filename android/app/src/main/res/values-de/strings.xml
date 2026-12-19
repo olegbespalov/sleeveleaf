@@ -83,8 +83,6 @@
     <string name="collection_camera_help">Richte die Kamera auf den Code für die Sammlungsfreigabe auf deinem Computer.</string>
     <string name="collection_waiting_approval">Bestätige dieses Telefon am Computer.</string>
     <string name="collection_saved">Die Kopplung mit dem Computer ist auf diesem Telefon gespeichert.</string>
-    <string name="collection_check_connection">Verbindung prüfen</string>
-    <string name="collection_checking">Gespeicherte Verbindung zum Computer wird geprüft…</string>
     <string name="collection_verified">Mit der gekoppelten Sammlung verbunden.</string>
     <string name="collection_invalid_code">Verwende einen QR-Code aus der Android-Sammlungsfreigabe in den Desktop-Einstellungen.</string>
     <string name="collection_code_expired">Der Kopplungscode ist abgelaufen oder wurde bereits verwendet. Erstelle am Computer einen neuen Code.</string>
@@ -105,6 +103,12 @@
     <string name="sync_tab">Sync</string>
     <string name="collection_first_sync">Synchronisiere deine Sammlung mit dem Computer, um deine Karten offline anzusehen.</string>
     <string name="collection_open_sync">Sync öffnen</string>
+    <string name="collection_sync_now">Jetzt synchronisieren</string>
+    <string name="collection_syncing">Sammlung wird synchronisiert …</string>
+    <string name="collection_synced">Sammlung synchronisiert.</string>
+    <string name="collection_unchanged">Die Sammlung ist auf dem neuesten Stand.</string>
+    <string name="collection_last_sync">Letzte erfolgreiche Synchronisierung · %1$s</string>
+    <string name="collection_snapshot_expired">Der Stand auf dem Computer ist abgelaufen. Synchronisiere erneut, um den aktuellen Stand zu laden.</string>
     <string name="collection_data_error">Die Sammlung konnte auf diesem Gerät nicht gelesen oder gespeichert werden.</string>
     <string name="collection_search">Name, Nummer oder Aufbewahrungsort</string>
     <string name="collection_set">Set</string>

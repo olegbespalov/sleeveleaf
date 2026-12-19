@@ -2,6 +2,7 @@ package io.sleeveleaf.collection
 
 import android.annotation.SuppressLint
 import java.io.IOException
+import java.io.InputStream
 import java.net.Proxy
 import java.net.URI
 import java.nio.charset.CharacterCodingException
@@ -12,6 +13,8 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
 import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -25,6 +28,7 @@ internal enum class PairingProblem {
     REVOKED,
     KEY_CHANGED,
     COLLECTION_CHANGED,
+    SNAPSHOT_EXPIRED,
     INCOMPATIBLE,
     UNREACHABLE,
     SECURE_CONNECTION_FAILED
@@ -88,30 +92,82 @@ internal class CollectionPairingClient {
         return SavedCollectionPairing(code.endpoint, code.publicKeySha256, grant)
     }
 
-    fun source(saved: SavedCollectionPairing): Source =
+    suspend fun download(saved: SavedCollectionPairing, repository: ConfirmedCollectionRepository): Boolean {
+        val connection = connection(saved)
+        val source = source(connection, saved)
+        val credential = saved.grant.credential
+        val raw = connection.download("/collection/v1/manifest", credential) { it.readBounded(MAX_MANIFEST_BYTES) }
+        val manifest = parseSnapshot { decodeCollectionManifest(raw, source) }
+        val previous = repository.confirmed.first()
+        if (previous?.source == source && previous.snapshotId == manifest.snapshotId &&
+            repository.markSynced(source, manifest.snapshotId)
+        ) {
+            return false
+        }
+        parseSnapshot {
+            repository.install(
+                source,
+                raw,
+                flow {
+                    for ((index, chunk) in manifest.chunks.withIndex()) {
+                        val path = "/collection/v1/snapshots/${manifest.snapshotId}/$index"
+                        emit(connection.download(path, credential, gzip = true, read = chunk::readGzip))
+                    }
+                }
+            )
+        }
+        return true
+    }
+
+    private fun connection(saved: SavedCollectionPairing) =
         PinnedCollectionConnection(privateEndpoint(saved.endpoint), saved.publicKeySha256)
-            .request("/collection/v1/source", credential = saved.grant.credential)
+
+    private fun source(connection: PinnedCollectionConnection, saved: SavedCollectionPairing): Source =
+        connection.request("/collection/v1/source", credential = saved.grant.credential)
             .decode<Source>(unauthorized = PairingProblem.REVOKED)
             .also { it.requireSameCollection(saved.grant.source) }
+
+    private inline fun <T> parseSnapshot(parse: () -> T): T = try {
+        parse()
+    } catch (_: IllegalArgumentException) {
+        throw CollectionPairingFailure(PairingProblem.INCOMPATIBLE)
+    } catch (_: CharacterCodingException) {
+        throw CollectionPairingFailure(PairingProblem.INCOMPATIBLE)
+    }
 }
 
 internal class CollectionReply(val status: Int, val body: String?) {
     inline fun <reified T> decode(unauthorized: PairingProblem): T {
-        if (status != 200) {
-            throw CollectionPairingFailure(
-                when (status) {
-                    401 -> unauthorized
-                    403 -> PairingProblem.DENIED
-                    in 500..599 -> PairingProblem.UNREACHABLE
-                    else -> PairingProblem.INCOMPATIBLE
-                }
-            )
-        }
+        requireSuccess(status, unauthorized)
         return try {
             Json.decodeFromString<Message<T>>(requireNotNull(body)).body
         } catch (_: IllegalArgumentException) {
             throw CollectionPairingFailure(PairingProblem.INCOMPATIBLE)
         }
+    }
+}
+
+internal fun requireSuccess(status: Int, unauthorized: PairingProblem) {
+    if (status == 200) return
+    throw CollectionPairingFailure(
+        when (status) {
+            401 -> unauthorized
+            403 -> PairingProblem.DENIED
+            410 -> PairingProblem.SNAPSHOT_EXPIRED
+            in 500..599 -> PairingProblem.UNREACHABLE
+            else -> PairingProblem.INCOMPATIBLE
+        }
+    )
+}
+
+private fun InputStream.readBounded(limit: Int): ByteArray {
+    val output = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (true) {
+        val count = read(buffer, 0, minOf(buffer.size, limit - output.size() + 1))
+        if (count < 0) return output.toByteArray()
+        if (output.size() + count > limit) throw CollectionPairingFailure(PairingProblem.INCOMPATIBLE)
+        output.write(buffer, 0, count)
     }
 }
 
@@ -147,7 +203,35 @@ internal class PinnedCollectionConnection(private val endpoint: URI, keySha256: 
         credential: String? = null,
         data: String? = null,
         readTimeoutMillis: Int = 12_000
-    ): CollectionReply {
+    ): CollectionReply = exchange(path, credential, data, readTimeoutMillis, gzip = false) { connection ->
+        val status = connection.responseCode
+        val body = if (status == 200) {
+            connection.inputStream.use {
+                it.readBounded(MAX_CONTROL_BYTES).decodeToString(throwOnInvalidSequence = true)
+            }
+        } else {
+            null
+        }
+        CollectionReply(status, body)
+    }
+
+    fun download(path: String, credential: String, gzip: Boolean = false, read: (InputStream) -> ByteArray): ByteArray =
+        exchange(path, credential, data = null, readTimeoutMillis = 30_000, gzip) { connection ->
+            requireSuccess(connection.responseCode, PairingProblem.REVOKED)
+            if (gzip && !connection.contentEncoding.equals("gzip", ignoreCase = true)) {
+                throw CollectionPairingFailure(PairingProblem.INCOMPATIBLE)
+            }
+            connection.inputStream.use(read)
+        }
+
+    private fun <T> exchange(
+        path: String,
+        credential: String?,
+        data: String?,
+        readTimeoutMillis: Int,
+        gzip: Boolean,
+        receive: (HttpsURLConnection) -> T
+    ): T {
         val url = URI(endpoint.scheme, null, endpoint.host, endpoint.port, path, null, null).toURL()
         val connection = url.openConnection(Proxy.NO_PROXY) as HttpsURLConnection
         try {
@@ -157,6 +241,8 @@ internal class PinnedCollectionConnection(private val endpoint: URI, keySha256: 
             connection.connectTimeout = 7000
             connection.readTimeout = readTimeoutMillis
             connection.setRequestProperty("Accept", "application/json")
+            // Explicit negotiation keeps Android from transparently decoding a chunk.
+            connection.setRequestProperty("Accept-Encoding", if (gzip) "gzip" else "identity")
             if (credential != null) connection.setRequestProperty("Authorization", "Bearer $credential")
             if (data != null) {
                 val bytes = data.encodeToByteArray()
@@ -166,19 +252,7 @@ internal class PinnedCollectionConnection(private val endpoint: URI, keySha256: 
                 connection.setFixedLengthStreamingMode(bytes.size)
                 connection.outputStream.use { it.write(bytes) }
             }
-            val status = connection.responseCode
-            if (status != 200) return CollectionReply(status, null)
-            val bytes = ByteArray(MAX_CONTROL_BYTES + 1)
-            var size = 0
-            connection.inputStream.use { input ->
-                while (size < bytes.size) {
-                    val count = input.read(bytes, size, bytes.size - size)
-                    if (count < 0) break
-                    size += count
-                }
-            }
-            if (size > MAX_CONTROL_BYTES) throw CollectionPairingFailure(PairingProblem.INCOMPATIBLE)
-            return CollectionReply(status, bytes.decodeToString(endIndex = size, throwOnInvalidSequence = true))
+            return receive(connection)
         } catch (error: SSLException) {
             val keyChanged = generateSequence<Throwable>(error) { it.cause }.any { it is UnexpectedCollectionKey }
             throw CollectionPairingFailure(

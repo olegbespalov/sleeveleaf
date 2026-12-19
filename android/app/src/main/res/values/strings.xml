@@ -86,8 +86,6 @@
     <string name="collection_camera_help">Point the camera at the collection sharing code on your desktop.</string>
     <string name="collection_waiting_approval">Confirm this phone on the desktop.</string>
     <string name="collection_saved">Desktop pairing saved on this phone.</string>
-    <string name="collection_check_connection">Check connection</string>
-    <string name="collection_checking">Checking the saved desktop connection…</string>
     <string name="collection_verified">Connected to your paired collection.</string>
     <string name="collection_invalid_code">Use a QR code from Android collection sharing in desktop Settings.</string>
     <string name="collection_code_expired">The pairing code expired or was already used. Request a new code on the desktop.</string>
@@ -108,6 +106,12 @@
     <string name="sync_tab">Sync</string>
     <string name="collection_first_sync">Sync with your desktop to browse your cards offline.</string>
     <string name="collection_open_sync">Open Sync</string>
+    <string name="collection_sync_now">Sync now</string>
+    <string name="collection_syncing">Syncing collection…</string>
+    <string name="collection_synced">Collection synced.</string>
+    <string name="collection_unchanged">Collection is up to date.</string>
+    <string name="collection_last_sync">Last successful sync · %1$s</string>
+    <string name="collection_snapshot_expired">The desktop snapshot expired. Sync again to download a fresh copy.</string>
     <string name="collection_data_error">Could not read or save the collection on this phone.</string>
     <string name="collection_search">Name, number or location</string>
     <string name="collection_set">Set</string>

@@ -85,8 +85,6 @@
     <string name="collection_camera_help">Наведите камеру на код подключения к коллекции на компьютере.</string>
     <string name="collection_waiting_approval">Подтвердите подключение телефона на компьютере.</string>
     <string name="collection_saved">Подключение к компьютеру сохранено на телефоне.</string>
-    <string name="collection_check_connection">Проверить подключение</string>
-    <string name="collection_checking">Проверяем сохранённое подключение к компьютеру…</string>
     <string name="collection_verified">Подключение к вашей коллекции подтверждено.</string>
     <string name="collection_invalid_code">Используйте QR-код из настроек доступа к коллекции с Android на компьютере.</string>
     <string name="collection_code_expired">Срок действия кода истёк или код уже использовали. Получите новый код на компьютере.</string>
@@ -107,6 +105,12 @@
     <string name="sync_tab">Синхронизация</string>
     <string name="collection_first_sync">Синхронизируйте коллекцию с компьютером, чтобы просматривать карты офлайн.</string>
     <string name="collection_open_sync">Открыть синхронизацию</string>
+    <string name="collection_sync_now">Синхронизировать</string>
+    <string name="collection_syncing">Синхронизация коллекции…</string>
+    <string name="collection_synced">Коллекция синхронизирована.</string>
+    <string name="collection_unchanged">Коллекция уже актуальна.</string>
+    <string name="collection_last_sync">Последняя успешная синхронизация · %1$s</string>
+    <string name="collection_snapshot_expired">Снимок коллекции на компьютере устарел. Повторите синхронизацию, чтобы загрузить свежий снимок.</string>
     <string name="collection_data_error">Не удалось прочитать или сохранить коллекцию на этом устройстве.</string>
     <string name="collection_search">Название, номер или место хранения</string>
     <string name="collection_set">Выпуск</string>
