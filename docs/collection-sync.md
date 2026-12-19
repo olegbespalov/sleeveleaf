@@ -93,6 +93,12 @@ Do not replay edits from another collection or a prior generation.
 | `release_year`, `last_added_at`, `location` | Nullable printing year, UTC Unix milliseconds and storage location. |
 | `reference_art` | True when the representative printing uses a different language from the copy. |
 
+When a legacy position is missing its cached printing, use its printing ID
+as the display name and leave unknown metadata empty. Keep the exact key and
+revision so the position remains editable. Include the position's own names
+when they are known. Additional search aliases are bounded and omit deleted
+manual cards.
+
 Emit explicit nulls for unknown position fields. Keep bytes for images,
 unowned catalogs, private notes and scanner photos out of the snapshot.
 Transfer previews independently in V1 of the work plan.

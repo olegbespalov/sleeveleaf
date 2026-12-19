@@ -766,6 +766,9 @@ impl Store {
             set: p.set.clone(),
             entries: vec![entry],
         };
+        if changed {
+            Self::write_set(&tx, &set.catalog, set.complete)?;
+        }
         let receipt = Self::write_batch(
             &tx,
             &set.catalog,
@@ -785,9 +788,6 @@ impl Store {
                 &StorageKey::new(p, &language, &item.finish),
                 location,
             )?;
-        }
-        if changed {
-            Self::write_set(&tx, &set.catalog, set.complete)?;
         }
         tx.commit()?;
         Ok(receipt)
@@ -1506,7 +1506,7 @@ impl Store {
         &mut self,
         id: Uuid,
         hash: &[u8; 32],
-        positions: &[Entry],
+        positions: &[(String, Entry)],
         manual: Vec<ManualAddition>,
         deck: Option<DeckTarget<'_>>,
     ) -> Result<Option<Vec<u64>>> {
@@ -1517,17 +1517,27 @@ impl Store {
         if Self::has_receipt(&tx, &id, hash)? {
             return Ok(None);
         }
+        let mut sets = HashMap::new();
+        for (code, position) in positions {
+            let saved = match sets.entry(code) {
+                std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(Self::read_set(&tx, code)?.context("set is no longer cached")?)
+                }
+            };
+            Self::validate_cached_entry(&saved.catalog, position)?;
+        }
         let deck = deck.map(|target| target.resolve(&tx)).transpose()?;
         let activity = Recorder::start(&tx, self.1)?;
-        for position in positions {
+        for (_, position) in positions {
             Self::write_entry(&activity, position, deck)?;
         }
-        let mut sets = HashMap::new();
+        let mut manual_sets = HashMap::new();
         for (index, row) in manual.into_iter().enumerate() {
-            Self::write_manual_row(&activity, &mut sets, row, None, deck)
+            Self::write_manual_row(&activity, &mut manual_sets, row, None, deck)
                 .with_context(|| format!("manual row {}", index + 1))?;
         }
-        for saved in sets.values() {
+        for saved in manual_sets.values() {
             Self::write_set(&tx, &saved.catalog, saved.complete)?;
         }
         let mut query = tx.prepare_cached(
@@ -1535,7 +1545,9 @@ impl Store {
         )?;
         let totals = positions
             .iter()
-            .map(|p| query.query_row(params![p.printing_id, p.language, p.finish], |r| r.get(0)))
+            .map(|(_, p)| {
+                query.query_row(params![p.printing_id, p.language, p.finish], |r| r.get(0))
+            })
             .collect::<rusqlite::Result<_>>()?;
         drop(query);
         Self::record_receipt(&tx, &id, hash)?;
@@ -1639,18 +1651,30 @@ impl Store {
             );
             return Ok(Receipt::Duplicate);
         }
+        // A caller can hold the pre-restore catalog. Check the exact resolved
+        // keys against the current cache while holding the inventory write lock.
+        let current = Self::read_set(tx, &batch.set)?.context("set is no longer cached")?;
         let deck = deck.map(|target| target.resolve(tx)).transpose()?;
         let activity = Recorder::start(tx, source)?;
         for item in &batch.entries {
-            let p = catalog
-                .printing(&item.printing_id)
-                .context("unknown printing")?;
-            ensure!(p.finishes.contains(&item.finish), "finish not available");
+            Self::validate_cached_entry(catalog, item)?;
+            Self::validate_cached_entry(&current.catalog, item)?;
             Self::write_entry(&activity, item, deck)?;
         }
         Self::record_receipt(tx, &id, &submitted)?;
         activity.finish()?;
         Ok(Receipt::Added)
+    }
+
+    fn validate_cached_entry(catalog: &Catalog, entry: &Entry) -> Result<()> {
+        let printing = catalog
+            .printing(&entry.printing_id)
+            .context("unknown printing")?;
+        ensure!(
+            printing.finishes.contains(&entry.finish),
+            "finish not available"
+        );
+        Ok(())
     }
 
     pub(crate) fn addition_hash(
@@ -2308,6 +2332,7 @@ mod tests {
     fn an_existing_resolved_receipt_is_still_accepted() -> Result<()> {
         let catalog = catalog();
         let mut store = Store::open(Path::new(":memory:"))?;
+        store.cache_full_set(catalog.clone())?;
         let mut batch = Batch {
             id: Uuid::new_v4(),
             set: catalog.code.clone(),
@@ -2440,6 +2465,7 @@ mod tests {
         store.adjust_quantity(&legacy_copy, false)?;
         assert!(store.latest_additions()?.is_empty());
 
+        store.cache_full_set(catalog())?;
         let mut batch = Batch {
             id: uuid::Uuid::new_v4(),
             set: "demo".into(),

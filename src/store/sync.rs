@@ -163,8 +163,10 @@ mod tests {
             finish: "foil".into(),
             ..lantern()
         };
+        let catalog = fixture::catalog();
+        old.cache_full_set(catalog.clone())?;
         old.apply_album_batch_to(
-            &fixture::catalog(),
+            &catalog,
             batch(vec![foil.clone()]),
             Some(DeckTarget::Name("Travel")),
         )?;
@@ -206,6 +208,7 @@ mod tests {
         let mut store = Store::open(&temp.path().join("collection.sqlite3"))?;
         let copy = lantern();
         let catalog = fixture::catalog();
+        store.cache_full_set(catalog.clone())?;
         store.apply(&catalog, &batch(vec![copy.clone()]))?;
         let first = revision(&store, &copy)?;
         let original_batch = store.inventory_activity(1)?[0].id;
@@ -237,10 +240,9 @@ mod tests {
             language: "custom".into(),
             ..lantern()
         };
-        store.apply(
-            &fixture::catalog(),
-            &batch(vec![copy.clone(), other.clone()]),
-        )?;
+        let catalog = fixture::catalog();
+        store.cache_full_set(catalog.clone())?;
+        store.apply(&catalog, &batch(vec![copy.clone(), other.clone()]))?;
         let original = revision(&store, &copy)?;
         let unrelated = revision(&store, &other)?;
         let deck = store.create_deck("Travel")?;
@@ -443,6 +445,7 @@ mod tests {
         backup::export_file(&original, &archive)?;
         let reviewed = backup::ReviewedBackup::from_file(&archive)?;
         let mut target = Store::open(&path)?;
+        target.cache_full_set(catalog.clone())?;
         target.apply(&catalog, &batch(vec![copy.clone()]))?;
         let before = target.sync_source()?;
         let initial = revision(&target, &copy)?;

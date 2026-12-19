@@ -438,6 +438,7 @@ mod tests {
         let mut store = Store::open(&path)?;
         let mut other = Store::open(&path)?;
         let catalog = fixture::catalog();
+        store.cache_full_set(catalog.clone())?;
         let first = entry("en-47a", "en", "nonfoil", 2);
         let second = entry("de-47a", "de", "foil", 3);
         let third = entry("en-122", "en", "nonfoil", 4);

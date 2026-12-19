@@ -486,7 +486,7 @@ impl Mcp {
         };
 
         let mut groups = HashMap::new();
-        let mut positions = Vec::<Entry>::new();
+        let mut positions = Vec::<(String, Entry)>::new();
         let mut details = Vec::new();
         for (i, (row, submitted)) in rows.iter().zip(&input.entries).enumerate() {
             match cached.resolve(row) {
@@ -497,12 +497,15 @@ impl Mcp {
                         .entry((p.id.as_str(), row.language.as_str(), finish))
                         .or_insert(next);
                     if index == next {
-                        positions.push(Entry {
-                            printing_id: p.id.clone(),
-                            language: row.language.clone(),
-                            finish: finish.into(),
-                            quantity: 0,
-                        });
+                        positions.push((
+                            row.set.clone(),
+                            Entry {
+                                printing_id: p.id.clone(),
+                                language: row.language.clone(),
+                                finish: finish.into(),
+                                quantity: 0,
+                            },
+                        ));
                         details.push(Position {
                             set: &row.set,
                             collector_number: &p.number,
@@ -522,16 +525,13 @@ impl Mcp {
                             }),
                         });
                     }
-                    let quantity = &mut positions
-                        .get_mut(index)
-                        .context("unresolved position")?
-                        .quantity;
-                    if row.quantity > MAX_QUANTITY - *quantity {
+                    let (_, position) = positions.get_mut(index).context("unresolved position")?;
+                    if row.quantity > MAX_QUANTITY - position.quantity {
                         issues.push(
                             json!({"row": i + 1, "reason": "invalid_quantity", "entry": submitted}),
                         );
                     } else {
-                        *quantity += row.quantity;
+                        position.quantity += row.quantity;
                     }
                 }
                 Err(reason) => {
@@ -542,9 +542,12 @@ impl Mcp {
         if !issues.is_empty() {
             return Ok(review(issues));
         }
-        let copies: u64 = positions.iter().map(|p| u64::from(p.quantity)).sum::<u64>()
+        let copies: u64 = positions
+            .iter()
+            .map(|(_, p)| u64::from(p.quantity))
+            .sum::<u64>()
             + manual.iter().map(|p| u64::from(p.quantity())).sum::<u64>();
-        for (detail, position) in details.iter_mut().zip(&positions) {
+        for (detail, (_, position)) in details.iter_mut().zip(&positions) {
             detail.quantity = position.quantity;
         }
         let mut result = if let Some((id, hash)) = receipt {

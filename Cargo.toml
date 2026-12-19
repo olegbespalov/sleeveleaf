@@ -41,6 +41,9 @@ unicode-normalization = "0.1"
 unic-langid = "0.9"
 uuid = { version = "1", features = ["v4", "serde"] }
 
+[dev-dependencies]
+rusqlite = { version = "0.41", features = ["trace"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
 

@@ -7,6 +7,9 @@ use crate::{
 use anyhow::{Context, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+// Even if every byte needs JSON escaping, extra names stay well below 1 MiB.
+const MAX_EXTRA_SEARCH_NAME_BYTES: usize = 16 * 1024;
+
 struct InventoryRow {
     entry: Entry,
     revision: String,
@@ -94,20 +97,31 @@ impl Store {
                 aliases.entry(gallery_group(printing)).or_default();
             }
             for printing in &catalog.printings {
+                if printing.is_manual() && !owned_ids.contains(printing.id.as_str()) {
+                    continue;
+                }
                 if let Some(names) = aliases.get_mut(&gallery_group(printing)) {
                     names.insert(&printing.name);
                     names.extend(printing.printed_name.as_deref());
                 }
             }
         }
+        for names in aliases.values_mut() {
+            let mut remaining = MAX_EXTRA_SEARCH_NAME_BYTES;
+            names.retain(|name| {
+                if let Some(next) = remaining.checked_sub(name.len() + 3) {
+                    remaining = next;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
 
         inventory
             .into_iter()
             .map(|row| {
                 let entry = row.entry;
-                let &(printing, catalog, coverage) = metadata
-                    .get(entry.printing_id.as_str())
-                    .context("owned printing is missing from its catalog")?;
                 let finish = ManualFinish::ALL
                     .into_iter()
                     .find(|finish| finish.key() == entry.finish)
@@ -115,53 +129,66 @@ impl Store {
                 let revision = (!row.revision.is_empty())
                     .then_some(row.revision)
                     .context("missing inventory sync revision")?;
-                let group = gallery_group(printing);
-                let group_id = match group {
-                    (set, Some(number)) => format!("set:{}:{set}{number}", set.len()),
-                    (id, None) => format!("printing:{id}"),
-                };
-                let search_names = aliases
-                    .get(&group)
-                    .into_iter()
-                    .flatten()
-                    .map(|name| (*name).to_owned())
-                    .collect();
-                let set = (!catalog.code.is_empty()).then(|| catalog.code.clone());
-                let set_name = (!catalog.name.is_empty()).then(|| catalog.name.clone());
-                let (set_owned, set_size) = match coverage {
-                    SetCoverage::Known { owned, total } => (owned, Some(u32::try_from(total)?)),
-                    SetCoverage::Unknown { owned } => (owned, None),
-                };
-                let set_owned = set.as_ref().map(|_| u32::try_from(set_owned)).transpose()?;
-                let location = locations
-                    .get(printing, &entry.language, &entry.finish)
-                    .map(str::to_owned);
-                let reference_art = printing.lang != entry.language;
-                Ok(Position {
+                // Old writes can leave a valid inventory key without display
+                // data. Preserve it and let a later metadata refresh fill it in.
+                let mut position = Position {
                     key: PositionKey {
-                        printing_id: entry.printing_id,
+                        printing_id: entry.printing_id.clone(),
                         language: entry.language,
                         finish,
                     },
                     revision,
-                    group_id,
+                    group_id: format!("printing:{}", entry.printing_id),
                     quantity: entry.quantity,
                     in_deck: row.in_deck,
-                    name: printing.name.clone(),
-                    printed_name: (!reference_art)
-                        .then(|| printing.printed_name.clone())
-                        .flatten(),
-                    search_names,
-                    set,
-                    set_name,
-                    set_size,
-                    set_owned,
-                    collector_number: printing.collector_number().map(str::to_owned),
-                    release_year: printing.release_year,
+                    name: entry.printing_id,
+                    printed_name: None,
+                    search_names: Vec::new(),
+                    set: None,
+                    set_name: None,
+                    set_size: None,
+                    set_owned: None,
+                    collector_number: None,
+                    release_year: None,
                     last_added_at: row.last_added_at,
-                    location,
-                    reference_art,
-                })
+                    location: None,
+                    reference_art: false,
+                };
+                if let Some(&(printing, catalog, coverage)) =
+                    metadata.get(position.key.printing_id.as_str())
+                {
+                    let group = gallery_group(printing);
+                    if let (set, Some(number)) = group {
+                        position.group_id = format!("set:{}:{set}{number}", set.len());
+                    }
+                    let mut names = BTreeSet::from([printing.name.as_str()]);
+                    names.extend(printing.printed_name.as_deref());
+                    names.extend(aliases.get(&group).into_iter().flatten().copied());
+                    position.search_names = names.into_iter().map(str::to_owned).collect();
+                    position.name.clone_from(&printing.name);
+                    position.reference_art = printing.lang != position.key.language;
+                    if !position.reference_art {
+                        position.printed_name.clone_from(&printing.printed_name);
+                    }
+                    if !catalog.code.is_empty() {
+                        position.set = Some(catalog.code.clone());
+                        let owned = match coverage {
+                            SetCoverage::Known { owned, total } => {
+                                position.set_size = Some(u32::try_from(total)?);
+                                owned
+                            }
+                            SetCoverage::Unknown { owned } => owned,
+                        };
+                        position.set_owned = Some(u32::try_from(owned)?);
+                    }
+                    position.set_name = (!catalog.name.is_empty()).then(|| catalog.name.clone());
+                    position.collector_number = printing.collector_number().map(str::to_owned);
+                    position.release_year = printing.release_year;
+                    position.location = locations
+                        .get(printing, &position.key.language, position.key.finish.key())
+                        .map(str::to_owned);
+                }
+                Ok(position)
             })
             .collect()
     }
@@ -173,10 +200,12 @@ mod tests {
     use crate::{
         catalog::{Batch, ManualCard, fixture},
         decks::{DeckEdit, DeckPosition},
-        store::activity::AdditionSource,
+        store::{Receipt, activity::AdditionSource, backup},
     };
     use flate2::read::GzDecoder;
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
     use std::io::Read;
+    use std::sync::mpsc;
     use uuid::Uuid;
 
     fn decode(snapshot: &PreparedSnapshot) -> Result<Vec<Position>> {
@@ -192,6 +221,163 @@ mod tests {
         assert!(snapshot.gzip_chunk(manifest.chunks.len()).is_none());
         assert_eq!(positions.len(), usize::try_from(manifest.position_count)?);
         Ok(positions)
+    }
+
+    #[test]
+    fn a_restore_rejects_resolved_keys_missing_from_the_new_catalog() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("collection.sqlite3");
+        let backup_db = dir.path().join("other.sqlite3");
+        let archive = dir.path().join("other.sleeveleaf-backup");
+        let mut writer = Store::open(&path)?.with_addition_source(AdditionSource::Mcp);
+        let catalog = fixture::catalog();
+        writer.cache_full_set(catalog.clone())?;
+        let restored = crate::catalog::Catalog {
+            printings: vec![
+                catalog
+                    .printing("en-122")
+                    .context("saved printing")?
+                    .clone(),
+            ],
+            ..catalog.clone()
+        };
+        Store::open(&backup_db)?.cache_full_set(restored)?;
+        backup::export_file(&backup_db, &archive)?;
+        backup::ReviewedBackup::from_file(&archive)?.restore(&path)?;
+
+        let batch = Batch {
+            id: Uuid::new_v4(),
+            set: catalog.code.clone(),
+            entries: ["en-122", "en-47a"]
+                .into_iter()
+                .map(|id| Entry {
+                    printing_id: id.into(),
+                    language: "en".into(),
+                    finish: "nonfoil".into(),
+                    quantity: 1,
+                })
+                .collect(),
+        };
+        assert!(writer.apply(&catalog, &batch).is_err());
+        assert!(writer.apply_album_batch(&catalog, batch.clone()).is_err());
+        let numbered: Vec<_> = batch
+            .entries
+            .iter()
+            .cloned()
+            .map(|entry| (batch.set.clone(), entry))
+            .collect();
+        let numbered_id = Uuid::new_v4();
+        let hash = [7; 32];
+        assert!(
+            writer
+                .apply_numbered_batch(numbered_id, &hash, &numbered, Vec::new(), None)
+                .is_err()
+        );
+        assert!(writer.copies()?.is_empty());
+        assert!(writer.inventory_activity(1)?.is_empty());
+        assert!(decode(&writer.prepare_collection_snapshot()?)?.is_empty());
+
+        writer.cache_full_set(catalog.clone())?;
+        assert_eq!(writer.apply_album_batch(&catalog, batch)?, Receipt::Added);
+        assert_eq!(
+            writer.apply_numbered_batch(numbered_id, &hash, &numbered, Vec::new(), None)?,
+            Some(vec![2, 2])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn exports_legacy_positions_without_catalog_metadata() -> Result<()> {
+        let mut store = Store::open(std::path::Path::new(":memory:"))?;
+        // Older versions accepted a cached batch even after its catalog disappeared.
+        store.0.execute(
+            "INSERT INTO inventory VALUES('en-47a', 'en', 'nonfoil', 3)",
+            [],
+        )?;
+        let missing = store.prepare_collection_snapshot()?;
+        let rows = decode(&missing)?;
+        let [row] = rows.as_slice() else {
+            anyhow::bail!("expected one owned position")
+        };
+        assert_eq!(row.name, "en-47a");
+        assert_eq!(row.set, None);
+        assert_eq!(row.collector_number, None);
+        assert_eq!(row.quantity, 3);
+
+        store.cache_full_set(fixture::catalog())?;
+        let recovered = store.prepare_collection_snapshot()?;
+        let recovered_rows = decode(&recovered)?;
+        let [card] = recovered_rows.as_slice() else {
+            anyhow::bail!("expected one recovered position")
+        };
+        assert_eq!(card.key, row.key);
+        assert_eq!(card.revision, row.revision);
+        assert_eq!(card.name, "Paper Lantern");
+        assert_ne!(
+            recovered.manifest().body.snapshot_id,
+            missing.manifest().body.snapshot_id
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn search_aliases_stay_bounded_and_exclude_deleted_manual_names() -> Result<()> {
+        let mut store = Store::open(std::path::Path::new(":memory:"))?;
+        store.add_manual_cards(
+            Uuid::new_v4(),
+            &[ManualCard {
+                name: "0 Former local title".into(),
+                set: Some("demo".into()),
+                collector_number: Some("47a".into()),
+                language: "en".into(),
+                quantity: 1,
+                ..ManualCard::default()
+            }],
+        )?;
+        let added = store.inventory_activity(1)?[0].id;
+        assert!(store.undo_latest_addition(added)?);
+
+        let mut catalog = fixture::catalog();
+        let mut owned = catalog.printing("en-47a").context("owned fixture")?.clone();
+        owned.name = "Z Paper Lantern".into();
+        owned.printed_name = Some("灯籠".into());
+        let prefix = "あ".repeat(150);
+        catalog.printings = (0..2400)
+            .map(|i| Printing {
+                id: format!("alias-{i}"),
+                name: format!("A {prefix} {i}"),
+                printed_name: None,
+                ..owned.clone()
+            })
+            .collect();
+        catalog.printings.push(owned.clone());
+        store.cache_full_set(catalog.clone())?;
+        store.apply(
+            &catalog,
+            &Batch {
+                id: Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: vec![Entry {
+                    printing_id: owned.id,
+                    language: "en".into(),
+                    finish: "nonfoil".into(),
+                    quantity: 1,
+                }],
+            },
+        )?;
+        let rows = decode(&store.prepare_collection_snapshot()?)?;
+        let [row] = rows.as_slice() else {
+            anyhow::bail!("expected one owned position")
+        };
+        assert!(row.search_names.contains(&"Z Paper Lantern".to_owned()));
+        assert!(row.search_names.contains(&"灯籠".to_owned()));
+        assert!(
+            !row.search_names
+                .contains(&"0 Former local title".to_owned())
+        );
+        assert!(row.search_names.iter().any(|name| name.starts_with("A ")));
+        assert!(row.search_names.len() < catalog.printings.len());
+        Ok(())
     }
 
     #[test]
@@ -440,16 +626,41 @@ mod tests {
                 entries: vec![entry.clone()],
             },
         )?;
-        let reader = Store::open_existing(&path, false)?;
+        let mut reader = Store::open_existing(&path, false)?;
         let before = reader.prepare_collection_snapshot()?;
-        let frozen = reader.read_snapshot(|db| {
-            assert_eq!(db.sync_source()?, before.manifest().body.source);
-            catalog.name = "Updated Set Name".into();
-            writer.cache_full_set(catalog.clone())?;
-            writer.adjust_quantity(&entry, true)?;
-            writer.set_storage_location("demo", "en-47a", "en", "nonfoil", Some("Binder B"))?;
-            db.prepare_collection_snapshot()
-        })?;
+        let mut updated_catalog = catalog.clone();
+        updated_catalog.name = "Updated Set Name".into();
+        let mut edit = Some((writer, entry, updated_catalog));
+        let (send, receive) = mpsc::channel::<Result<()>>();
+        // Commit from the other connection after the exporter's first row.
+        // The exporter must start its own transaction to keep reading that version.
+        reader.0.trace_v2(
+            TraceEventCodes::SQLITE_TRACE_ROW,
+            Some(move |event: TraceEvent<'_>| {
+                if let TraceEvent::Row(statement) = event
+                    && statement.sql().contains("FROM sync_source")
+                    && let Some((mut writer, entry, catalog)) = edit.take()
+                {
+                    let result = (|| {
+                        writer.cache_full_set(catalog)?;
+                        writer.adjust_quantity(&entry, true)?;
+                        writer.set_storage_location(
+                            "demo",
+                            "en-47a",
+                            "en",
+                            "nonfoil",
+                            Some("Binder B"),
+                        )?;
+                        Ok(())
+                    })();
+                    send.send(result).expect("test receives the write result");
+                }
+            }),
+        )?;
+        let frozen = reader.prepare_collection_snapshot()?;
+        receive
+            .try_recv()
+            .context("concurrent write did not run inside export")??;
         let next = reader.prepare_collection_snapshot()?;
         assert_eq!(
             before.manifest().body.snapshot_id,
@@ -471,6 +682,7 @@ mod tests {
         assert_ne!(previous[0].revision, updated[0].revision);
 
         catalog.name = "Metadata Only".into();
+        let mut writer = Store::open_existing(&path, true)?;
         writer.cache_full_set(catalog)?;
         let renamed = reader.prepare_collection_snapshot()?;
         assert_ne!(
