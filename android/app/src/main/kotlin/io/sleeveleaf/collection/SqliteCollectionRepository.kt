@@ -20,11 +20,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
-private const val ACTIVE_SLOT = "(SELECT slot FROM confirmed_snapshot WHERE singleton = 1)"
+internal const val ACTIVE_SLOT = "(SELECT slot FROM confirmed_snapshot WHERE singleton = 1)"
 
 /** Reuse one database helper for the app's confirmed collection. */
 internal class CollectionSnapshotDatabase(context: Context, name: String = "confirmed-collection.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 2) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 3) {
     val installs = Mutex()
     val changes = MutableStateFlow(0L)
 
@@ -65,19 +65,35 @@ internal class CollectionSnapshotDatabase(context: Context, name: String = "conf
             ) WITHOUT ROWID
             """.trimIndent()
         )
+        db.createEditQueue()
         db.execSQL("CREATE INDEX collection_variants ON collection_position(slot, group_id, language, finish)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion == 1 && newVersion == 2) {
+        check(oldVersion in 1..2 && newVersion == 3) {
             "Unsupported collection database upgrade: $oldVersion to $newVersion"
         }
-        db.rebuildSearchText()
+        if (oldVersion == 1) db.rebuildSearchText()
+        db.createEditQueue()
     }
 }
 
-internal class SqliteCollectionRepository(private val database: CollectionSnapshotDatabase) :
-    ConfirmedCollectionRepository {
+internal class SqliteCollectionRepository(private val database: CollectionSnapshotDatabase) : CollectionRepository {
+    private val queue = CollectionEditQueue(database)
+    override val pending = read { it.activeEdits() }
+
+    override suspend fun enqueue(edit: Edit) = queue.enqueue(edit)
+
+    override suspend fun adjust(source: Source, position: Position, delta: Int) = queue.adjust(source, position, delta)
+
+    override suspend fun cancelUnsent(operationId: UUID) = queue.cancel(operationId)
+
+    override suspend fun resolve(operationId: UUID, replacement: Edit?) = queue.resolve(operationId, replacement)
+
+    override suspend fun nextForDelivery(source: Source): Edit? = queue.freeze(source)
+
+    override suspend fun recordReply(source: Source, reply: EditReply) = queue.record(source, reply)
+
     override val confirmed: Flow<ConfirmedSnapshot?> = read { db ->
         db.rawQuery(
             "SELECT collection_id, generation, snapshot_id, synced_at FROM confirmed_snapshot",
@@ -97,7 +113,7 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
 
     override val galleryOptions: Flow<GalleryOptions> = read { db ->
         db.rawQuery(
-            "SELECT DISTINCT set_code, language FROM collection_position WHERE slot = $ACTIVE_SLOT",
+            "SELECT DISTINCT set_code, language FROM visible_position",
             null
         ).use { cursor ->
             val sets = sortedSetOf<String>()
@@ -112,7 +128,7 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
 
     override fun gallery(query: GalleryQuery, offset: Int, limit: Int): Flow<List<GalleryRow>> {
         require(offset >= 0 && limit > 0)
-        val filters = mutableListOf("slot = $ACTIVE_SLOT")
+        val filters = mutableListOf<String>()
         val args = mutableListOf<String>()
         query.set?.let {
             filters.add("set_code = ?")
@@ -137,17 +153,16 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         val sql = """
             WITH page AS (
                 SELECT group_id, language, finish, MIN(sort_name) AS name
-                FROM collection_position
-                WHERE ${filters.joinToString(" AND ")}
+                FROM visible_position
+                ${if (filters.isEmpty()) "" else "WHERE " + filters.joinToString(" AND ")}
                 GROUP BY group_id, language, finish
                 $matchingGroups
                 ORDER BY name, group_id, language, finish
                 LIMIT ? OFFSET ?
             )
             SELECT position.payload
-            FROM page JOIN collection_position AS position
-                ON position.slot = $ACTIVE_SLOT
-                AND position.group_id = page.group_id
+            FROM page JOIN visible_position AS position
+                ON position.group_id = page.group_id
                 AND position.language = page.language
                 AND position.finish = page.finish
             ORDER BY page.name, page.group_id, page.language, page.finish, position.printing_id
@@ -162,8 +177,8 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
     override fun details(variant: Variant): Flow<GalleryRow?> = read { db ->
         val positions = db.positions(
             """
-            SELECT payload FROM collection_position
-            WHERE slot = $ACTIVE_SLOT AND group_id = ? AND language = ? AND finish = ?
+            SELECT payload FROM visible_position
+            WHERE group_id = ? AND language = ? AND finish = ?
             ORDER BY printing_id
             """.trimIndent(),
             arrayOf(variant.groupId, variant.language, variant.finish.name)
@@ -174,8 +189,8 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
     override fun position(key: PositionKey): Flow<Position?> = read { db ->
         db.positions(
             """
-            SELECT payload FROM collection_position
-            WHERE slot = $ACTIVE_SLOT AND printing_id = ? AND language = ? AND finish = ?
+            SELECT payload FROM visible_position
+            WHERE printing_id = ? AND language = ? AND finish = ?
             """.trimIndent(),
             arrayOf(key.printingId, key.language, key.finish.name)
         ).singleOrNull()
@@ -209,6 +224,7 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
                     }
                     insertWithOnConflict("confirmed_snapshot", null, metadata, SQLiteDatabase.CONFLICT_REPLACE)
                         .also { check(it == 1L) }
+                    reconcile(incoming.source)
                     delete("collection_position", "slot = ?", arrayOf((1 - inactiveSlot).toString()))
                 }
                 database.changes.update { it + 1 }
@@ -219,12 +235,16 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
     override suspend fun markSynced(source: Source, snapshotId: String): Boolean = withContext(Dispatchers.IO) {
         database.installs.withLock {
             val timestamp = ContentValues().apply { put("synced_at", System.currentTimeMillis()) }
-            val updated = database.writableDatabase.update(
-                "confirmed_snapshot",
-                timestamp,
-                "singleton = 1 AND collection_id = ? AND generation = ? AND snapshot_id = ?",
-                arrayOf(source.collectionId.toString(), source.generation.toString(), snapshotId)
-            ) == 1
+            var updated = false
+            database.writableDatabase.writeTransaction {
+                updated = update(
+                    "confirmed_snapshot",
+                    timestamp,
+                    "singleton = 1 AND collection_id = ? AND generation = ? AND snapshot_id = ?",
+                    arrayOf(source.collectionId.toString(), source.generation.toString(), snapshotId)
+                ) == 1
+                if (updated) reconcile(source)
+            }
             if (updated) database.changes.update { it + 1 }
             updated
         }
@@ -235,7 +255,7 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
     }.distinctUntilChanged()
 }
 
-private inline fun SQLiteDatabase.writeTransaction(write: SQLiteDatabase.() -> Unit) {
+internal inline fun SQLiteDatabase.writeTransaction(write: SQLiteDatabase.() -> Unit) {
     beginTransactionNonExclusive()
     var failure: Throwable? = null
     try {
@@ -307,7 +327,7 @@ private fun Position.searchText(): String {
     return foldSearchText(fields.joinToString("\u001f"))
 }
 
-private fun Position.values(slot: Int) = ContentValues().apply {
+internal fun Position.values(slot: Int) = ContentValues().apply {
     put("slot", slot)
     put("printing_id", key.printingId)
     put("language", key.language)

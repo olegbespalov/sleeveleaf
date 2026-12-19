@@ -149,7 +149,7 @@ internal data class Chunk(val bytes: Int, val positions: Int, val sha256: String
         val rows = Json.decodeFromString<List<Position>>(raw.decodeToString(throwOnInvalidSequence = true))
         require(positions > 0 && rows.size == positions)
         for (row in rows) {
-            require(row.quantity in 1..1_000_000)
+            require(row.quantity in 1..MAX_QUANTITY)
             require(row.key.printingId.isNotBlank() && row.key.language.isNotBlank())
             require(row.revision.isNotBlank() && row.groupId.isNotBlank())
             require(row.setSize == null || row.setSize >= 0)

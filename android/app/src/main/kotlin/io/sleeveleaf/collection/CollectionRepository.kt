@@ -2,6 +2,7 @@ package io.sleeveleaf.collection
 
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.Serializable
 
 internal data class GalleryQuery(
     val search: String = "",
@@ -19,7 +20,18 @@ internal data class GalleryOptions(val sets: List<String>, val languages: List<S
 
 internal data class ConfirmedSnapshot(val source: Source, val snapshotId: String, val syncedAtMillis: Long)
 
-internal data class PendingEdit(val edit: Edit, val original: Position?, val sent: Boolean, val outcome: Outcome?)
+@Serializable
+internal data class PendingEdit(
+    val edit: Edit,
+    val original: Position?,
+    val sent: Boolean = false,
+    val outcome: Outcome? = null,
+    // A follow-up never mutates the request that may already be committed.
+    val laterQuantity: Int? = null,
+    val current: Position? = null,
+    // A restore reply alone does not provide a new baseline for review.
+    val awaitingSnapshot: Boolean = false
+)
 
 /** Local reads of the last successful transfer. No method opens a network connection. */
 internal interface ConfirmedCollectionRepository {
@@ -42,11 +54,14 @@ internal interface ConfirmedCollectionRepository {
     suspend fun markSynced(source: Source, snapshotId: String): Boolean
 }
 
-/** Once edits are enabled, local reads include pending changes over the confirmed snapshot. */
+/** Local reads include pending changes over the confirmed snapshot. */
 internal interface CollectionRepository : ConfirmedCollectionRepository {
     val pending: Flow<List<PendingEdit>>
 
     suspend fun enqueue(edit: Edit)
+
+    /** Apply repeated taps to the latest local value inside the write transaction. */
+    suspend fun adjust(source: Source, position: Position, delta: Int)
 
     suspend fun cancelUnsent(operationId: UUID)
 
