@@ -3,6 +3,7 @@ package io.sleeveleaf.collection
 import android.app.Application
 import android.graphics.Bitmap
 import android.os.Build
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.zxing.ReaderException
@@ -13,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -23,9 +25,10 @@ internal data class CollectionPairingScreen(
     val notice: Int? = null
 )
 
-internal class CollectionPairingModel(app: Application) : AndroidViewModel(app) {
+internal class CollectionPairingModel(app: Application, val repository: CollectionRepository) : AndroidViewModel(app) {
+    constructor(app: Application) : this(app, SqliteCollectionRepository(CollectionSnapshotDatabase.forApp(app)))
+
     private val store = CollectionPairingStore(File(app.noBackupFilesDir, "collection-pairing"))
-    val repository: ConfirmedCollectionRepository = SqliteCollectionRepository(CollectionSnapshotDatabase.forApp(app))
     private val client = CollectionPairingClient()
     private var pairing: SavedCollectionPairing? = null
     private var readable = false
@@ -72,11 +75,27 @@ internal class CollectionPairingModel(app: Application) : AndroidViewModel(app) 
         }
     }
 
+    fun edit(action: suspend CollectionRepository.() -> Unit) {
+        viewModelScope.launch {
+            try {
+                repository.action()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                Toast.makeText(getApplication(), R.string.edit_failed, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     fun sync() {
         val saved = pairing ?: return
         run(R.string.collection_syncing, R.string.collection_data_error) {
-            val changed = withContext(Dispatchers.IO) { client.download(saved, repository) }
-            if (changed) R.string.collection_synced else R.string.collection_unchanged
+            val changed = withContext(Dispatchers.IO) { client.sync(saved, repository) }
+            when {
+                repository.pending.first().isNotEmpty() -> R.string.edit_remaining
+                changed -> R.string.collection_synced
+                else -> R.string.collection_unchanged
+            }
         }
     }
 

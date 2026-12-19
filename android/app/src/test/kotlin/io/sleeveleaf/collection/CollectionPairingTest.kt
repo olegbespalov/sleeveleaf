@@ -104,6 +104,12 @@ class CollectionPairingTest {
             assertFailure(PairingProblem.KEY_CHANGED) { savedPeer.request("/source", credential) }
             val request = Json.encodeToString(Message(Protocol.V1, PairRequest(credential, "Sample phone")))
             assertFailure(PairingProblem.KEY_CHANGED) { savedPeer.request("/pair", data = request) }
+            val change = Change.Add(ManualCard("Paper Bell", "de", Finish.FOIL, 1))
+            val edit = Edit(Source(UUID.randomUUID(), UUID.randomUUID()), UUID.randomUUID(), change)
+            val payload = Json.encodeToString(Message(Protocol.V1, edit))
+            assertFailure(PairingProblem.KEY_CHANGED) {
+                savedPeer.request("/collection/v1/edits", credential, payload)
+            }
             assertEquals(0, requests.get())
         }
     }
@@ -189,6 +195,12 @@ class CollectionPairingTest {
                 try {
                     peer.use {
                         it.soTimeout = 5000
+                        try {
+                            it.startHandshake()
+                        } catch (_: SocketException) {
+                            // A rejected pin can close the socket while JSSE is still writing the handshake.
+                            return@use
+                        }
                         val input = it.inputStream.bufferedReader(Charsets.US_ASCII)
                         val target = input.readLine()?.split(' ')?.get(1) ?: return@use
                         val bearer = generateSequence(input::readLine).takeWhile(String::isNotEmpty)

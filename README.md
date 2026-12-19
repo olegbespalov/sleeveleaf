@@ -71,6 +71,26 @@ See the [collection guide](docs/collection.md) for filters, notes,
 [CSV import and export](docs/collection.md#transfer-your-inventory-as-csv),
 and [optional prices](docs/collection.md#how-price-estimates-work).
 
+## Edit your collection on Android
+
+[Build the Android app](docs/development.md#android-setup) and connect both
+devices to the same private network. On your computer, open **Settings →
+Android collection sharing**, select your address, turn on sharing and choose
+**Pair a phone**. On the phone, open **Sync**, scan the collection QR code
+and approve the phone on the computer. Tap **Sync now** for the first download.
+
+You can now search by name, number or location offline. Tap a card to
+change its quantity or remove a variant. If several positions share the
+same tile, each has its own controls. **Add manually** works without a
+set code or collector number. Enter the language on the card.
+
+Open **Sync** to review pending changes or cancel an unsent change. Tap
+**Sync now** to send edits and get desktop changes. If the connection drops,
+retry. If both devices changed a position, compare the counts and choose
+which to keep. Confirm removal again if the desktop count changed. Sync
+again to send a reviewed change. A restored desktop collection also
+requires review. Clearing the pairing leaves local changes on the phone.
+
 ## Scan cards with Android
 
 The optional Android app reads collector numbers from cards in one set at a
@@ -85,8 +105,9 @@ APK on your phone, and put both devices on the same local network.
    If the connection drops, resend the same batch. The phone keeps it until
    the desktop confirms it, and retrying won't add the copies twice.
 
-The phone gets a card list for that set, not your collection. Card photos
-aren't saved.
+Scanner pairing shares only the card list for that set. Card photos aren’t
+saved. Scan batches have their own outbox. Tap **Sync now** after sending a
+batch to see the new copies in the Android collection.
 
 ## Connect your agent
 

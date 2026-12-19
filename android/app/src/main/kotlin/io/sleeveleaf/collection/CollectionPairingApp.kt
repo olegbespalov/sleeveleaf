@@ -121,6 +121,7 @@ internal fun CollectionPairingApp(model: CollectionPairingModel) {
                 Text(stringResource(R.string.collection_sync_now))
             }
         }
+        snapshot?.let { PendingChanges(model, it.source, state.busy) }
         if (state.readable) {
             OutlinedButton(enabled = !state.busy, onClick = {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==

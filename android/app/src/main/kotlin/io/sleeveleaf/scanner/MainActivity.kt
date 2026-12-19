@@ -128,7 +128,7 @@ private fun SleeveleafApp(
         }
         state.SaveableStateProvider(section.name) {
             when (section) {
-                Section.Collection -> CollectionScreen(collection.repository) { section = Section.Sync }
+                Section.Collection -> CollectionScreen(collection) { section = Section.Sync }
                 Section.Scanner -> ScannerApp(scanner, onUiLanguage)
                 Section.Sync -> CollectionPairingApp(collection)
             }

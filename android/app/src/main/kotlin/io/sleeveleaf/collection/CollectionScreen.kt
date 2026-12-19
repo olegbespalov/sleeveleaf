@@ -42,10 +42,8 @@ import io.sleeveleaf.scanner.R
 import io.sleeveleaf.scanner.TextPicker
 import io.sleeveleaf.scanner.finishLabel
 import io.sleeveleaf.scanner.languageLabel
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private const val PAGE_SIZE = 50
@@ -57,7 +55,8 @@ internal fun <T> Flow<T>.collectionState(): Result<T>? {
 }
 
 @Composable
-internal fun CollectionScreen(repository: ConfirmedCollectionRepository, openSync: () -> Unit) {
+internal fun CollectionScreen(model: CollectionPairingModel, openSync: () -> Unit) {
+    val repository = model.repository
     val status = repository.confirmed.collectionState()
     val snapshot = status?.getOrNull()
     if (snapshot == null) {
@@ -87,6 +86,7 @@ internal fun CollectionScreen(repository: ConfirmedCollectionRepository, openSyn
     val query = GalleryQuery(search.trim(), set, language, foilsOnly)
     Column(Modifier.fillMaxSize().imePadding()) {
         if (selected == null) {
+            EditToolbar(model, snapshot.source, openSync)
             val options = repository.galleryOptions.collectionState()?.getOrNull()
             GalleryControls(
                 search,
@@ -99,7 +99,7 @@ internal fun CollectionScreen(repository: ConfirmedCollectionRepository, openSyn
             )
         }
         key(snapshot.source, snapshot.snapshotId, query) {
-            Gallery(repository, query, selected) { selected = it }
+            Gallery(model, snapshot.source, query, selected) { selected = it }
         }
     }
 }
@@ -148,43 +148,31 @@ private fun GalleryControls(
 
 @Composable
 private fun Gallery(
-    repository: ConfirmedCollectionRepository,
+    model: CollectionPairingModel,
+    source: Source,
     query: GalleryQuery,
     selected: Variant?,
     select: (Variant?) -> Unit
 ) {
     val scroll = rememberLazyListState()
     var pages by rememberSaveable { mutableIntStateOf(1) }
-    var rows by remember { mutableStateOf<List<GalleryRow>?>(null) }
-    var more by remember { mutableStateOf(true) }
-    var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(pages, repository) {
-        // Load any previously visible pages before restoring the list's scroll position.
-        val loaded = rows.orEmpty().toMutableList()
-        try {
-            while (more && loaded.size < pages * PAGE_SIZE) {
-                val page = repository.gallery(query, loaded.size, PAGE_SIZE).first()
-                loaded.addAll(page)
-                more = page.size == PAGE_SIZE
-            }
-            rows = loaded
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            failed = true
-        }
-    }
+    val repository = model.repository
+    val result = remember(repository, query, pages) {
+        repository.gallery(query, 0, pages * PAGE_SIZE + 1)
+    }.collectionState()
 
     if (selected != null) {
         BackHandler { select(null) }
-        VariantDetails(repository, selected) { select(null) }
+        VariantDetails(model, source, selected) { select(null) }
         return
     }
 
-    val visible = rows
+    val rows = result?.getOrNull()
+    val visible = rows?.take(pages * PAGE_SIZE)
+    val more = rows != null && rows.size > pages * PAGE_SIZE
     val emptyLabel = if (query == GalleryQuery()) R.string.collection_empty else R.string.collection_no_matches
     when {
-        failed -> Text(stringResource(R.string.collection_data_error), Modifier.padding(16.dp))
+        result?.isFailure == true -> Text(stringResource(R.string.collection_data_error), Modifier.padding(16.dp))
         visible == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
         visible.isEmpty() -> Text(stringResource(emptyLabel), Modifier.padding(16.dp))
         else -> LazyColumn(
@@ -215,7 +203,9 @@ private fun Gallery(
 }
 
 @Composable
-private fun VariantDetails(repository: ConfirmedCollectionRepository, variant: Variant, back: () -> Unit) {
+private fun VariantDetails(model: CollectionPairingModel, source: Source, variant: Variant, back: () -> Unit) {
+    val repository = model.repository
+    val pending = repository.pending.collectionState()?.getOrNull().orEmpty()
     val result = remember(repository, variant) { repository.details(variant) }.collectionState()
     val row = result?.getOrNull()
     Column(
@@ -242,10 +232,13 @@ private fun VariantDetails(repository: ConfirmedCollectionRepository, variant: V
                             printingLabel(position)?.let { Text(it) }
                             position.releaseYear?.let { Text(stringResource(R.string.collection_year, it.toString())) }
                             position.location?.let { Text(stringResource(R.string.collection_location, it)) }
-                            if (row.positions.size >
-                                1
-                            ) {
+                            if (row.positions.size > 1) {
+                                Text(position.key.printingId, style = MaterialTheme.typography.bodySmall)
                                 Text(stringResource(R.string.collection_copies, position.quantity))
+                            }
+                            key(position.key) {
+                                val item = pending.firstOrNull { it.display().key == position.key }
+                                QuantityControls(model, source, position, item)
                             }
                         }
                     }
@@ -256,7 +249,7 @@ private fun VariantDetails(repository: ConfirmedCollectionRepository, variant: V
 }
 
 @Composable
-private fun printingLabel(position: Position): String? {
+internal fun printingLabel(position: Position): String? {
     val set = position.setName ?: position.set?.uppercase()
     val number = position.collectorNumber ?: return set
     return if (set != null) {

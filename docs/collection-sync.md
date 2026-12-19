@@ -174,9 +174,24 @@ substring can match a name, alias, collector number or location. A matching
 gallery row returns all of its exact positions, and details can look up
 either the group or a single inventory key.
 
-The planned edit repository overlays pending changes on these reads. Pending
-removals remain reviewable even when hidden in the gallery. The confirmed
-snapshot tables own neither pending edits nor scanner drafts.
+The edit queue lives in the same private database, separate from the two
+snapshot slots and the scanner outbox. Gallery queries overlay local changes
+before filtering and paging. The Sync tab keeps pending removals visible.
+Only the active collection’s edits are displayed or eligible for delivery.
+
+Before sending, repeated edits collapse to one desired quantity. After the
+first send, the original request is immutable. A further change stores a
+separate desired count. If the reply is lost, the phone retries the frozen
+request. Once it records the reply, it can retry just the download. Publishing
+the snapshot and settling accepted edits share a transaction, including
+when the snapshot ID is unchanged.
+
+A later change gets a new operation ID and the revision returned by the
+receipt. If a manual addition merged with existing copies, its follow-up
+adjusts only the number added on the phone. A newer revision or a restored
+generation requires review. A missing position cannot be recreated through
+quantity controls. The desktop stores accepted receipts locally and clears
+them when rotating the generation on restore.
 
 Run `cargo test --locked --test collection_sync` from the repository root
 and `./gradlew testDebugUnitTest --tests '*CollectionProtocolTest'` from

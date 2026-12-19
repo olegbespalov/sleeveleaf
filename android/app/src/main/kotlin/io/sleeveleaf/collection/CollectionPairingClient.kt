@@ -81,7 +81,11 @@ private fun privateEndpoint(value: String): URI {
     return uri
 }
 
-internal class CollectionPairingClient {
+internal class CollectionPairingClient(
+    private val connection: (SavedCollectionPairing) -> CollectionTransport = {
+        PinnedCollectionConnection(privateEndpoint(it.endpoint), it.publicKeySha256)
+    }
+) {
     fun pair(raw: String, deviceName: String): SavedCollectionPairing {
         val code = parseCollectionCode(raw)
         val data = Json.encodeToString(Message(Protocol.V1, PairRequest(code.secret, deviceName)))
@@ -92,10 +96,29 @@ internal class CollectionPairingClient {
         return SavedCollectionPairing(code.endpoint, code.publicKeySha256, grant)
     }
 
-    suspend fun download(saved: SavedCollectionPairing, repository: ConfirmedCollectionRepository): Boolean {
+    suspend fun sync(saved: SavedCollectionPairing, repository: CollectionRepository): Boolean {
         val connection = connection(saved)
-        val source = source(connection, saved)
+        var source = source(connection, saved)
         val credential = saved.grant.credential
+        if (repository.confirmed.first()?.source == source) {
+            while (true) {
+                val edit = repository.nextForDelivery(source) ?: break
+                val reply = connection.request(
+                    "/collection/v1/edits",
+                    credential,
+                    Json.encodeToString(Message(Protocol.V1, edit)),
+                    responseLimit = MAX_CHUNK_BYTES + MAX_CONTROL_BYTES
+                ).decode<EditReply>(PairingProblem.REVOKED)
+                parseSnapshot {
+                    require(reply.operationId == edit.operationId)
+                    repository.recordReply(source, reply)
+                }
+                if (reply.outcome is Outcome.Restored) {
+                    source = source(connection, saved)
+                    break
+                }
+            }
+        }
         val raw = connection.download("/collection/v1/manifest", credential) { it.readBounded(MAX_MANIFEST_BYTES) }
         val manifest = parseSnapshot { decodeCollectionManifest(raw, source) }
         val previous = repository.confirmed.first()
@@ -119,10 +142,7 @@ internal class CollectionPairingClient {
         return true
     }
 
-    private fun connection(saved: SavedCollectionPairing) =
-        PinnedCollectionConnection(privateEndpoint(saved.endpoint), saved.publicKeySha256)
-
-    private fun source(connection: PinnedCollectionConnection, saved: SavedCollectionPairing): Source =
+    private fun source(connection: CollectionTransport, saved: SavedCollectionPairing): Source =
         connection.request("/collection/v1/source", credential = saved.grant.credential)
             .decode<Source>(unauthorized = PairingProblem.REVOKED)
             .also { it.requireSameCollection(saved.grant.source) }
@@ -171,9 +191,21 @@ private fun InputStream.readBounded(limit: Int): ByteArray {
     }
 }
 
+internal interface CollectionTransport {
+    fun request(
+        path: String,
+        credential: String? = null,
+        data: String? = null,
+        readTimeoutMillis: Int = 12_000,
+        responseLimit: Int = MAX_CONTROL_BYTES
+    ): CollectionReply
+
+    fun download(path: String, credential: String, gzip: Boolean = false, read: (InputStream) -> ByteArray): ByteArray
+}
+
 private class UnexpectedCollectionKey : CertificateException()
 
-internal class PinnedCollectionConnection(private val endpoint: URI, keySha256: String) {
+internal class PinnedCollectionConnection(private val endpoint: URI, keySha256: String) : CollectionTransport {
     private val pin = keySha256.hexToByteArray()
 
     // This private LAN service authenticates its self-signed certificate using the QR's SPKI pin.
@@ -190,7 +222,9 @@ internal class PinnedCollectionConnection(private val endpoint: URI, keySha256: 
                 override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                     val leaf = chain?.firstOrNull() ?: throw CertificateException("Missing certificate")
                     val observed = MessageDigest.getInstance("SHA-256").digest(leaf.publicKey.encoded)
-                    if (!MessageDigest.isEqual(pin, observed)) throw UnexpectedCollectionKey()
+                    if (!MessageDigest.isEqual(pin, observed)) {
+                        throw UnexpectedCollectionKey()
+                    }
                     leaf.checkValidity()
                 }
             }),
@@ -198,16 +232,17 @@ internal class PinnedCollectionConnection(private val endpoint: URI, keySha256: 
         )
     }.socketFactory
 
-    fun request(
+    override fun request(
         path: String,
-        credential: String? = null,
-        data: String? = null,
-        readTimeoutMillis: Int = 12_000
+        credential: String?,
+        data: String?,
+        readTimeoutMillis: Int,
+        responseLimit: Int
     ): CollectionReply = exchange(path, credential, data, readTimeoutMillis, gzip = false) { connection ->
         val status = connection.responseCode
         val body = if (status == 200) {
             connection.inputStream.use {
-                it.readBounded(MAX_CONTROL_BYTES).decodeToString(throwOnInvalidSequence = true)
+                it.readBounded(responseLimit).decodeToString(throwOnInvalidSequence = true)
             }
         } else {
             null
@@ -215,14 +250,18 @@ internal class PinnedCollectionConnection(private val endpoint: URI, keySha256: 
         CollectionReply(status, body)
     }
 
-    fun download(path: String, credential: String, gzip: Boolean = false, read: (InputStream) -> ByteArray): ByteArray =
-        exchange(path, credential, data = null, readTimeoutMillis = 30_000, gzip) { connection ->
-            requireSuccess(connection.responseCode, PairingProblem.REVOKED)
-            if (gzip && !connection.contentEncoding.equals("gzip", ignoreCase = true)) {
-                throw CollectionPairingFailure(PairingProblem.INCOMPATIBLE)
-            }
-            connection.inputStream.use(read)
+    override fun download(
+        path: String,
+        credential: String,
+        gzip: Boolean,
+        read: (InputStream) -> ByteArray
+    ): ByteArray = exchange(path, credential, data = null, readTimeoutMillis = 30_000, gzip) { connection ->
+        requireSuccess(connection.responseCode, PairingProblem.REVOKED)
+        if (gzip && !connection.contentEncoding.equals("gzip", ignoreCase = true)) {
+            throw CollectionPairingFailure(PairingProblem.INCOMPATIBLE)
         }
+        connection.inputStream.use(read)
+    }
 
     private fun <T> exchange(
         path: String,
