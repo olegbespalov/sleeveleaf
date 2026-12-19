@@ -51,7 +51,9 @@ internal fun CollectionPairingApp(model: CollectionPairingModel) {
     val snapshot = model.repository.confirmed.collectionState()?.getOrNull()
     val context = LocalContext.current
     var camera by rememberSaveable { mutableStateOf(false) }
+    var manual by rememberSaveable { mutableStateOf(false) }
     var paste by rememberSaveable { mutableStateOf(false) }
+    var confirmRemoval by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if (allowed) camera = true else model.notice(R.string.camera_permission)
@@ -68,12 +70,36 @@ internal fun CollectionPairingApp(model: CollectionPairingModel) {
         return
     }
 
+    if (manual) {
+        AddressDialog({ manual = false }) {
+            manual = false
+            model.sync(it)
+        }
+    }
+
     if (paste) {
         CollectionCodeDialog(
             onDismiss = { paste = false },
             onSubmit = {
                 paste = false
                 model.pair(it)
+            }
+        )
+    }
+
+    if (confirmRemoval) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoval = false },
+            title = { Text(stringResource(R.string.collection_remove_copy)) },
+            text = { Text(stringResource(R.string.collection_copy_warning)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemoval = false
+                    model.clearLocalCopy()
+                }) { Text(stringResource(R.string.collection_remove_copy)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoval = false }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
@@ -117,8 +143,16 @@ internal fun CollectionPairingApp(model: CollectionPairingModel) {
         }
         if (state.paired) {
             if (state.notice == null) Text(stringResource(R.string.collection_saved))
-            Button(onClick = model::sync, enabled = !state.busy) {
+            Button(onClick = { model.sync() }, enabled = !state.busy) {
                 Text(stringResource(R.string.collection_sync_now))
+            }
+            TextButton(onClick = { manual = true }, enabled = !state.busy) {
+                Text(stringResource(R.string.collection_manual_address))
+            }
+        }
+        if (snapshot != null) {
+            TextButton(onClick = model::clearArtwork, enabled = !state.busy) {
+                Text(stringResource(R.string.art_clear))
             }
         }
         snapshot?.let { PendingChanges(model, it.source, state.busy) }
@@ -134,6 +168,11 @@ internal fun CollectionPairingApp(model: CollectionPairingModel) {
             }) { Text(stringResource(R.string.collection_scan_code)) }
             TextButton(onClick = { paste = true }, enabled = !state.busy) {
                 Text(stringResource(R.string.pair_advanced))
+            }
+        }
+        if (snapshot != null) {
+            TextButton(onClick = { confirmRemoval = true }, enabled = !state.busy) {
+                Text(stringResource(R.string.collection_remove_copy))
             }
         }
         if (state.paired || !state.readable && !state.busy) {
@@ -166,5 +205,41 @@ private fun CollectionCodeDialog(onDismiss: () -> Unit, onSubmit: (String) -> Un
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         }
+    )
+}
+
+@Composable
+private fun AddressDialog(dismiss: () -> Unit, connect: (String) -> Unit) {
+    var host by rememberSaveable { mutableStateOf("") }
+    var port by rememberSaveable { mutableStateOf("8766") }
+    val endpoint = manualEndpoint(host.trim(), port.trim())
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(stringResource(R.string.collection_manual_address)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.collection_address_help))
+                OutlinedTextField(
+                    host,
+                    { host = it.take(15) },
+                    label = { Text(stringResource(R.string.collection_ip)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+                OutlinedTextField(
+                    port,
+                    { port = it.take(5) },
+                    label = { Text(stringResource(R.string.collection_port)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { endpoint?.let(connect) }, enabled = endpoint != null) {
+                Text(stringResource(R.string.collection_sync_now))
+            }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.cancel)) } }
     )
 }

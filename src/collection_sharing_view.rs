@@ -89,7 +89,11 @@ impl Sharing {
                 let Some(ip) = self.selected else {
                     return Task::none();
                 };
-                match Server::bind(ip, path.to_path_buf()) {
+                let Some(dirs) = crate::project_dirs() else {
+                    self.feedback = Some("sharing-start-error");
+                    return Task::none();
+                };
+                match Server::bind(ip, path.to_path_buf(), dirs.cache_dir().join("images")) {
                     Ok((server, run)) => {
                         let id = server.id;
                         self.server = Some(server);

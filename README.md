@@ -74,22 +74,59 @@ and [optional prices](docs/collection.md#how-price-estimates-work).
 ## Edit your collection on Android
 
 [Build the Android app](docs/development.md#android-setup) and connect both
-devices to the same private network. On your computer, open **Settings →
-Android collection sharing**, select your address, turn on sharing and choose
-**Pair a phone**. On the phone, open **Sync**, scan the collection QR code
-and approve the phone on the computer. Tap **Sync now** for the first download.
+devices to the same private network. The desktop holds the main collection.
 
-You can now search by name, number or location offline. Tap a card to
-change its quantity or remove a variant. If several positions share the
-same tile, each has its own controls. **Add manually** works without a
-set code or collector number. Enter the language on the card.
+1. On the computer, open **Settings → Android collection sharing**. Select
+   the private address, enable sharing and choose **Pair a phone**.
+2. On the phone, open **Sync** and scan the collection QR code. Allow camera
+   access to scan the code, or paste it using the advanced option.
+3. Approve the phone on the computer and tap **Sync now** on the phone.
+   Keep the desktop open with sharing enabled during sync.
 
-Open **Sync** to review pending changes or cancel an unsent change. Tap
-**Sync now** to send edits and get desktop changes. If the connection drops,
-retry. If both devices changed a position, compare the counts and choose
-which to keep. Confirm removal again if the desktop count changed. Sync
-again to send a reviewed change. A restored desktop collection also
-requires review. Clearing the pairing leaves local changes on the phone.
+### Away from the computer
+
+Search **Collection** by name, collector number or storage location. Images
+download separately from the desktop cache. The text is available immediately,
+even when a preview is missing. A label marks images in another language.
+
+Open a card and use **+**, **−** or the copies field. When several positions
+share a tile, choose the one you want. Removing a variant removes its links
+from every deck. Other languages and finishes stay in the collection.
+Use **Add manually** for a new card. Enter the actual card language and
+finish. Leave the set code or collector number blank if unknown.
+
+### Back on your network
+
+Open **Sync** to review changes or cancel an unsent edit. **Sync now** sends
+edits and downloads desktop changes. If a transfer stops, retry. An edit
+made during transfer may need another sync. If both devices changed one
+position, compare the original, phone and desktop counts. Keep the desktop
+value or confirm the phone value, then sync again. Check the new count
+before confirming a removal. A missing position cannot be recreated from a
+quantity edit. After a desktop restore, sync to get the new collection and
+review queued edits before sending them.
+
+If the desktop address changes, enable sharing on the new address. Android
+tries the last address first, then looks on the local network. If discovery
+is blocked, use **Enter desktop address** in Sync. Copy the IPv4 address
+and port shown on the desktop. Allow local network access in Android
+settings if prompted. An address change alone needs no new QR code.
+If the desktop key changed, verify the computer before pairing again.
+
+### Clear local data or reconnect
+
+- **Clear cached images** frees space. The next sync can download missing
+  images again.
+- **Remove offline collection** removes the downloaded cards and images
+  from this phone. Finish or cancel pending changes first. Pairing stays
+  in place so you can sync again.
+- **Clear saved connection** forgets this phone’s pairing. Local cards and
+  edits stay on the phone. For a lost phone, use **Revoke access** on the
+  desktop. This blocks future syncs and cannot erase the offline copy.
+  Pair again with the original collection to send pending changes.
+
+These controls leave the scanner draft intact. Clearing all app storage in
+Android settings also deletes unsent work and the scanner draft.
 
 ## Scan cards with Android
 

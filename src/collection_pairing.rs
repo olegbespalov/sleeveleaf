@@ -1,4 +1,7 @@
 //! Desktop collection sharing. The scanner owns a separate listener and trust.
+mod discovery;
+mod previews;
+
 use crate::{
     collection_sync::{
         Edit, EditReply, Message, PairRequest, Paired, PairingCode, PreparedSnapshot, Protocol,
@@ -86,6 +89,7 @@ impl Attempt {
 
 struct Shared {
     db: PathBuf,
+    cache: PathBuf,
     attempt: Mutex<Option<Attempt>>,
     snapshots: Mutex<VecDeque<(Instant, PreparedSnapshot)>>,
     pairing_lifetime: Duration,
@@ -122,6 +126,7 @@ pub struct Server {
     public_key_sha256: String,
     shared: Arc<Shared>,
     handle: Handle,
+    _advertisement: Option<discovery::Advertisement>,
 }
 
 impl Drop for Server {
@@ -132,7 +137,11 @@ impl Drop for Server {
 }
 
 impl Server {
-    pub fn bind(ip: Ipv4Addr, db: PathBuf) -> Result<(Self, impl Future<Output = io::Result<()>>)> {
+    pub fn bind(
+        ip: Ipv4Addr,
+        db: PathBuf,
+        cache: PathBuf,
+    ) -> Result<(Self, impl Future<Output = io::Result<()>>)> {
         ensure!(
             ip.is_private(),
             "collection sharing requires a private IPv4 address"
@@ -144,13 +153,14 @@ impl Server {
                 Err(error)
             }
         })?;
-        let (server, run, _) = Self::from_listener(ip, db, socket, PAIRING_LIFETIME)?;
+        let (server, run, _) = Self::from_listener(ip, db, cache, socket, PAIRING_LIFETIME)?;
         Ok((server, run))
     }
 
     fn from_listener(
         ip: Ipv4Addr,
         db: PathBuf,
+        cache: PathBuf,
         socket: TcpListener,
         pairing_lifetime: Duration,
     ) -> Result<(Self, impl Future<Output = io::Result<()>> + use<>, Vec<u8>)> {
@@ -159,7 +169,15 @@ impl Server {
         let key = load_or_create_key(&db.with_extension("sync-key"))?;
         let public_key_sha256 = format!("{:x}", Sha256::digest(key.public_key_der()));
         // The certificate matches the current address. Its key survives an address change.
-        let cert = CertificateParams::new(vec![ip.to_string()])?.self_signed(&key)?;
+        let hosts = vec![ip.to_string()];
+        // The emulator sees the host loopback interface as 10.0.2.2.
+        #[cfg(test)]
+        let hosts = if ip.is_loopback() {
+            vec![ip.to_string(), "10.0.2.2".into()]
+        } else {
+            hosts
+        };
+        let cert = CertificateParams::new(hosts)?.self_signed(&key)?;
         #[expect(deprecated, reason = "Use the same ring TLS provider as the scanner")]
         let provider = rustls::crypto::ring::default_provider();
         let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
@@ -173,12 +191,15 @@ impl Server {
         let tls = RustlsConfig::from_config(Arc::new(tls));
         let shared = Arc::new(Shared {
             db,
+            cache,
             attempt: Mutex::new(None),
             snapshots: Mutex::new(VecDeque::new()),
             pairing_lifetime,
             ip,
         });
         let app = Router::new()
+            .route("/collection/v1/previews", post(previews::index))
+            .route("/collection/v1/previews/{id}/{hash}", get(previews::image))
             .route(PAIR_PATH, post(pair))
             .route(SOURCE_PATH, get(source))
             .route(EDIT_PATH, post(edit))
@@ -197,6 +218,7 @@ impl Server {
             public_key_sha256,
             shared,
             handle: handle.clone(),
+            _advertisement: discovery::Advertisement::start(ip, socket.local_addr()?.port()),
         };
         let run = async move {
             from_tcp_rustls(socket, tls)

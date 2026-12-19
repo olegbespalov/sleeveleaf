@@ -151,4 +151,16 @@
     <string name="edit_keep">Version vom Computer behalten</string>
     <string name="edit_apply">Anzahl vom Handy übernehmen · %1$d</string>
     <string name="edit_add_again">Erneut zum Hinzufügen vormerken</string>
+    <string name="art_reference">Referenzbild · andere Sprache</string>
+    <string name="art_clear">Gespeicherte Bilder löschen</string>
+    <string name="art_cleared">Bilder gelöscht. Synchronisiere erneut, um sie herunterzuladen.</string>
+    <string name="collection_manual_address">Computeradresse eingeben</string>
+    <string name="collection_address_help">Gib die private IPv4-Adresse und den Port aus den Freigabeeinstellungen auf dem Computer ein.</string>
+    <string name="collection_ip">IPv4-Adresse</string>
+    <string name="collection_port">Port</string>
+    <string name="collection_network_denied">Erlaube den Zugriff auf das lokale Netzwerk in den Android-Einstellungen und synchronisiere erneut.</string>
+    <string name="collection_remove_copy">Offline-Sammlung entfernen</string>
+    <string name="collection_copy_warning">Heruntergeladene Karten und Bilder von diesem Gerät entfernen? Die Sammlung am Computer, die Verbindung und der Scanentwurf bleiben erhalten.</string>
+    <string name="collection_copy_pending">Synchronisiere oder kläre ausstehende Änderungen, bevor du die Offline-Sammlung entfernst.</string>
+    <string name="collection_copy_removed">Offline-Sammlung entfernt. Synchronisiere erneut, um sie wieder herunterzuladen.</string>
 </resources>

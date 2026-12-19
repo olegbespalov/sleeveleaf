@@ -154,4 +154,16 @@
     <string name="edit_keep">Keep desktop version</string>
     <string name="edit_apply">Use phone quantity · %1$d</string>
     <string name="edit_add_again">Queue this addition again</string>
+    <string name="art_reference">Reference image · different language</string>
+    <string name="art_clear">Clear cached images</string>
+    <string name="art_cleared">Cached images cleared. Sync again to download them.</string>
+    <string name="collection_manual_address">Enter desktop address</string>
+    <string name="collection_address_help">Enter the private IPv4 address and port shown in Android collection sharing on your computer.</string>
+    <string name="collection_ip">IPv4 address</string>
+    <string name="collection_port">Port</string>
+    <string name="collection_network_denied">Allow local network access in Android settings, then sync again.</string>
+    <string name="collection_remove_copy">Remove offline collection</string>
+    <string name="collection_copy_warning">Remove the downloaded cards and images from this phone? The desktop, saved connection and scanner draft stay intact.</string>
+    <string name="collection_copy_pending">Sync or resolve pending changes before removing the offline collection.</string>
+    <string name="collection_copy_removed">Offline collection removed. Sync to download it again.</string>
 </resources>

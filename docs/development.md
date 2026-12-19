@@ -29,8 +29,9 @@ cd android
 ```
 
 The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`
-relative to the repository root. See the [scanner walkthrough](../README.md#scan-cards-with-android)
-for pairing.
+relative to the repository root. See [collection pairing and recovery](../README.md#edit-your-collection-on-android)
+and [scanner pairing](../README.md#scan-cards-with-android) for the two
+independent workflows.
 
 ## Verification
 
@@ -77,6 +78,39 @@ Actions workflows, Gitleaks on the Git history reachable from the checked-out
 commit, and `cargo audit` on `Cargo.lock`. The RustSec audit also runs weekly so
 new advisories surface even when the lockfile has not changed. CI uses read-only
 repository permissions and does not persist checkout credentials.
+
+## Test two-way sync on AgentPhone
+
+Use a running AgentPhone on a trusted private network with JDK 21, the
+Android SDK, Rust and Python 3. Set `ANDROID_SERIAL` and
+`ANDROID_ADB_SERVER_PORT` to the emulator and ADB server shown by
+`android-agent-status`. From the repository root run
+
+```sh
+python3 scripts/test-android-collection.py
+```
+
+The runner uses a temporary application ID, database, TLS key and synthetic
+art. It opens temporary listeners on the host loopback and a private IPv4
+interface. It automatically approves the fixture phone with a single-use
+code. Keep the temporary test directory and test arguments private.
+
+The first address is the emulator’s host alias. After the initial sync,
+the test closes that listener and reopens the phone database. It searches
+for the German foil by binder, queues an increase and checks discovery of
+the new private address and port. Report the **Multicast** result separately
+from **Direct transfer**. A network can block mDNS while direct HTTPS works.
+Discovery uses UDP 5353. The desktop normally listens on TCP 8766 or an
+available port if that port is in use.
+
+The test drops the first successful edit response before the phone records
+it, retries the same operation, checks the preview and clears it with a
+scanner batch and a removal pending. The scanner submits the batch twice.
+The desktop verifies the two decks, surviving variants and original Activity
+counts. Ordinary device tests separately cover conflicting edits, restore,
+revocation, blocked discovery, local permission failure, interrupted chunks,
+a snapshot above 6 MiB, cache reuse, offline removal and translated controls.
+The LAN test is skipped by ordinary instrumentation without its fixture.
 
 ## Desktop releases
 

@@ -21,8 +21,13 @@ fn client(cert: &[u8]) -> Result<Client> {
 
 fn listen(db: &Path, lifetime: Duration) -> Result<(Server, Vec<u8>, JoinHandle<io::Result<()>>)> {
     let ip = Ipv4Addr::LOCALHOST;
-    let (server, run, cert) =
-        Server::from_listener(ip, db.to_path_buf(), TcpListener::bind((ip, 0))?, lifetime)?;
+    let (server, run, cert) = Server::from_listener(
+        ip,
+        db.to_path_buf(),
+        db.with_extension("images"),
+        TcpListener::bind((ip, 0))?,
+        lifetime,
+    )?;
     Ok((server, cert, tokio::spawn(run)))
 }
 
@@ -538,4 +543,211 @@ async fn phone_edits_are_authenticated_independent_and_replayable() -> Result<()
         StatusCode::UNAUTHORIZED
     );
     Ok(())
+}
+
+fn paper_garden(store: &mut Store, db: &Path) -> Result<crate::catalog::Entry> {
+    use crate::catalog::{Batch, Entry};
+    let mut catalog = fixture::catalog();
+    catalog.printings[2].finishes.push("etched".into());
+    let foil = Entry {
+        printing_id: "de-47a".into(),
+        language: "de".into(),
+        finish: "foil".into(),
+        quantity: 1,
+    };
+    let etched = Entry {
+        finish: "etched".into(),
+        ..foil.clone()
+    };
+    let english = Entry {
+        printing_id: "en-47a".into(),
+        language: "en".into(),
+        finish: "nonfoil".into(),
+        quantity: 2,
+    };
+    store.cache_full_set(catalog.clone())?;
+    store.apply(
+        &catalog,
+        &Batch {
+            id: Uuid::new_v4(),
+            set: catalog.code.clone(),
+            entries: vec![foil.clone(), etched, english],
+        },
+    )?;
+    store.set_storage_location("demo", "de-47a", "de", "foil", Some("Binder B"))?;
+    let directory = db.with_extension("images").join("preview-360");
+    fs::create_dir_all(&directory)?;
+    image::RgbImage::from_pixel(120, 168, image::Rgb([17, 119, 76]))
+        .save(directory.join("de-47a.jpg"))?;
+    Ok(foil)
+}
+
+#[tokio::test]
+async fn previews_require_current_ownership_the_right_digest_and_a_valid_grant() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("collection.sqlite3");
+    let mut store = Store::open(&db)?;
+    let foil = paper_garden(&mut store, &db)?;
+    let dir = db.with_extension("images").join("preview-360");
+    let art = fs::read(dir.join("de-47a.jpg"))?;
+    fs::write(dir.join("ja-47a.jpg"), &art)?;
+    let hash = format!("{:x}", Sha256::digest(&art));
+    let (server, cert, _) = listen(&db, PAIRING_LIFETIME)?;
+    let client = client(&cert)?;
+    let paired = approve(&server, &client, "Phone").await?;
+    let index = || {
+        client
+            .post(format!("{}/collection/v1/previews", server.endpoint))
+            .json(&Message::new(
+                json!({"source":paired.source,"ids":["de-47a","ja-47a","en-47a","../outside"]}),
+            ))
+    };
+    assert_eq!(index().send().await?.status(), StatusCode::UNAUTHORIZED);
+    let response: Message<previews::Index> = index()
+        .bearer_auth(&paired.credential)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(response.body.hashes.len(), 1);
+    assert_eq!(response.body.hashes["de-47a"], hash);
+    let get = |id: &str| {
+        client
+            .get(format!(
+                "{}/collection/v1/previews/{id}/{hash}",
+                server.endpoint
+            ))
+            .bearer_auth(&paired.credential)
+    };
+    assert_eq!(get("de-47a").send().await?.bytes().await?.as_ref(), art);
+    assert_eq!(get("ja-47a").send().await?.status(), StatusCode::NOT_FOUND);
+    fs::write(dir.join("de-47a.jpg"), b"damaged")?;
+    assert_eq!(get("de-47a").send().await?.status(), StatusCode::NOT_FOUND);
+    fs::write(dir.join("de-47a.jpg"), &art)?;
+    store.adjust_quantity(&foil, false)?;
+    // The German etched copy still owns this printing.
+    assert_eq!(get("de-47a").send().await?.status(), StatusCode::OK);
+    store.adjust_quantity(
+        &crate::catalog::Entry {
+            finish: "etched".into(),
+            ..foil
+        },
+        false,
+    )?;
+    assert_eq!(get("de-47a").send().await?.status(), StatusCode::NOT_FOUND);
+    revoke(&store, paired.device_id)?;
+    assert_eq!(
+        get("de-47a").send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires AgentPhone and a private LAN; see docs/development.md"]
+async fn agentphone_collection_fixture() -> Result<()> {
+    use crate::decks::{DeckEdit, DeckPosition};
+    let root = PathBuf::from(std::env::var("SLEEVELEAF_PAIR_TEST_DIR")?);
+    let db = root.join("collection.sqlite3");
+    ensure!(!db.exists(), "use an empty test directory");
+    let mut store = Store::open(&db)?;
+    let foil = paper_garden(&mut store, &db)?;
+    let names = ["Dawn", "Dusk"];
+    for name in names {
+        let deck = store.create_deck(name)?;
+        store.edit_deck(
+            deck.id,
+            &DeckEdit::Attach {
+                positions: vec![DeckPosition::from(&foil)],
+            },
+        )?;
+    }
+    let ip = receive::private_addresses()
+        .first()
+        .copied()
+        .context("missing private IPv4 address")?;
+    let (original, _, _task) = listen(&db, PAIRING_LIFETIME)?;
+    let (moved, run, _) = Server::from_listener(
+        ip,
+        db.clone(),
+        db.with_extension("images"),
+        TcpListener::bind((ip, 0))?,
+        PAIRING_LIFETIME,
+    )?;
+    let _moved_task = tokio::spawn(run);
+    let scanner = receive::start(ip, fixture::catalog(), db.clone()).await?;
+    let mut code = original.new_code()?;
+    code.body.endpoint = code.body.endpoint.replace("127.0.0.1", "10.0.2.2");
+    let parameters = json!({"code":code,"moved":moved.endpoint,"scanner":scanner.pairing});
+    fs::write(root.join("config.tmp"), serde_json::to_vec(&parameters)?)?;
+    fs::rename(root.join("config.tmp"), root.join("config.json"))?;
+    let deadline = Instant::now() + PAIRING_LIFETIME;
+    loop {
+        if let Status::Approval(device) = original.status() {
+            ensure!(original.decide(device.id, true)?, "approval failed");
+            break;
+        }
+        ensure!(Instant::now() < deadline, "no pairing request");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Wait for the first snapshot before taking the original listener offline.
+    while original
+        .shared
+        .snapshots
+        .lock()
+        .map_err(|_| anyhow::anyhow!("snapshot lock"))?
+        .is_empty()
+    {
+        ensure!(Instant::now() < deadline, "no initial download");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    drop(original);
+    let mut verified_increase = false;
+    while Instant::now() < deadline {
+        let owned = store.copies()?;
+        let amount = owned
+            .iter()
+            .find(|row| row.printing_id == foil.printing_id && row.finish == "foil")
+            .map(|x| x.quantity);
+        if amount == Some(2) && !verified_increase {
+            for name in names {
+                ensure!(
+                    store.deck_named(name)?.entries[0].quantity == 2,
+                    "wrong deck count"
+                );
+            }
+            verified_increase = true;
+        }
+        if root.join("test-complete").exists() {
+            ensure!(
+                verified_increase && amount.is_none(),
+                "missing increment or removal"
+            );
+            for name in names {
+                ensure!(
+                    store.deck_named(name)?.entries.is_empty(),
+                    "stale deck link"
+                );
+            }
+            ensure!(
+                owned.len() == 3
+                    && owned
+                        .iter()
+                        .any(|e| e.finish == "etched" && e.quantity == 1)
+                    && owned.iter().any(|e| e.language == "en" && e.quantity == 2)
+                    && owned.iter().any(|e| e.language == "ja" && e.quantity == 2),
+                "wrong remaining variants"
+            );
+            let history = store.inventory_activity(10)?;
+            ensure!(
+                history.iter().map(|b| b.copies).collect::<Vec<_>>() == [2, 1, 4],
+                "duplicate Activity"
+            );
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    anyhow::bail!("AgentPhone test timed out")
 }

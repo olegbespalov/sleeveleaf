@@ -31,6 +31,7 @@ internal enum class PairingProblem {
     SNAPSHOT_EXPIRED,
     INCOMPATIBLE,
     UNREACHABLE,
+    NETWORK_DENIED,
     SECURE_CONNECTION_FAILED
 }
 
@@ -69,7 +70,7 @@ internal fun parseCollectionCode(raw: String): PairingCode = try {
     throw CollectionPairingFailure(PairingProblem.INVALID_CODE)
 }
 
-private fun privateEndpoint(value: String): URI {
+internal fun privateEndpoint(value: String): URI {
     val uri = URI.create(value)
     require(
         uri.scheme == "https" && uri.port in 1..65535 && uri.rawPath.isNullOrEmpty() &&
@@ -86,6 +87,8 @@ internal class CollectionPairingClient(
         PinnedCollectionConnection(privateEndpoint(it.endpoint), it.publicKeySha256)
     }
 ) {
+    fun transport(saved: SavedCollectionPairing) = connection(saved)
+
     fun pair(raw: String, deviceName: String): SavedCollectionPairing {
         val code = parseCollectionCode(raw)
         val data = Json.encodeToString(Message(Protocol.V1, PairRequest(code.secret, deviceName)))
@@ -96,9 +99,16 @@ internal class CollectionPairingClient(
         return SavedCollectionPairing(code.endpoint, code.publicKeySha256, grant)
     }
 
-    suspend fun sync(saved: SavedCollectionPairing, repository: CollectionRepository): Boolean {
-        val connection = connection(saved)
-        var source = source(connection, saved)
+    suspend fun sync(
+        saved: SavedCollectionPairing,
+        repository: CollectionRepository,
+        manual: String? = null,
+        discover: suspend () -> List<String> = { emptyList() },
+        verified: (SavedCollectionPairing) -> Unit = {}
+    ): Boolean {
+        val (peer, connection, observed) = reconnect(saved, manual, discover)
+        if (peer.endpoint != saved.endpoint) verified(peer)
+        var source = observed
         val credential = saved.grant.credential
         if (repository.confirmed.first()?.source == source) {
             while (true) {
@@ -142,6 +152,48 @@ internal class CollectionPairingClient(
         return true
     }
 
+    // Check discovery candidates only before delivery. A failed transfer must
+    // resume through the durable queue, never by falling through to a peer.
+    internal suspend fun reconnect(
+        saved: SavedCollectionPairing,
+        manual: String?,
+        discover: suspend () -> List<String>
+    ): Triple<SavedCollectionPairing, CollectionTransport, Source> {
+        fun verify(address: String): Triple<SavedCollectionPairing, CollectionTransport, Source> {
+            val peer = SavedCollectionPairing(address, saved.publicKeySha256, saved.grant)
+            val transport = connection(peer)
+            return Triple(peer, transport, source(transport, peer))
+        }
+
+        if (manual != null) return verify(manual)
+        val originalFailure = try {
+            return verify(saved.endpoint)
+        } catch (failure: CollectionPairingFailure) {
+            if (failure.problem !in listOf(
+                    PairingProblem.UNREACHABLE,
+                    PairingProblem.SECURE_CONNECTION_FAILED,
+                    PairingProblem.KEY_CHANGED
+                )
+            ) {
+                throw failure
+            }
+            failure
+        }
+        for (endpoint in discover().distinct().take(8)) {
+            if (endpoint == saved.endpoint) continue
+            try {
+                return verify(endpoint)
+            } catch (_: IllegalArgumentException) {
+                continue
+            } catch (failure: CollectionPairingFailure) {
+                if (failure.problem == PairingProblem.REVOKED || failure.problem == PairingProblem.NETWORK_DENIED) {
+                    throw failure
+                }
+            }
+        }
+        throw originalFailure
+    }
+
     private fun source(connection: CollectionTransport, saved: SavedCollectionPairing): Source =
         connection.request("/collection/v1/source", credential = saved.grant.credential)
             .decode<Source>(unauthorized = PairingProblem.REVOKED)
@@ -180,7 +232,7 @@ internal fun requireSuccess(status: Int, unauthorized: PairingProblem) {
     )
 }
 
-private fun InputStream.readBounded(limit: Int): ByteArray {
+internal fun InputStream.readBounded(limit: Int): ByteArray {
     val output = java.io.ByteArrayOutputStream()
     val buffer = ByteArray(8192)
     while (true) {
@@ -299,8 +351,14 @@ internal class PinnedCollectionConnection(private val endpoint: URI, keySha256: 
             )
         } catch (_: CharacterCodingException) {
             throw CollectionPairingFailure(PairingProblem.INCOMPATIBLE)
-        } catch (_: IOException) {
-            throw CollectionPairingFailure(PairingProblem.UNREACHABLE)
+        } catch (_: SecurityException) {
+            throw CollectionPairingFailure(PairingProblem.NETWORK_DENIED)
+        } catch (error: IOException) {
+            val denied = generateSequence<Throwable>(error) { it.cause }.any {
+                it is android.system.ErrnoException &&
+                    (it.errno == android.system.OsConstants.EACCES || it.errno == android.system.OsConstants.EPERM)
+            }
+            throw CollectionPairingFailure(if (denied) PairingProblem.NETWORK_DENIED else PairingProblem.UNREACHABLE)
         } finally {
             connection.disconnect()
         }

@@ -1,0 +1,150 @@
+package io.sleeveleaf.collection
+
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.sleeveleaf.scanner.DraftFile
+import io.sleeveleaf.scanner.DraftLine
+import io.sleeveleaf.scanner.PairClient
+import io.sleeveleaf.scanner.Pairing
+import io.sleeveleaf.scanner.SavedDraft
+import java.io.EOFException
+import java.io.File
+import java.net.URI
+import java.util.Base64
+import java.util.UUID
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class CollectionLanDeviceTest {
+    @Test fun pairedDesktopMoveAndLostReply() {
+        val parameter = InstrumentationRegistry.getArguments().getString("collectionFixture")
+        assumeTrue(!parameter.isNullOrBlank())
+        val config = JSONObject(String(Base64.getUrlDecoder().decode(parameter)))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.noBackupFilesDir, "test-${UUID.randomUUID()}")
+        val database = "${root.name}.db"
+        check(root.mkdir())
+        try {
+            runBlocking {
+                val store = CollectionPairingStore(File(root, "peer"))
+                val cache = CollectionArtwork(File(root, "art"))
+                val client = CollectionPairingClient()
+                val saved = client.pair(config.getJSONObject("code").toString(), "AgentPhone")
+                store.write(saved)
+                val source = saved.grant.source
+                val moved = URI(config.getString("moved"))
+                check(moved.host != URI(saved.endpoint).host && moved.port != URI(saved.endpoint).port)
+                val address = requireNotNull(manualEndpoint(moved.host, moved.port.toString()))
+                CollectionSnapshotDatabase(context, database).use { db ->
+                    assertTrue(client.sync(saved, SqliteCollectionRepository(db)))
+                }
+                val scanner = PairClient(Pairing.parse(config.getJSONObject("scanner").toString()))
+                val index = scanner.index()
+                val draft = DraftFile(File(root, "scanner.json"))
+                draft.write(
+                    SavedDraft(
+                        index,
+                        listOf(DraftLine("ja-47a", "ja", "foil", 2)),
+                        id = UUID.randomUUID().toString(),
+                        pending = true
+                    )
+                )
+                CollectionSnapshotDatabase(context, database).use { db ->
+                    val offline = SqliteCollectionRepository(db)
+                    val foil = offline.gallery(GalleryQuery(search = "Binder B"), 0, 10)
+                        .first().single().positions.single()
+                    assertEquals("de", foil.key.language)
+                    assertEquals(Finish.FOIL, foil.key.finish)
+                    assertTrue(foil.inDeck)
+                    offline.adjust(source, foil, 1)
+                    assertEquals(2, offline.position(foil.key).first()?.quantity)
+                }
+                withTimeout(10_000) {
+                    while (true) {
+                        try {
+                            client.reconnect(saved, null) { emptyList() }
+                        } catch (failure: CollectionPairingFailure) {
+                            if (failure.problem != PairingProblem.UNREACHABLE) throw failure
+                            break
+                        }
+                        delay(100)
+                    }
+                }
+                val discovered = discoverDesktops(context)
+                Log.i("SleeveleafTest", "Multicast discovered moved service: ${address in discovered}")
+                val previous = requireNotNull(store.read())
+                if (address in discovered) {
+                    assertEquals(address, client.reconnect(previous, null) { discovered }.first.endpoint)
+                }
+                CollectionSnapshotDatabase(context, database).use { db ->
+                    val repo = SqliteCollectionRepository(db)
+                    val frozen = repo.pending.first().single().edit
+                    val interrupted = CollectionPairingClient { LoseEditReply(client.transport(it)) }
+                    assertThrows(EOFException::class.java) {
+                        runBlocking { interrupted.sync(previous, repo, manual = address, verified = store::write) }
+                    }
+                    assertEquals(frozen, repo.pending.first().single().edit)
+                }
+                val peer = requireNotNull(store.read())
+                assertEquals(address, peer.endpoint)
+                assertEquals(saved.grant.deviceId, peer.grant.deviceId)
+                CollectionSnapshotDatabase(context, database).use { db ->
+                    val repo = SqliteCollectionRepository(db)
+                    client.sync(peer, repo)
+                    val foil = repo.gallery(GalleryQuery(search = "Binder B"), 0, 10)
+                        .first().single().positions.single()
+                    assertEquals(2, foil.quantity)
+                    assertTrue(repo.pending.first().isEmpty())
+                    cache.refresh(peer, client.transport(peer), source, repo.previewIds())
+                    assertNotNull(cache.observe(source, foil.key.printingId).first())
+                    repo.enqueue(Edit(source, UUID.randomUUID(), foil.changeTo(0)))
+                    cache.clear()
+                    assertNull(cache.observe(source, foil.key.printingId).first())
+                    assertEquals(1, repo.pending.first().size)
+                    assertTrue(draft.read().pending)
+                    assertFalse(scanner.send(draft.read()))
+                    assertTrue(scanner.send(draft.read()))
+                    client.sync(peer, repo)
+                    assertNull(repo.position(foil.key).first())
+                    val positions = repo.gallery(GalleryQuery(), 0, 10).first().flatMap { it.positions }
+                    assertEquals(3, positions.size)
+                    assertEquals(2, positions.single { it.key.language == "ja" }.quantity)
+                    assertEquals(2, positions.single { it.key.language == "en" }.quantity)
+                    assertEquals(1, positions.single { it.key.finish == Finish.ETCHED }.quantity)
+                    Log.i("SleeveleafTest", "Direct transfer, retries and removal passed")
+                }
+            }
+        } finally {
+            context.deleteDatabase(database)
+            root.deleteRecursively()
+        }
+    }
+
+    private class LoseEditReply(private val peer: CollectionTransport) : CollectionTransport by peer {
+        override fun request(
+            path: String,
+            credential: String?,
+            data: String?,
+            readTimeoutMillis: Int,
+            responseLimit: Int
+        ): CollectionReply {
+            val reply = peer.request(path, credential, data, readTimeoutMillis, responseLimit)
+            if (path == "/collection/v1/edits" && reply.status == 200) throw EOFException()
+            return reply
+        }
+    }
+}

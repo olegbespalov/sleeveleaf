@@ -214,6 +214,28 @@ class CollectionSnapshotDeviceTest {
         }
     }
 
+    @Test fun collectionLargerThanScannerLimitSurvivesAnOfflineRestart() {
+        withDatabase { database, repository ->
+            val card = Json.decodeFromString<List<Position>>(chunks.first().decodeToString()).first()
+            val alias = "Synthetic alias ".repeat(512)
+            val pages = List(9) { page ->
+                List(90) { row ->
+                    val id = "test-$page-$row"
+                    card.copy(key = card.key.copy(printingId = id), groupId = id, searchNames = listOf(alias))
+                }
+            }
+            val (header, bytes) = snapshot("oversize", pages)
+            assertTrue(bytes.sumOf { it.size } > 6 * 1024 * 1024)
+            repository.install(source, header, bytes.asFlow())
+            database.close()
+            CollectionSnapshotDatabase(context, filename).use { reopened ->
+                val offline = SqliteCollectionRepository(reopened)
+                assertEquals(810, offline.previewIds().size)
+                assertEquals(pages.last().last(), offline.position(pages.last().last().key).first())
+            }
+        }
+    }
+
     private fun fixture(name: String): ByteArray = instrumentation.context.assets.open("$name.json").use {
         it.readBytes()
     }

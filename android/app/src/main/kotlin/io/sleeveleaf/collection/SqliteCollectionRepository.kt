@@ -82,6 +82,35 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
     private val queue = CollectionEditQueue(database)
     override val pending = read { it.activeEdits() }
 
+    override suspend fun clearLocalCopy(): Boolean = withContext(Dispatchers.IO) {
+        database.installs.withLock {
+            var cleared = false
+            database.writableDatabase.writeTransaction {
+                val pending = rawQuery(
+                    "SELECT 1 FROM collection_edit " +
+                        "WHERE collection_id = (SELECT collection_id FROM confirmed_snapshot)",
+                    null
+                ).use { it.moveToFirst() }
+                if (!pending) {
+                    delete("collection_position", null, null)
+                    delete("confirmed_snapshot", null, null)
+                    cleared = true
+                }
+            }
+            if (cleared) database.changes.update { it + 1 }
+            cleared
+        }
+    }
+
+    override suspend fun previewIds(): List<String> = withContext(Dispatchers.IO) {
+        database.readableDatabase.rawQuery(
+            "SELECT DISTINCT printing_id FROM collection_position WHERE slot = $ACTIVE_SLOT ORDER BY printing_id",
+            null
+        ).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }
+    }
+
     override suspend fun enqueue(edit: Edit) = queue.enqueue(edit)
 
     override suspend fun adjust(source: Source, position: Position, delta: Int) = queue.adjust(source, position, delta)

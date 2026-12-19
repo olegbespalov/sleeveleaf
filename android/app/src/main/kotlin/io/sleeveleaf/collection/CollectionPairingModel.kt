@@ -12,6 +12,7 @@ import io.sleeveleaf.scanner.readPairing
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -29,6 +30,8 @@ internal class CollectionPairingModel(app: Application, val repository: Collecti
     constructor(app: Application) : this(app, SqliteCollectionRepository(CollectionSnapshotDatabase.forApp(app)))
 
     private val store = CollectionPairingStore(File(app.noBackupFilesDir, "collection-pairing"))
+    val artwork = CollectionArtwork(File(app.cacheDir, "collection-previews"))
+    private var downloads: Job? = null
     private val client = CollectionPairingClient()
     private var pairing: SavedCollectionPairing? = null
     private var readable = false
@@ -87,10 +90,53 @@ internal class CollectionPairingModel(app: Application, val repository: Collecti
         }
     }
 
-    fun sync() {
+    fun clearLocalCopy() {
+        run(storageError = R.string.collection_data_error) {
+            downloads?.cancel()
+            if (!repository.clearLocalCopy()) return@run R.string.collection_copy_pending
+            artwork.clear()
+            R.string.collection_copy_removed
+        }
+    }
+
+    fun clearArtwork() {
+        downloads?.cancel()
+        run(storageError = R.string.collection_data_error) {
+            artwork.clear()
+            R.string.art_cleared
+        }
+    }
+
+    private fun fetchArtwork(saved: SavedCollectionPairing) {
+        downloads = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val source = repository.confirmed.first()?.source ?: return@launch
+                artwork.refresh(saved, client.transport(saved), source, repository.previewIds())
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Optional previews resume on the next sync, even for an unchanged snapshot.
+            }
+        }
+    }
+
+    fun sync(manual: String? = null) {
         val saved = pairing ?: return
         run(R.string.collection_syncing, R.string.collection_data_error) {
-            val changed = withContext(Dispatchers.IO) { client.sync(saved, repository) }
+            downloads?.cancel()
+            val changed = withContext(Dispatchers.IO) {
+                client.sync(
+                    saved,
+                    repository,
+                    manual,
+                    discover = { discoverDesktops(getApplication()) },
+                    verified = { peer ->
+                        store.write(peer)
+                        pairing = peer
+                    }
+                )
+            }
+            fetchArtwork(pairing ?: saved)
             when {
                 repository.pending.first().isNotEmpty() -> R.string.edit_remaining
                 changed -> R.string.collection_synced
@@ -101,6 +147,7 @@ internal class CollectionPairingModel(app: Application, val repository: Collecti
 
     fun clear() {
         run {
+            downloads?.cancel()
             withContext(Dispatchers.IO) { store.clear() }
             pairing = null
             readable = true
@@ -146,6 +193,7 @@ private fun PairingProblem.label(): Int = when (this) {
     PairingProblem.COLLECTION_CHANGED -> R.string.collection_identity_changed
     PairingProblem.SNAPSHOT_EXPIRED -> R.string.collection_snapshot_expired
     PairingProblem.INCOMPATIBLE -> R.string.collection_incompatible
+    PairingProblem.NETWORK_DENIED -> R.string.collection_network_denied
     PairingProblem.UNREACHABLE -> R.string.collection_unreachable
     PairingProblem.SECURE_CONNECTION_FAILED -> R.string.collection_secure_connection_failed
 }

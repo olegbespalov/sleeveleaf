@@ -58,6 +58,11 @@ internal interface ConfirmedCollectionRepository {
 internal interface CollectionRepository : ConfirmedCollectionRepository {
     val pending: Flow<List<PendingEdit>>
 
+    /** Refuse to remove the active baseline while it still has unsettled edits. */
+    suspend fun clearLocalCopy(): Boolean
+
+    suspend fun previewIds(): List<String>
+
     suspend fun enqueue(edit: Edit)
 
     /** Apply repeated taps to the latest local value inside the write transaction. */

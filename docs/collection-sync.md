@@ -21,6 +21,8 @@ enum values and IDs independent of the interface language.
 | GET `/collection/v1/manifest` | — | Manifest |
 | GET `/collection/v1/snapshots/{snapshot_id}/{index}` | — | One JSON array of positions, gzip encoded |
 | POST `/collection/v1/edits` | One Edit | One EditReply |
+| POST `/collection/v1/previews` | Source and printing IDs | Source and a map of content hashes |
+| GET `/collection/v1/previews/{id}/{hash}` | — | JPEG bytes |
 
 Use `application/json`. Reject unsupported protocols before applying data,
 even when the body looks familiar. Never fall back to scanner pairing.
@@ -60,10 +62,15 @@ Scanner and collection credentials are never interchangeable.
 Use `GET /collection/v1/source` to validate a saved credential and read the
 current collection ID and generation before syncing. The reply uses the
 same message envelope as pairing.
-Try the last private address and discover `_sleeveleaf._tcp` on the LAN.
+Try the last private address first. On an unreachable host or failed TLS
+handshake, use Android NSD to find `_sleeveleaf._tcp.local.` services.
+The desktop announces a random session name and the actual listener port
+on the selected interface only. An explicit address bypasses discovery.
 Verify the same pin for discovered and manually supplied endpoints. Never
 follow redirects or send credentials to a peer selected by name or address
-alone. Changing IP or port preserves trust. A new key requires pairing.
+alone. Save an address only after an authenticated source response matches
+the paired collection ID. Changing IP or port preserves trust. A new key
+requires pairing. Only retry other candidates before submitting any edits.
 
 ## Download a confirmed snapshot
 
@@ -124,7 +131,25 @@ manual cards.
 
 Emit explicit nulls for unknown position fields. Keep bytes for images,
 unowned catalogs, private notes and scanner photos out of the snapshot.
-Transfer previews independently in V1 of the work plan.
+Transfer previews independently after publishing the snapshot.
+
+### Optional offline previews
+
+The phone posts `{"source": …, "ids": […]}` inside the v1 envelope.
+The server accepts up to 64 IDs within the 4096-byte control request limit.
+Android sends 40 at a time. The reply body contains `source` and `hashes`,
+a map from owned printing IDs to lowercase SHA-256 digests of the JPEG bytes.
+The server uses the saved 360-pixel preview or the 160-pixel thumbnail.
+Neither endpoint starts a download or serves the desktop original.
+
+The image route checks the device grant, current ownership and requested
+digest again. A missing or changed preview returns 404. Android limits each
+file to 512 KiB and each dimension to 360 pixels, checks the digest and
+decodes the JPEG before linking it. Cache files are keyed by content. Links
+are scoped to the collection and restore generation. Sync checks for missing
+previews even when the inventory snapshot is unchanged. Interrupted transfers
+keep completed images. The scanner, confirmed data and edit queue never
+depend on the preview cache.
 
 ## Submit one change
 

@@ -83,6 +83,13 @@ impl Store {
         })
     }
 
+    pub(crate) fn owns_printing(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .0
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM inventory WHERE printing_id=?)")?
+            .query_row([id], |r| r.get(0))?)
+    }
+
     pub(crate) fn grant_sync_device(
         &self,
         id: Uuid,

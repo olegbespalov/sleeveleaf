@@ -153,4 +153,16 @@
     <string name="edit_keep">Оставить как на компьютере</string>
     <string name="edit_apply">Использовать количество с телефона · %1$d</string>
     <string name="edit_add_again">Снова поставить добавление в очередь</string>
+    <string name="art_reference">Пример на другом языке</string>
+    <string name="art_clear">Очистить кэш изображений</string>
+    <string name="art_cleared">Кэш изображений очищен. Для загрузки повторите синхронизацию.</string>
+    <string name="collection_manual_address">Ввести адрес компьютера</string>
+    <string name="collection_address_help">Введите локальный IPv4-адрес и порт из настроек синхронизации с Android на компьютере.</string>
+    <string name="collection_ip">IPv4-адрес</string>
+    <string name="collection_port">Порт</string>
+    <string name="collection_network_denied">Разрешите доступ к локальной сети в настройках Android и повторите синхронизацию.</string>
+    <string name="collection_remove_copy">Удалить локальную копию</string>
+    <string name="collection_copy_warning">Удалить с телефона загруженную коллекцию и изображения? Коллекция на компьютере, подключение и черновик сканера сохранятся.</string>
+    <string name="collection_copy_pending">Перед удалением локальной копии синхронизируйте изменения или разрешите конфликты.</string>
+    <string name="collection_copy_removed">Локальная копия удалена. Повторите синхронизацию, чтобы загрузить её заново.</string>
 </resources>

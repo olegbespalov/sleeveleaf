@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -32,6 +33,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -182,11 +184,24 @@ private fun Gallery(
         ) {
             items(visible) { row ->
                 ElevatedCard(onClick = { select(row.variant) }, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
+                    Row(
+                        Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         val position = row.positions.first()
-                        Text(position.printedName ?: position.name, style = MaterialTheme.typography.titleMedium)
-                        printingLabel(position)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                        Text(variantLabel(row))
+                        CardPreview(model.artwork, source, position)
+                        Column {
+                            Text(position.printedName ?: position.name, style = MaterialTheme.typography.titleMedium)
+                            printingLabel(position)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            Text(variantLabel(row))
+                            if (position.referenceArt) {
+                                Text(
+                                    stringResource(R.string.art_reference),
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -229,6 +244,8 @@ private fun VariantDetails(model: CollectionPairingModel, source: Source, varian
                 for (position in row.positions) {
                     ElevatedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            CardPreview(model.artwork, source, position, large = true)
+                            if (position.referenceArt) Text(stringResource(R.string.art_reference))
                             printingLabel(position)?.let { Text(it) }
                             position.releaseYear?.let { Text(stringResource(R.string.collection_year, it.toString())) }
                             position.location?.let { Text(stringResource(R.string.collection_location, it)) }

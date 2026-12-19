@@ -240,6 +240,70 @@ class CollectionEditsDeviceTest {
         assertEquals(changed.changeTo(2), repository.nextForDelivery(restored)?.change)
     }
 
+    @Test fun onlyVerifiedAddressesReplaceTheLastDesktopAndNetworkErrorsPreserveEdits() = runBlocking {
+        desktop.publish(cards)
+        sync()
+        repository.adjust(source, foil, 1)
+        val pending = repository.pending.first()
+        val previous = SavedCollectionPairing(
+            "https://192.168.10.2:8766",
+            "a".repeat(64),
+            Paired(UUID.randomUUID(), "b".repeat(64), source)
+        )
+        val unrelated = "https://192.168.2.3:8766"
+        val moved = requireNotNull(manualEndpoint("10.0.0.3", "54321"))
+        var saved: SavedCollectionPairing? = null
+        var issue = PairingProblem.UNREACHABLE
+        val network = CollectionPairingClient { candidate ->
+            check(candidate.publicKeySha256 == previous.publicKeySha256)
+            when (candidate.endpoint) {
+                moved -> desktop
+                unrelated -> throw CollectionPairingFailure(PairingProblem.KEY_CHANGED)
+                else -> throw CollectionPairingFailure(issue)
+            }
+        }
+        for (error in listOf(PairingProblem.NETWORK_DENIED, PairingProblem.UNREACHABLE)) {
+            issue = error
+            val result = assertThrows(CollectionPairingFailure::class.java) {
+                runBlocking {
+                    network.sync(previous, repository, discover = { emptyList() }, verified = { saved = it })
+                }
+            }
+            assertEquals(error, result.problem)
+            assertNull(saved)
+            assertEquals(pending, repository.pending.first())
+        }
+        assertThrows(CollectionPairingFailure::class.java) {
+            runBlocking { network.sync(previous, repository, manual = unrelated, verified = { saved = it }) }
+        }
+        assertNull(saved)
+        assertTrue(desktop.received.isEmpty())
+        desktop.reply = { Outcome.Applied(foil.key, 2, "committed") }
+        desktop.publish(cards - foil + foil.copy(quantity = 2, revision = "committed"))
+        network.sync(previous, repository, discover = { listOf(unrelated, moved) }, verified = { saved = it })
+        assertEquals(moved, saved?.endpoint)
+        assertEquals(previous.grant.deviceId, saved?.grant?.deviceId)
+        assertEquals(pending.single().edit, desktop.received.single())
+        assertTrue(repository.pending.first().isEmpty())
+    }
+
+    @Test fun clearingTheLocalCopyRefusesUnsettledChangesAndAllowsFreshSync() = runBlocking {
+        desktop.publish(cards)
+        sync()
+        repository.adjust(source, foil, 1)
+        assertTrue(!repository.clearLocalCopy())
+        reopen()
+        assertEquals(2, repository.position(foil.key).first()?.quantity)
+        repository.cancelUnsent(repository.pending.first().single().edit.operationId)
+        assertTrue(repository.clearLocalCopy())
+        reopen()
+        assertNull(repository.confirmed.first())
+        assertNull(repository.position(foil.key).first())
+        sync()
+        assertEquals(foil, repository.position(foil.key).first())
+        assertTrue(desktop.received.isEmpty())
+    }
+
     private class Desktop(var source: Source) : CollectionTransport {
         var authorized = true
         var interrupt = false
