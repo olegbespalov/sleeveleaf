@@ -778,10 +778,11 @@ impl Store {
         {
             let item = batch.entries.first().context("missing printing entry")?;
             let language = language_key(&item.language).context("invalid language")?;
-            storage::write_location(
+            storage::write_added_location(
                 &tx,
+                &set,
                 &StorageKey::new(p, &language, &item.finish),
-                Some(location),
+                location,
             )?;
         }
         if changed {
@@ -861,7 +862,8 @@ impl Store {
                         StorageKey::new(&row.printing, &row.entry.language, &row.entry.finish);
                     Self::write_manual_row(&activity, &mut sets, row, None, deck)?;
                     if let Some(location) = location {
-                        storage::write_location(&tx, &key, Some(location))?;
+                        let set = sets.get(key.set_code()).context("missing local set")?;
+                        storage::write_added_location(&tx, set, &key, location)?;
                     }
                     Ok(())
                 })

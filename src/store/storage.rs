@@ -33,6 +33,10 @@ impl StorageKey {
     fn params(&self) -> [&str; 4] {
         [&self.0, &self.1, &self.2, &self.3]
     }
+
+    pub(super) fn set_code(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Default)]
@@ -59,25 +63,53 @@ pub(crate) fn location_matches(location: Option<&str>, query: &str) -> bool {
     location.is_some_and(|location| normalize(location).contains(query))
 }
 
-pub(super) fn write_location(
+// Add flows have the updated catalog in memory, including any newly staged printing.
+pub(super) fn write_added_location(
+    conn: &Connection,
+    set: &SavedSet,
+    key: &StorageKey,
+    location: &str,
+) -> Result<()> {
+    let matching = set
+        .catalog
+        .printings
+        .iter()
+        .filter(|p| number_key(&p.number) == key.1)
+        .map(|p| p.id.as_str());
+    write_location(conn, key, Some(location), matching)
+}
+
+fn write_location<'a>(
     conn: &Connection,
     key: &StorageKey,
     location: Option<&str>,
+    printing_ids: impl IntoIterator<Item = &'a str>,
 ) -> Result<()> {
-    if let Some(location) = location {
-        let [set, number, language, finish] = key.params();
+    let [set, number, language, finish] = key.params();
+    let changed = if let Some(location) = location {
         conn.execute(
             "INSERT INTO storage_locations VALUES(?,?,?,?,?)
              ON CONFLICT(set_code,collector_key,language,finish)
              DO UPDATE SET location=excluded.location WHERE location<>excluded.location",
             params![set, number, language, finish, location],
-        )?;
+        )?
     } else {
         conn.execute(
             "DELETE FROM storage_locations
              WHERE (set_code,collector_key,language,finish)=(?,?,?,?)",
             key.params(),
+        )?
+    };
+    // One storage location can cover multiple exact inventory keys, including
+    // copies backed by a reference printing in a different language.
+    if changed != 0 {
+        let mut update = conn.prepare_cached(
+            "UPDATE sync_revisions SET revision=randomblob(16)
+             WHERE printing_id=? AND language=? AND finish=?",
         )?;
+        for id in printing_ids {
+            update.execute(params![id, language, finish])?;
+        }
     }
     Ok(())
 }
@@ -157,7 +189,7 @@ pub(super) fn prune_locations(conn: &Connection) -> Result<()> {
         .keys()
         .filter(|key| !inventory.contains_key(*key))
     {
-        write_location(conn, key, None)?;
+        write_location(conn, key, None, [])?;
     }
     Ok(())
 }
@@ -224,8 +256,13 @@ impl Store {
             .context("unknown printing")?;
         let key = StorageKey::new(printing, &language, finish);
         let owned = inventory_in_sets(&tx, [&saved])?;
-        ensure!(owned.contains_key(&key), "variant is not owned");
-        write_location(&tx, &key, location)?;
+        let copies = owned.get(&key).context("variant is not owned")?;
+        write_location(
+            &tx,
+            &key,
+            location,
+            copies.iter().map(|c| c.entry.printing_id.as_str()),
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -373,7 +410,12 @@ impl Store {
                 };
                 Self::write_entry(recorder, &addition, None)?;
             }
-            write_location(&tx, &key, Some(location))?;
+            write_location(
+                &tx,
+                &key,
+                Some(location),
+                owned.iter().map(|c| c.entry.printing_id.as_str()),
+            )?;
             results.push(result);
         }
         for code in changed_sets {

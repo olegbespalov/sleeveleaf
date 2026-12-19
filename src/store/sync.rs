@@ -95,10 +95,15 @@ impl Store {
 mod tests {
     use super::*;
     use crate::{
-        catalog::{Batch, Entry, ManualFinish, fixture},
+        catalog::{Batch, Entry, ManualCard, ManualFinish, fixture},
         collection_csv::CollectionCsv,
         decks::{DeckEdit, DeckPosition, DeckTarget},
-        store::{Receipt, activity::AdditionSource, backup, schema},
+        store::{
+            Receipt,
+            activity::AdditionSource,
+            backup, schema,
+            storage::{OrganizeCard, OrganizeMode},
+        },
     };
     use anyhow::Context;
     use rusqlite::OpenFlags;
@@ -261,6 +266,110 @@ mod tests {
         store.edit_deck(deck.id, &DeckEdit::Delete)?;
         assert_ne!(revision(&store, &copy)?, relinked);
         assert_eq!(revision(&store, &other)?, unrelated);
+        Ok(())
+    }
+
+    #[test]
+    fn moving_the_last_copy_invalidates_a_queued_removal() -> Result<()> {
+        let mut store = Store::open(std::path::Path::new(":memory:"))?;
+        let catalog = fixture::catalog();
+        store.cache_full_set(catalog.clone())?;
+        let copy = lantern();
+        store.apply(&catalog, &batch(vec![copy.clone()]))?;
+        let initial = revision(&store, &copy)?;
+        let set_location = |store: &mut Store, location| {
+            store.set_storage_location("demo", &copy.printing_id, "en", "nonfoil", location)
+        };
+        set_location(&mut store, Some("Box A"))?;
+        let queued_removal = revision(&store, &copy)?;
+        assert_ne!(queued_removal, initial);
+        set_location(&mut store, Some(" Box A "))?;
+        assert_eq!(revision(&store, &copy)?, queued_removal);
+        set_location(&mut store, Some("Binder B"))?;
+        let moved = revision(&store, &copy)?;
+        assert_ne!(moved, queued_removal);
+        set_location(&mut store, None)?;
+        let cleared = revision(&store, &copy)?;
+        assert_ne!(cleared, moved);
+        assert_ne!(cleared, initial);
+        set_location(&mut store, None)?;
+        assert_eq!(revision(&store, &copy)?, cleared);
+        assert_eq!(store.copies()?, [copy]);
+        Ok(())
+    }
+
+    #[test]
+    fn organize_invalidates_all_keys_sharing_a_location_only_on_commit() -> Result<()> {
+        let mut store = Store::open(std::path::Path::new(":memory:"))?
+            .with_addition_source(AdditionSource::Mcp);
+        let catalog = fixture::catalog();
+        store.cache_full_set(catalog.clone())?;
+        let copy = lantern();
+        let shared = Entry {
+            printing_id: "de-47a".into(),
+            ..lantern()
+        };
+        let other = Entry {
+            finish: "foil".into(),
+            ..lantern()
+        };
+        store.apply(
+            &catalog,
+            &batch(vec![copy.clone(), shared.clone(), other.clone()]),
+        )?;
+        let observed = || {
+            vec![(
+                OrganizeCard::Numbered(catalog.printings[0].clone(), copy.clone()),
+                OrganizeMode::Reconcile,
+            )]
+        };
+        let before = revision(&store, &copy)?;
+        let also_before = revision(&store, &shared)?;
+        let unaffected = revision(&store, &other)?;
+        store.organize(observed(), "Box", None)?;
+        assert_eq!(revision(&store, &copy)?, before);
+        let receipt = Some((Uuid::new_v4(), [1; 32]));
+        store.organize(observed(), "Box", receipt)?;
+        let moved = revision(&store, &copy)?;
+        assert_ne!(moved, before);
+        assert_ne!(revision(&store, &shared)?, also_before);
+        assert_eq!(revision(&store, &other)?, unaffected);
+        store.organize(observed(), "Box", receipt)?;
+        assert_eq!(revision(&store, &copy)?, moved);
+        Ok(())
+    }
+
+    #[test]
+    fn adding_another_printing_only_invalidates_the_original_if_it_moves() -> Result<()> {
+        let mut store = Store::open(std::path::Path::new(":memory:"))?;
+        let catalog = fixture::catalog();
+        store.cache_full_set(catalog.clone())?;
+        let original = Entry {
+            printing_id: "de-47a".into(),
+            ..lantern()
+        };
+        store.apply(&catalog, &batch(vec![original.clone()]))?;
+        let before = revision(&store, &original)?;
+        let card = crate::sources::CardMatch {
+            set_name: catalog.name.clone(),
+            printing: catalog.printings[0].clone(),
+        };
+        store.add_printing_at(&card, Uuid::new_v4(), lantern(), None, None, "Box")?;
+        let in_box = revision(&store, &original)?;
+        assert_ne!(in_box, before);
+        let rows = [ManualCard {
+            name: card.printing.name.clone(),
+            set: Some(catalog.code),
+            collector_number: Some("047a".into()),
+            language: "en".into(),
+            quantity: 1,
+            ..ManualCard::default()
+        }];
+        store.add_manual_cards_at(Uuid::new_v4(), &rows, None, "Box")?;
+        assert_eq!(revision(&store, &original)?, in_box);
+        store.add_manual_cards_at(Uuid::new_v4(), &rows, None, "Binder")?;
+        assert_ne!(revision(&store, &original)?, in_box);
+        assert!(store.copies()?.contains(&original));
         Ok(())
     }
 

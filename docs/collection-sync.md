@@ -84,7 +84,7 @@ Do not replay edits from another collection or a prior generation.
 | Field | Meaning |
 | --- | --- |
 | `key` | Exact inventory key of printing ID, actual owned language and finish (`nonfoil`, `foil` or `etched`). Preserve manual language labels. |
-| `revision` | Opaque desktop version of this position. Change it on quantity and membership changes, undo and recreation. Never infer freshness from a timestamp. |
+| `revision` | Opaque desktop version of this position. Change it on quantity, deck membership or storage location changes, undo and recreation. A move affects every position sharing the location. Never infer freshness from a timestamp. |
 | `group_id` | Desktop grouping identity for a set and collector number. A gallery tile groups by this ID, language and finish. Keep unrelated unnumbered entries distinct. |
 | `quantity`, `in_deck` | Owned count from 1 to 1,000,000 and whether deletion affects any deck. No deck list is required. |
 | `set`, `set_name`, `set_size`, `collector_number` | Nullable set code, name, full size and printed number with suffix. Never expose an internal grouping ID as a printed number. |
