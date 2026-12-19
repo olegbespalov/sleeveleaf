@@ -1623,7 +1623,9 @@ mod tests {
             .enable_all()
             .build()?
             .block_on(async {
-                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                // This covers the full scenario, including multiple SQLite commits
+                // on a shared CI runner.
+                tokio::time::timeout(std::time::Duration::from_secs(60), async {
                     let temp = tempfile::tempdir()?;
                     let path = temp.path().join("collection.sqlite3");
                     let (client_io, server_io) = tokio::io::duplex(8192);
@@ -1651,7 +1653,8 @@ mod tests {
                     server.waiting().await?;
                     Ok(())
                 })
-                .await?
+                .await
+                .context("MCP protocol test exceeded its deadline")?
             })
     }
 

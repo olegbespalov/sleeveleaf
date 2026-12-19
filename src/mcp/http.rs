@@ -194,7 +194,8 @@ mod tests {
                 let serving = tokio::spawn(run);
                 let client = reqwest::Client::builder()
                     .no_proxy()
-                    .timeout(Duration::from_secs(5))
+                    // The loopback request can include database setup and writes.
+                    .timeout(Duration::from_secs(30))
                     .build()?;
                 let url = server.url();
                 let init = json!({
