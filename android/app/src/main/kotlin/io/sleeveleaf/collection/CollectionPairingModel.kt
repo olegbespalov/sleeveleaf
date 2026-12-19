@@ -25,6 +25,7 @@ internal data class CollectionPairingScreen(
 
 internal class CollectionPairingModel(app: Application) : AndroidViewModel(app) {
     private val store = CollectionPairingStore(File(app.noBackupFilesDir, "collection-pairing"))
+    val repository: ConfirmedCollectionRepository = SqliteCollectionRepository(CollectionSnapshotDatabase.forApp(app))
     private val client = CollectionPairingClient()
     private var pairing: SavedCollectionPairing? = null
     private var readable = false

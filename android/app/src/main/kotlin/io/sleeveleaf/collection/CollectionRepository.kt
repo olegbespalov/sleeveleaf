@@ -15,6 +15,8 @@ internal data class Variant(val groupId: String, val language: String, val finis
 
 internal data class GalleryRow(val variant: Variant, val positions: List<Position>)
 
+internal data class GalleryOptions(val sets: List<String>, val languages: List<String>)
+
 internal data class ConfirmedSnapshot(val source: Source, val snapshotId: String, val syncedAtMillis: Long)
 
 internal data class PendingEdit(val edit: Edit, val original: Position?, val sent: Boolean, val outcome: Outcome?)
@@ -22,6 +24,7 @@ internal data class PendingEdit(val edit: Edit, val original: Position?, val sen
 /** Local reads of the last successful transfer. No method opens a network connection. */
 internal interface ConfirmedCollectionRepository {
     val confirmed: Flow<ConfirmedSnapshot?>
+    val galleryOptions: Flow<GalleryOptions>
 
     fun gallery(query: GalleryQuery, offset: Int, limit: Int): Flow<List<GalleryRow>>
 

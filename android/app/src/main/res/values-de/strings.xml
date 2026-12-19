@@ -105,4 +105,19 @@
     <string name="sync_tab">Sync</string>
     <string name="collection_first_sync">Synchronisiere deine Sammlung mit dem Computer, um deine Karten offline anzusehen.</string>
     <string name="collection_open_sync">Sync öffnen</string>
+    <string name="collection_data_error">Die Sammlung konnte auf diesem Gerät nicht gelesen oder gespeichert werden.</string>
+    <string name="collection_search">Name, Nummer oder Aufbewahrungsort</string>
+    <string name="collection_set">Set</string>
+    <string name="collection_all_sets">Alle Sets</string>
+    <string name="collection_all_languages">Alle Sprachen</string>
+    <string name="collection_foils">Foil und Etched</string>
+    <string name="collection_empty">Deine synchronisierte Sammlung ist leer.</string>
+    <string name="collection_no_matches">Keine Karten passen zu deiner Suche und den Filtern.</string>
+    <string name="collection_back">Zurück zur Sammlung</string>
+    <string name="collection_variant_missing">Diese Kartenvariante ist nicht mehr in der Sammlung.</string>
+    <string name="collection_year">Erscheinungsjahr · %1$s</string>
+    <string name="collection_location">Aufbewahrungsort · %1$s</string>
+    <string name="collection_number">#%1$s</string>
+    <string name="collection_copies">Anzahl · %1$d</string>
+    <string name="collection_variant">%1$s · %2$s · Anzahl %3$d</string>
 </resources>

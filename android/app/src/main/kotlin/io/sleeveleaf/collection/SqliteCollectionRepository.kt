@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
+import android.icu.lang.UCharacter
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -23,9 +24,17 @@ private const val ACTIVE_SLOT = "(SELECT slot FROM confirmed_snapshot WHERE sing
 
 /** Reuse one database helper for the app's confirmed collection. */
 internal class CollectionSnapshotDatabase(context: Context, name: String = "confirmed-collection.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 1) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 2) {
     val installs = Mutex()
     val changes = MutableStateFlow(0L)
+
+    companion object {
+        private var shared: CollectionSnapshotDatabase? = null
+
+        @Synchronized
+        fun forApp(context: Context): CollectionSnapshotDatabase =
+            shared ?: CollectionSnapshotDatabase(context).also { shared = it }
+    }
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -60,7 +69,10 @@ internal class CollectionSnapshotDatabase(context: Context, name: String = "conf
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("Unsupported collection database upgrade: $oldVersion to $newVersion")
+        check(oldVersion == 1 && newVersion == 2) {
+            "Unsupported collection database upgrade: $oldVersion to $newVersion"
+        }
+        db.rebuildSearchText()
     }
 }
 
@@ -83,6 +95,21 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         }
     }
 
+    override val galleryOptions: Flow<GalleryOptions> = read { db ->
+        db.rawQuery(
+            "SELECT DISTINCT set_code, language FROM collection_position WHERE slot = $ACTIVE_SLOT",
+            null
+        ).use { cursor ->
+            val sets = sortedSetOf<String>()
+            val languages = sortedSetOf<String>()
+            while (cursor.moveToNext()) {
+                cursor.getString(0)?.let(sets::add)
+                languages.add(cursor.getString(1))
+            }
+            GalleryOptions(sets.toList(), languages.toList())
+        }
+    }
+
     override fun gallery(query: GalleryQuery, offset: Int, limit: Int): Flow<List<GalleryRow>> {
         require(offset >= 0 && limit > 0)
         val filters = mutableListOf("slot = $ACTIVE_SLOT")
@@ -98,7 +125,7 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         if (query.foilsOnly) {
             filters.add("finish IN ('FOIL', 'ETCHED')")
         }
-        val search = query.search.trim().lowercase()
+        val search = foldSearchText(query.search.trim())
         val matchingGroups = if (search.isEmpty()) {
             ""
         } else {
@@ -223,6 +250,49 @@ private fun SQLiteDatabase.positions(sql: String, args: Array<String>): List<Pos
 
 private fun Position.variant() = Variant(groupId, key.language, key.finish)
 
+private fun SQLiteDatabase.rebuildSearchText() {
+    var after: Array<String>? = null
+    while (true) {
+        val boundary = if (after == null) "" else "WHERE (slot, printing_id, language, finish) > (?, ?, ?, ?)"
+        // Close each read cursor before updating its page inside the upgrade transaction.
+        val page = rawQuery(
+            """
+            SELECT slot, payload FROM collection_position
+            $boundary
+            ORDER BY slot, printing_id, language, finish
+            LIMIT 64
+            """.trimIndent(),
+            after
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val position = Json.decodeFromString<Position>(cursor.getString(1))
+                    val key = position.key
+                    val rowKey = arrayOf(cursor.getString(0), key.printingId, key.language, key.finish.name)
+                    add(rowKey to position.searchText())
+                }
+            }
+        }
+        if (page.isEmpty()) return
+        for ((key, text) in page) {
+            update(
+                "collection_position",
+                ContentValues().apply { put("search_text", text) },
+                "slot = ? AND printing_id = ? AND language = ? AND finish = ?",
+                key
+            )
+        }
+        after = page.last().first
+    }
+}
+
+private fun foldSearchText(value: String): String = UCharacter.foldCase(value, UCharacter.FOLD_CASE_DEFAULT)
+
+private fun Position.searchText(): String {
+    val fields = listOfNotNull(name, printedName, collectorNumber, location) + searchNames
+    return foldSearchText(fields.joinToString("\u001f"))
+}
+
 private fun Position.values(slot: Int) = ContentValues().apply {
     put("slot", slot)
     put("printing_id", key.printingId)
@@ -231,7 +301,6 @@ private fun Position.values(slot: Int) = ContentValues().apply {
     put("group_id", groupId)
     put("set_code", set?.lowercase())
     put("sort_name", name.lowercase())
-    val searchFields = listOfNotNull(name, printedName, collectorNumber, location) + searchNames
-    put("search_text", searchFields.joinToString("\u001f").lowercase())
+    put("search_text", searchText())
     put("payload", Json.encodeToString(this@values))
 }

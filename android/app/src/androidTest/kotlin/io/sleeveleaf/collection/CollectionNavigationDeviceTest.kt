@@ -32,29 +32,37 @@ class CollectionNavigationDeviceTest {
         collectionTab.performClick().assertIsSelected()
     }
 
-    @Test fun navigationLabelsAreLocalized() {
+    @Test fun navigationAndCollectionEmptyStatesAreLocalized() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val expected = mapOf(
             UiLanguage.English to listOf(
                 "Collection",
                 "Scanner",
-                "Sync"
+                "Sync",
+                "Your synced collection is empty.",
+                "No cards match your search and filters."
             ),
             UiLanguage.German to listOf(
                 "Sammlung",
                 "Scanner",
-                "Sync"
+                "Sync",
+                "Deine synchronisierte Sammlung ist leer.",
+                "Keine Karten passen zu deiner Suche und den Filtern."
             ),
             UiLanguage.Russian to listOf(
                 "Коллекция",
                 "Сканер",
-                "Синхронизация"
+                "Синхронизация",
+                "Синхронизированная коллекция пуста.",
+                "По этому запросу и фильтрам ничего не найдено."
             )
         )
         val labels = listOf(
             R.string.collection_tab,
             R.string.scanner_tab,
-            R.string.sync_tab
+            R.string.sync_tab,
+            R.string.collection_empty,
+            R.string.collection_no_matches
         )
         for ((language, strings) in expected) {
             val resources = UiLocalization.localizedContext(context, language).resources

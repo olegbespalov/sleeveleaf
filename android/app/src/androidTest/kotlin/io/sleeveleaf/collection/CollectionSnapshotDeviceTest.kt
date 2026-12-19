@@ -131,6 +131,37 @@ class CollectionSnapshotDeviceTest {
         }
     }
 
+    @Test fun greekSigmaMatchesInNewAndUpgradedSearchIndexes() {
+        withDatabase { database, repository ->
+            val original = Json.decodeFromString<List<Position>>(chunks.first().decodeToString()).first()
+            val greek = original.copy(printedName = "ΟΣΙΡΙΣ", location = "ΑΣΤΕΡΙ")
+            val (miniManifest, raw) = snapshot("greek", listOf(listOf(greek)))
+            repository.install(source, miniManifest, raw.asFlow())
+            val before = repository.confirmed.first()
+            val searches = listOf("ΟΣ", "ος", "οσ", "Ας")
+            for (search in searches) {
+                val match = repository.gallery(GalleryQuery(search = search), 0, 20).first().single()
+                assertEquals(listOf(greek), match.positions)
+            }
+
+            // Version 1 has the same schema and stores lowercase rather than folded text.
+            database.writableDatabase.apply {
+                execSQL("UPDATE collection_position SET search_text = ?", arrayOf("ΟΣΙΡΙΣ\u001fΑΣΤΕΡΙ".lowercase()))
+                version = 1
+            }
+            database.close()
+
+            CollectionSnapshotDatabase(context, filename).use { reopened ->
+                val offline = SqliteCollectionRepository(reopened)
+                assertEquals(before, offline.confirmed.first())
+                for (search in searches) {
+                    val match = offline.gallery(GalleryQuery(search = search), 0, 20).first().single()
+                    assertEquals(listOf(greek), match.positions)
+                }
+            }
+        }
+    }
+
     @Test fun sqliteOutOfSpaceDuringStagingLeavesThePreviousCollectionReadable() {
         withDatabase { database, repository ->
             repository.install(source, manifest, chunks.asFlow())

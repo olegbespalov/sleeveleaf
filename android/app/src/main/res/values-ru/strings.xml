@@ -107,4 +107,19 @@
     <string name="sync_tab">Синхронизация</string>
     <string name="collection_first_sync">Синхронизируйте коллекцию с компьютером, чтобы просматривать карты офлайн.</string>
     <string name="collection_open_sync">Открыть синхронизацию</string>
+    <string name="collection_data_error">Не удалось прочитать или сохранить коллекцию на этом устройстве.</string>
+    <string name="collection_search">Название, номер или место хранения</string>
+    <string name="collection_set">Выпуск</string>
+    <string name="collection_all_sets">Все выпуски</string>
+    <string name="collection_all_languages">Все языки</string>
+    <string name="collection_foils">Фольга и Etched</string>
+    <string name="collection_empty">Синхронизированная коллекция пуста.</string>
+    <string name="collection_no_matches">По этому запросу и фильтрам ничего не найдено.</string>
+    <string name="collection_back">К коллекции</string>
+    <string name="collection_variant_missing">Этого варианта карты больше нет в коллекции.</string>
+    <string name="collection_year">Год выпуска · %1$s</string>
+    <string name="collection_location">Место хранения · %1$s</string>
+    <string name="collection_number">#%1$s</string>
+    <string name="collection_copies">Копий · %1$d</string>
+    <string name="collection_variant">%1$s · %2$s · Копий %3$d</string>
 </resources>

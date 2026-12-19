@@ -108,4 +108,19 @@
     <string name="sync_tab">Sync</string>
     <string name="collection_first_sync">Sync with your desktop to browse your cards offline.</string>
     <string name="collection_open_sync">Open Sync</string>
+    <string name="collection_data_error">Could not read or save the collection on this phone.</string>
+    <string name="collection_search">Name, number or location</string>
+    <string name="collection_set">Set</string>
+    <string name="collection_all_sets">All sets</string>
+    <string name="collection_all_languages">All languages</string>
+    <string name="collection_foils">Foils and etched</string>
+    <string name="collection_empty">Your synced collection is empty.</string>
+    <string name="collection_no_matches">No cards match your search and filters.</string>
+    <string name="collection_back">Back to collection</string>
+    <string name="collection_variant_missing">This card variant is no longer in the collection.</string>
+    <string name="collection_year">Release year · %1$s</string>
+    <string name="collection_location">Location · %1$s</string>
+    <string name="collection_number">#%1$s</string>
+    <string name="collection_copies">Copies · %1$d</string>
+    <string name="collection_variant">%1$s · %2$s · Copies %3$d</string>
 </resources>

@@ -128,7 +128,7 @@ private fun SleeveleafApp(
         }
         state.SaveableStateProvider(section.name) {
             when (section) {
-                Section.Collection -> CollectionScreen { section = Section.Sync }
+                Section.Collection -> CollectionScreen(collection.repository) { section = Section.Sync }
                 Section.Scanner -> ScannerApp(scanner, onUiLanguage)
                 Section.Sync -> CollectionPairingApp(collection)
             }
@@ -340,7 +340,12 @@ private fun InterfaceLanguageMenu(onSelect: (UiLanguage) -> Unit) {
 }
 
 @Composable
-private fun TextPicker(title: String, selected: String, choices: List<Pair<String, String>>, onPick: (String) -> Unit) {
+internal fun TextPicker(
+    title: String,
+    selected: String,
+    choices: List<Pair<String, String>>,
+    onPick: (String) -> Unit
+) {
     var open by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.labelMedium)
@@ -527,7 +532,7 @@ internal fun CameraScreen(mode: Shoot, onClose: () -> Unit, onError: (Int) -> Un
 }
 
 @Composable
-private fun finishLabel(value: String): String = when (value) {
+internal fun finishLabel(value: String): String = when (value) {
     "nonfoil" -> stringResource(R.string.nonfoil)
     "foil" -> stringResource(R.string.foil)
     "etched" -> stringResource(R.string.etched)
@@ -535,7 +540,7 @@ private fun finishLabel(value: String): String = when (value) {
 }
 
 @Composable
-private fun languageLabel(value: String): String {
+internal fun languageLabel(value: String): String {
     val label = when (value) {
         "en" -> R.string.lang_en
         "de" -> R.string.lang_de
