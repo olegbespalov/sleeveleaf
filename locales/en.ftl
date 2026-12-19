@@ -497,3 +497,4 @@ storage-location-edit = Edit location
 storage-location-save = Save location
 storage-location-save-error = Could not save the storage location.
 search-owned = Find a card or location
+search-oracle-text = English rules text

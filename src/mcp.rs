@@ -71,6 +71,9 @@ struct SearchCards {
     set: Option<String>,
     /// Collector number, English name, or any available printed name.
     query: String,
+    /// Case-insensitive phrase in cached English Oracle rules text. Checks each face separately.
+    /// Combines with query and other filters. Blank input leaves this filter off.
+    oracle_text: String,
     /// Use the offline desktop quick-search ranking with typo tolerance for a collection or deck query.
     /// Relevance ranks first; the requested sort breaks ties.
     fuzzy: bool,
@@ -116,6 +119,7 @@ impl Default for SearchCards {
             deck: None,
             set: None,
             query: String::new(),
+            oracle_text: String::new(),
             fuzzy: false,
             scope: Scope::All,
             rarity: None,
@@ -454,7 +458,7 @@ impl Mcp {
 
     #[tool(
         title = "Search the collection or a saved set",
-        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Use fuzzy: true with a collection or deck for typo-tolerant offline ranking. Owned gallery results are split by actual copy language and finish and can sort by latest addition, printing release year, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, universe, exact artist name, actual owned-copy language and foils_only (owned Foil and Etched). Use release_year for an exact year and storage_location for a location substring in a collection or deck. Set universe to magic for confirmed Magic worlds or crossovers for any known crossover. Returns printing IDs, owned copies, and local Sleeveleaf links. Use card_url on an owned gallery row to open its exact language and finish.",
+        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Use fuzzy: true with a collection or deck for typo-tolerant offline ranking. Use oracle_text for an offline phrase filter on cached English rules, including individual faces. Owned gallery results are split by actual copy language and finish and can sort by latest addition, printing release year, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, universe, exact artist name, actual owned-copy language and foils_only (owned Foil and Etched). Use release_year for an exact year and storage_location for a location substring in a collection or deck. Set universe to magic for confirmed Magic worlds or crossovers for any known crossover. Returns printing IDs, owned copies, and local Sleeveleaf links. Use card_url on an owned gallery row to open its exact language and finish.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
@@ -1056,6 +1060,7 @@ fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
         } else {
             std::mem::take(&mut input.query)
         },
+        oracle_text: std::mem::take(&mut input.oracle_text),
         rarity: input.rarity,
         tokens_only: input.tokens_only,
         card_type: input.card_type,
@@ -3410,6 +3415,61 @@ mod tests {
                 unassigned["structuredContent"]["cards"][0]["collector_number"],
                 "122"
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn protocol_oracle_text_matches_cached_rules_on_individual_faces() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let mut catalog = fixture::catalog();
+            catalog.printings[0].oracle_text = Some(serde_json::from_value(json!([
+                {"heading": "Paper Lantern", "text": "Mark a page"},
+                {"heading": "Paper Map", "text": "Copy the\nmap."}
+            ]))?);
+            catalog.printings[2].oracle_text = None;
+            catalog.printings[3].oracle_text = Some(serde_json::from_value(json!([
+                {"text": "Copy the map."}
+            ]))?);
+            store.cache_full_set(catalog.clone())?;
+            let deck = store.create_deck("Travel")?;
+            store.apply_album_batch_to(
+                &catalog,
+                Batch {
+                    id: Uuid::new_v4(),
+                    set: catalog.code.clone(),
+                    entries: vec![Entry {
+                        printing_id: "de-47a".into(),
+                        language: "de".into(),
+                        finish: "foil".into(),
+                        quantity: 2,
+                    }],
+                },
+                Some(DeckTarget::Existing(deck.id)),
+            )?;
+
+            for mut args in [
+                json!({"set":"demo", "scope":"owned"}),
+                json!({"collection":true}),
+                json!({"deck":"Travel"}),
+            ] {
+                args["oracle_text"] = json!(" COPY   the MAP ");
+                args["query"] = json!("Papierlaterne");
+                args["language"] = json!("de");
+                args["foils_only"] = json!(true);
+                let result = client.call("search_cards", args).await?;
+                let found = &result["structuredContent"];
+                assert_eq!(found["total"], 1, "{result}");
+                assert_eq!(found["cards"][0]["collector_number"], "47a");
+                assert_eq!(found["cards"][0]["owned_quantity"], 2);
+            }
+            for (phrase, expected) in [("copy the map", 2), ("paper map", 0), ("  ", 2)] {
+                let result = client
+                    .call("search_cards", json!({"set":"demo", "oracle_text":phrase}))
+                    .await?;
+                assert_eq!(result["structuredContent"]["total"], expected, "{result}");
+            }
             Ok(())
         })
     }

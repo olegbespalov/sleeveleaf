@@ -509,3 +509,4 @@ storage-location-edit = Изменить место
 storage-location-save = Сохранить место
 storage-location-save-error = Не удалось сохранить место хранения.
 search-owned = Карта или место хранения
+search-oracle-text = Правила на английском

@@ -53,6 +53,13 @@ Choose **Any set** to narrow the collection to one set or to cards with no set
 recorded. You can search by collector number, English name, or a saved
 printed name, and combine that search with the gallery filters. The language
 filter uses the language of your actual copies, including custom labels.
+
+Enter a phrase such as `draw a card` in **English rules text** in the collection,
+a set album, or a deck. It works offline and combines with the name search and
+other filters. Sleeveleaf checks the saved English Oracle rules on each face,
+ignoring case and differences in whitespace. Cards without saved rules text
+are skipped while the field is filled in.
+
 In **Collection**, open **Any year** to pick a printing release year from
 your collection. Cards without a saved printing year only appear with
 **Any year** selected.

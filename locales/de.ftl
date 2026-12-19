@@ -497,3 +497,4 @@ storage-location-edit = Ort bearbeiten
 storage-location-save = Ort speichern
 storage-location-save-error = Der Aufbewahrungsort konnte nicht gespeichert werden.
 search-owned = Karte oder Ort suchen
+search-oracle-text = Englischer Regeltext

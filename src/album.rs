@@ -90,6 +90,7 @@ pub enum FactionFilter {
 pub struct Filters {
     pub scope: Scope,
     pub query: String,
+    pub oracle_text: String,
     pub rarity: Option<Rarity>,
     pub tokens_only: bool,
     pub card_type: TypeFilter,
@@ -109,6 +110,7 @@ pub struct Filters {
 impl Filters {
     pub fn active(&self) -> bool {
         !self.query.trim().is_empty()
+            || !self.oracle_text.trim().is_empty()
             || self.rarity.is_some()
             || self.tokens_only
             || self.card_type != TypeFilter::Any
@@ -179,6 +181,7 @@ impl Filters {
     where
         'a: 'b,
     {
+        let oracle_phrase = normalize_oracle_phrase(&self.oracle_text);
         let factions = (self.faction != FactionFilter::Any).then(|| {
             printing_factions(printings.clone().map(|p| -> &'b Printing { p }), overrides)
         });
@@ -213,9 +216,22 @@ impl Filters {
                     && faction_matches
                     && self.universe.accepts(p)
                     && self.matches_artist(p)
+                    && (oracle_phrase.is_empty()
+                        || p.oracle_text
+                            .as_deref()
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|section| {
+                                normalize_oracle_phrase(&section.text).contains(&oracle_phrase)
+                            }))
             }),
         )
     }
+}
+
+fn normalize_oracle_phrase(text: &str) -> String {
+    let normalized = normalize(text);
+    normalized.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub fn set_progress(catalog: &Catalog, owned: &HashMap<String, u32>) -> (usize, usize) {

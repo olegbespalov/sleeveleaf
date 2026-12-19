@@ -499,6 +499,7 @@ enum Message {
     KeepSavedDetails,
     ReplaceSavedDetails,
     Search(String),
+    OracleText(String),
     Rarity(Choice<Option<Rarity>>),
     Tokens,
     CardType(Choice<TypeFilter>),
@@ -1663,6 +1664,9 @@ impl App {
             }
             Message::Search(s) => {
                 return self.apply_gallery_filter(|f| f.query = s);
+            }
+            Message::OracleText(phrase) => {
+                return self.apply_gallery_filter(|f| f.oracle_text = phrase);
             }
             Message::Rarity(choice) => {
                 return self.apply_gallery_filter(|f| RarityChoice::Rarity(choice.key).apply(f));
@@ -2889,7 +2893,12 @@ impl App {
                 .on_input(Message::Search)
                 .size(self.font.scale(FILTER_SIZE))
                 .padding(FILTER_PADDING)
-                .width(self.font.scale(205.0))
+                .width(self.font.scale(205.0)),
+            text_input(&self.l.t("search-oracle-text"), &filters.oracle_text)
+                .on_input(Message::OracleText)
+                .size(self.font.scale(FILTER_SIZE))
+                .padding(FILTER_PADDING)
+                .width(self.font.scale(170.0))
         ]
         .spacing(7)
         .align_y(Alignment::Center);
@@ -11089,6 +11098,86 @@ mod tests {
         assert_eq!(app.view, View::Album);
         assert!(app.album_cards().is_empty());
         assert_eq!(db.set_catalog(&catalog.code)?.unwrap().catalog, catalog);
+        Ok(())
+    }
+
+    #[test]
+    fn oracle_rules_text_filters_each_owned_gallery() -> anyhow::Result<()> {
+        use serde_json::json;
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("collection.sqlite3");
+        let catalog: Catalog = serde_json::from_value(json!({
+            "code": "demo", "name": "Paper Garden", "printings": [
+                {"id":"lamp", "set":"demo", "number":"1", "name":"Paper Lamp",
+                 "lang":"en", "finishes":["foil", "nonfoil"], "oracle_text":[
+                    {"heading":"Paper Lamp", "text":"Mark a page"},
+                    {"heading":"Paper Map", "text":"Copy the\nmap."}
+                ]},
+                {"id":"notes", "set":"demo", "number":"2", "name":"Paper Notes",
+                 "lang":"en", "finishes":["foil"], "oracle_text":[{"text":"Copy the map."}]},
+                {"id":"map", "set":"demo", "number":"3", "name":"Copy the Map",
+                 "lang":"en", "finishes":["nonfoil"]}
+            ]
+        }))?;
+        let mut store = Store::open(&path)?;
+        store.cache_full_set(catalog.clone())?;
+        let deck = store.create_deck("Paper tools")?;
+        let entry = |id: &str, finish: &str| Entry {
+            printing_id: id.into(),
+            language: "en".into(),
+            finish: finish.into(),
+            quantity: 1,
+        };
+        store.apply_album_batch_to(
+            &catalog,
+            Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: vec![entry("lamp", "foil"), entry("lamp", "nonfoil")],
+            },
+            Some(decks::DeckTarget::Existing(deck.id)),
+        )?;
+        store.apply(
+            &catalog,
+            &Batch {
+                id: uuid::Uuid::new_v4(),
+                set: catalog.code.clone(),
+                entries: vec![entry("notes", "foil"), entry("map", "nonfoil")],
+            },
+        )?;
+
+        let (mut app, _) = App::open_at(path, tmp.path().join("images"), true);
+        let shown = |app: &App| {
+            let rows = match app.view {
+                View::Collection => app.collection_cards(),
+                View::Album => app.album_cards(),
+                View::Deck => app.deck_cards(),
+                _ => unreachable!(),
+            };
+            let mut rows: Vec<_> = rows
+                .iter()
+                .map(|r| (r.printing.id.clone(), r.finish.to_owned()))
+                .collect();
+            rows.sort();
+            rows
+        };
+        for (open, total, matching) in [
+            (Message::View(View::Collection), 4, 3),
+            (Message::OpenSavedSet(catalog.code), 4, 3),
+            (Message::Deck(decks_view::Action::Open(deck.id)), 2, 2),
+        ] {
+            let _ = app.update(open);
+            let _ = app.update(Message::OracleText("  COPY   the map  ".into()));
+            assert_eq!(shown(&app).len(), matching);
+            let _ = app.update(Message::Search("Paper Lamp".into()));
+            let _ = app.update(Message::SummaryFilter(SummaryFilter::Foils));
+            assert_eq!(shown(&app), [("lamp".into(), "foil".into())]);
+            let _ = app.update(Message::OracleText("page copy".into()));
+            assert!(shown(&app).is_empty());
+            let _ = app.update(Message::ClearFilters);
+            assert_eq!(shown(&app).len(), total);
+        }
         Ok(())
     }
 

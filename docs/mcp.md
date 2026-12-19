@@ -124,6 +124,13 @@ collection is empty.
 > Use Sleeveleaf to show me the last five cards I added across all sets.
 > Include the set, language, finish, and how many copies I own.
 
+> Which German foils in my collection have “draw a card” in their rules?
+
+`search_cards` takes an `oracle_text` phrase, for example
+`{"collection": true, "oracle_text": "draw a card", "language": "de", "foils_only": true}`.
+It checks cached English Oracle rules on each face offline. Use `deck` for a
+named deck or `set` with `"scope": "owned"` for the owned cards in a set album.
+
 For a photo or a stack you want to import, ask to see the matches before
 anything is saved.
 
