@@ -92,7 +92,8 @@ internal data class Position(
     @SerialName("release_year") val releaseYear: Int?,
     @SerialName("last_added_at") val lastAddedAt: Long?,
     val location: String?,
-    @SerialName("reference_art") val referenceArt: Boolean
+    @SerialName("reference_art") val referenceArt: Boolean,
+    @SerialName("set_owned") val setOwned: Int? = null
 )
 
 @Serializable

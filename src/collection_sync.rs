@@ -98,6 +98,8 @@ pub struct Position {
     pub set: Option<String>,
     pub set_name: Option<String>,
     pub set_size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_owned: Option<u32>,
     pub collector_number: Option<String>,
     pub release_year: Option<u16>,
     pub last_added_at: Option<i64>,
@@ -163,16 +165,19 @@ pub struct Chunk {
 impl Chunk {
     /// Return the manifest entry and its gzip-encoded HTTP response body.
     pub fn encode(rows: &[Position]) -> Result<(Self, Vec<u8>)> {
-        ensure!(!rows.is_empty(), "empty chunk");
-        let raw = serde_json::to_vec(rows)?;
+        Self::encode_json(&serde_json::to_vec(rows)?, u32::try_from(rows.len())?)
+    }
+
+    fn encode_json(raw: &[u8], positions: u32) -> Result<(Self, Vec<u8>)> {
+        ensure!(positions > 0, "empty chunk");
         ensure!(raw.len() <= MAX_CHUNK_BYTES, "chunk too large");
         let descriptor = Self {
             bytes: raw.len(),
-            positions: u32::try_from(rows.len())?,
-            sha256: format!("{:x}", Sha256::digest(&raw)),
+            positions,
+            sha256: format!("{:x}", Sha256::digest(raw)),
         };
         let mut writer = GzEncoder::new(Vec::new(), Compression::default());
-        writer.write_all(&raw)?;
+        writer.write_all(raw)?;
         Ok((descriptor, writer.finish()?))
     }
 
@@ -198,6 +203,72 @@ impl Chunk {
             );
         }
         Ok(positions)
+    }
+}
+
+/// A manifest and the exact gzip bodies it describes, independent of the store.
+pub struct PreparedSnapshot {
+    manifest: Message<Manifest>,
+    chunks: Vec<Vec<u8>>,
+}
+
+impl PreparedSnapshot {
+    pub(crate) fn new(source: Source, positions: Vec<Position>) -> Result<Self> {
+        let position_count = u32::try_from(positions.len())?;
+        let mut descriptors = Vec::new();
+        let mut chunks = Vec::new();
+        let mut raw = vec![b'['];
+        let mut row = Vec::new();
+        let mut count = 0;
+        let mut finish_chunk = |raw: &mut Vec<u8>, count| -> Result<()> {
+            raw.push(b']');
+            let (descriptor, body) = Chunk::encode_json(raw, count)?;
+            descriptors.push(descriptor);
+            chunks.push(body);
+            raw.truncate(1);
+            Ok(())
+        };
+        for position in positions {
+            row.clear();
+            serde_json::to_writer(&mut row, &position)?;
+            ensure!(
+                row.len() <= MAX_CHUNK_BYTES - 2,
+                "position exceeds chunk limit"
+            );
+            let separator = usize::from(count > 0);
+            if raw.len() + separator + row.len() + 1 > MAX_CHUNK_BYTES {
+                finish_chunk(&mut raw, count)?;
+                count = 0;
+            }
+            if count > 0 {
+                raw.push(b',');
+            }
+            raw.extend_from_slice(&row);
+            count += 1;
+        }
+        if count > 0 {
+            finish_chunk(&mut raw, count)?;
+        }
+        let identity = serde_json::to_vec(&(Protocol::V1, &source, position_count, &descriptors))?;
+        let manifest = Manifest {
+            source,
+            snapshot_id: format!("{:x}", Sha256::digest(identity)),
+            position_count,
+            chunks: descriptors,
+        };
+        manifest.validate()?;
+        Ok(Self {
+            manifest: Message::new(manifest),
+            chunks,
+        })
+    }
+
+    pub fn manifest(&self) -> &Message<Manifest> {
+        &self.manifest
+    }
+
+    pub fn gzip_chunk(&self, index: usize) -> Option<&[u8]> {
+        self.chunks.get(index).map(Vec::as_slice)
     }
 }
 

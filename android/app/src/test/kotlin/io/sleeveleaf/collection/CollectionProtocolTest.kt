@@ -97,6 +97,7 @@ class CollectionProtocolTest {
         manifest.stage(flowOf(bytes("chunk-0"), bytes("chunk-1"))) { rows -> positions.addAll(rows) }
         val garden = positions.filter { it.set == "grd" }
         assertTrue(garden.all { it.collectorNumber == "7a" && it.setSize == 10 })
+        assertTrue(garden.all { it.setOwned == 1 })
         assertEquals(1, garden.map { it.groupId }.distinct().size)
         val variants = garden.associateBy { it.key.language to it.key.finish }
         val english = variants.getValue("en" to Finish.NONFOIL)
@@ -111,6 +112,7 @@ class CollectionProtocolTest {
         assertNotEquals(english.groupId, river[0].groupId)
         assertNotEquals(river[0].key, river[1].key)
         assertTrue(river.all { it.key.language == "ancient greek" && it.referenceArt })
+        assertTrue(river.all { it.setOwned == 1 && it.setSize == null })
         val manual = positions.filter { it.collectorNumber == null && it.set == null }
         assertNotEquals(manual[0].key, manual[1].key)
         assertNotEquals(manual[0].groupId, manual[1].groupId)

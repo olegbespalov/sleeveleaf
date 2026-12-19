@@ -22,7 +22,8 @@
     "release_year": 2025,
     "last_added_at": 1760000000000,
     "location": "Box A",
-    "reference_art": false
+    "reference_art": false,
+    "set_owned": 1
   },
   {
     "key": {
@@ -47,7 +48,8 @@
     "release_year": 2025,
     "last_added_at": 1760000000000,
     "location": "Binder B",
-    "reference_art": false
+    "reference_art": false,
+    "set_owned": 1
   },
   {
     "key": {
@@ -72,6 +74,7 @@
     "release_year": 2025,
     "last_added_at": 1760000000000,
     "location": "Binder C",
-    "reference_art": false
+    "reference_art": false,
+    "set_owned": 1
   }
 ]

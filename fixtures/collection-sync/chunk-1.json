@@ -21,7 +21,8 @@
     "release_year": null,
     "last_added_at": null,
     "location": null,
-    "reference_art": true
+    "reference_art": true,
+    "set_owned": 1
   },
   {
     "key": {
@@ -45,7 +46,8 @@
     "release_year": null,
     "last_added_at": null,
     "location": null,
-    "reference_art": true
+    "reference_art": true,
+    "set_owned": 1
   },
   {
     "key": {

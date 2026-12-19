@@ -135,6 +135,7 @@ fn inventory_keys_survive_gallery_grouping() -> anyhow::Result<()> {
             .iter()
             .all(|p| p.collector_number.as_deref() == Some("7a")
                 && p.set_size == Some(10)
+                && p.set_owned == Some(1)
                 && p.group_id == garden[0].group_id)
     );
     let variants: BTreeMap<_, _> = garden
@@ -157,11 +158,10 @@ fn inventory_keys_survive_gallery_grouping() -> anyhow::Result<()> {
     assert_eq!(river[0].group_id, river[1].group_id);
     assert_ne!(river[0].group_id, garden[0].group_id);
     assert_ne!(river[0].key, river[1].key);
-    assert!(
-        river
-            .iter()
-            .all(|p| p.key.language == "ancient greek" && p.reference_art)
-    );
+    assert!(river.iter().all(|p| p.key.language == "ancient greek"
+        && p.reference_art
+        && p.set_owned == Some(1)
+        && p.set_size.is_none()));
     let manual: Vec<_> = positions
         .iter()
         .filter(|p| p.collector_number.is_none() && p.set.is_none())

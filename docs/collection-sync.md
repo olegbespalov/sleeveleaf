@@ -88,6 +88,7 @@ Do not replay edits from another collection or a prior generation.
 | `group_id` | Desktop grouping identity for a set and collector number. A gallery tile groups by this ID, language and finish. Keep unrelated unnumbered entries distinct. |
 | `quantity`, `in_deck` | Owned count from 1 to 1,000,000 and whether deletion affects any deck. No deck list is required. |
 | `set`, `set_name`, `set_size`, `collector_number` | Nullable set code, name, full size and printed number with suffix. Never expose an internal grouping ID as a printed number. |
+| `set_owned` | Desktop set progress numerator, counted once per collector number. Repeat it for each position in a known set. It can be present when the full set size is unknown. Omit it for entries without a set. |
 | `name`, `printed_name`, `search_names` | Display name, optional localized name and searchable aliases. Aliases never create inventory positions. |
 | `release_year`, `last_added_at`, `location` | Nullable printing year, UTC Unix milliseconds and storage location. |
 | `reference_art` | True when the representative printing uses a different language from the copy. |
