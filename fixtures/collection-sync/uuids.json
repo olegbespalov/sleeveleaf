@@ -1,0 +1,9 @@
+{
+  "valid": ["aabbccdd-1234-4abc-8def-0123456789ab"],
+  "invalid": [
+    "AABBCCDD-1234-4ABC-8DEF-0123456789AB",
+    "aabbccdd12344abc8def0123456789ab",
+    "{aabbccdd-1234-4abc-8def-0123456789ab}",
+    "urn:uuid:aabbccdd-1234-4abc-8def-0123456789ab"
+  ]
+}

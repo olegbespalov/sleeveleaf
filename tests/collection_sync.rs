@@ -40,6 +40,49 @@ fn pairing_binds_the_download_to_the_approved_collection() -> anyhow::Result<()>
 }
 
 #[test]
+fn all_protocol_uuids_require_lowercase_hyphenated_text() -> anyhow::Result<()> {
+    let cases: BTreeMap<String, Vec<String>> =
+        serde_json::from_str(include_str!("../fixtures/collection-sync/uuids.json"))?;
+    let pairing: Value = serde_json::from_str(PAIRING)?;
+    let edits: Value = serde_json::from_str(EDITS)?;
+    for (group, valid) in [("valid", true), ("invalid", false)] {
+        for id in &cases[group] {
+            let mut paired = pairing["approved"]["body"].clone();
+            paired["device_id"] = json!(id);
+            assert_eq!(
+                serde_json::from_value::<Paired>(paired).is_ok(),
+                valid,
+                "device {id}"
+            );
+            for field in ["collection_id", "generation"] {
+                let mut source = pairing["approved"]["body"]["source"].clone();
+                source[field] = json!(id);
+                assert_eq!(
+                    serde_json::from_value::<Source>(source).is_ok(),
+                    valid,
+                    "{field} {id}"
+                );
+            }
+            let mut edit = edits["increase"]["request"]["body"].clone();
+            edit["operation_id"] = json!(id);
+            assert_eq!(
+                serde_json::from_value::<Edit>(edit).is_ok(),
+                valid,
+                "edit {id}"
+            );
+            let mut reply = edits["increase"]["reply"]["body"].clone();
+            reply["operation_id"] = json!(id);
+            assert_eq!(
+                serde_json::from_value::<EditReply>(reply).is_ok(),
+                valid,
+                "reply {id}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn incompatible_protocols_are_rejected_even_with_a_known_body() {
     let mut data: Value = serde_json::from_str(MANIFEST).unwrap();
     data["protocol"] = json!("sleeveleaf.collection/2");

@@ -5,12 +5,21 @@ use crate::catalog::{ManualCard, ManualFinish};
 use crate::store::MAX_QUANTITY;
 use anyhow::{Result, ensure};
 use flate2::{Compression, write::GzEncoder};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use uuid::Uuid;
 
 pub const MAX_CHUNK_BYTES: usize = 1024 * 1024;
+
+fn canonical_uuid<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Uuid, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    let id = Uuid::parse_str(&text).map_err(D::Error::custom)?;
+    if id.to_string() != text {
+        return Err(D::Error::custom("expected a lowercase hyphenated UUID"));
+    }
+    Ok(id)
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Protocol {
@@ -52,6 +61,7 @@ pub struct PairRequest {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Paired {
+    #[serde(deserialize_with = "canonical_uuid")]
     pub device_id: Uuid,
     pub credential: String,
     pub source: Source,
@@ -60,7 +70,9 @@ pub struct Paired {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
+    #[serde(deserialize_with = "canonical_uuid")]
     pub collection_id: Uuid,
+    #[serde(deserialize_with = "canonical_uuid")]
     pub generation: Uuid,
 }
 
@@ -193,6 +205,7 @@ impl Chunk {
 #[serde(deny_unknown_fields)]
 pub struct Edit {
     pub source: Source,
+    #[serde(deserialize_with = "canonical_uuid")]
     pub operation_id: Uuid,
     pub change: Change,
 }
@@ -217,6 +230,7 @@ pub enum Change {
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct EditReply {
+    #[serde(deserialize_with = "canonical_uuid")]
     pub operation_id: Uuid,
     pub outcome: Outcome,
 }

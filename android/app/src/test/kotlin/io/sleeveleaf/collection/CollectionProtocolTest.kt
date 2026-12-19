@@ -48,6 +48,18 @@ class CollectionProtocolTest {
         assertThrows(IllegalArgumentException::class.java) { message<Manifest>(future) }
     }
 
+    @Test fun protocolUuidsRequireLowercaseHyphenatedText() {
+        val cases = Json.decodeFromJsonElement<Map<String, List<String>>>(fixture("uuids"))
+        val source = Json.encodeToJsonElement(manifest.source).jsonObject
+        fun decode(id: String) = Json.decodeFromJsonElement<Source>(
+            JsonObject(source + ("collection_id" to JsonPrimitive(id)))
+        )
+        for (id in cases.getValue("valid")) assertEquals(id, decode(id).collectionId.toString())
+        for (id in cases.getValue("invalid")) {
+            assertThrows(id, IllegalArgumentException::class.java) { decode(id) }
+        }
+    }
+
     @Test fun snapshotIdsMustFitOnePathSegmentEvenForEmptySnapshots() {
         val cases = Json.decodeFromJsonElement<Map<String, List<String>>>(fixture("snapshot-ids"))
         val empty = manifest.copy(positionCount = 0, chunks = emptyList())
