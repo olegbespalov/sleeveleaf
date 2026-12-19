@@ -2,3 +2,5 @@
 *.bat text eol=crlf
 *.jar binary
 *.traineddata binary
+
+fixtures/collection-sync/*.json text eol=lf

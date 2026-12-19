@@ -1,0 +1,28 @@
+{
+  "qr": {
+    "protocol": "sleeveleaf.collection/1",
+    "body": {
+      "endpoint": "https://192.168.1.10:43210",
+      "public_key_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "secret": "1111111111111111111111111111111111111111111111111111111111111111"
+    }
+  },
+  "request": {
+    "protocol": "sleeveleaf.collection/1",
+    "body": {
+      "secret": "1111111111111111111111111111111111111111111111111111111111111111",
+      "device_name": "Sample phone"
+    }
+  },
+  "approved": {
+    "protocol": "sleeveleaf.collection/1",
+    "body": {
+      "device_id": "00000000-0000-4000-8000-000000000003",
+      "credential": "2222222222222222222222222222222222222222222222222222222222222222",
+      "source": {
+        "collection_id": "00000000-0000-4000-8000-000000000001",
+        "generation": "00000000-0000-4000-8000-000000000002"
+      }
+    }
+  }
+}

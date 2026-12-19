@@ -1,6 +1,7 @@
 pub mod album;
 pub mod catalog;
 pub mod collection_csv;
+pub mod collection_sync;
 pub mod decks;
 pub mod deep_link;
 pub mod i18n;

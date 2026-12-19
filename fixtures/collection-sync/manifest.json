@@ -1,0 +1,23 @@
+{
+  "protocol": "sleeveleaf.collection/1",
+  "body": {
+    "source": {
+      "collection_id": "00000000-0000-4000-8000-000000000001",
+      "generation": "00000000-0000-4000-8000-000000000002"
+    },
+    "snapshot_id": "snapshot-1",
+    "position_count": 7,
+    "chunks": [
+      {
+        "bytes": 1668,
+        "positions": 3,
+        "sha256": "d49ac19a348c3917b7e0d9447b2631d4680b0c5076376bda6ef1b4a81b5e6194"
+      },
+      {
+        "bytes": 2065,
+        "positions": 4,
+        "sha256": "193e521fa0677337ce1104fa88a479c71bdc93f881d768fe033d87e1a86320c1"
+      }
+    ]
+  }
+}

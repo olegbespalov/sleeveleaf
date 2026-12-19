@@ -1,0 +1,98 @@
+[
+  {
+    "key": {
+      "printing_id": "river-en",
+      "language": "ancient greek",
+      "finish": "nonfoil"
+    },
+    "revision": "r-river-en-nonfoil",
+    "group_id": "g2",
+    "quantity": 1,
+    "in_deck": false,
+    "name": "Blue Gate",
+    "printed_name": null,
+    "search_names": [
+      "Blue Gate"
+    ],
+    "set": "rvr",
+    "set_name": "Quiet River",
+    "set_size": null,
+    "collector_number": "7a",
+    "release_year": null,
+    "last_added_at": null,
+    "location": null,
+    "reference_art": true
+  },
+  {
+    "key": {
+      "printing_id": "river-de",
+      "language": "ancient greek",
+      "finish": "nonfoil"
+    },
+    "revision": "r-river-de-nonfoil",
+    "group_id": "g2",
+    "quantity": 1,
+    "in_deck": false,
+    "name": "Blue Gate",
+    "printed_name": null,
+    "search_names": [
+      "Blue Gate"
+    ],
+    "set": "rvr",
+    "set_name": "Quiet River",
+    "set_size": null,
+    "collector_number": "7a",
+    "release_year": null,
+    "last_added_at": null,
+    "location": null,
+    "reference_art": true
+  },
+  {
+    "key": {
+      "printing_id": "local-a",
+      "language": "en",
+      "finish": "nonfoil"
+    },
+    "revision": "r-local-a-nonfoil",
+    "group_id": "g3",
+    "quantity": 1,
+    "in_deck": false,
+    "name": "Folded Kite",
+    "printed_name": null,
+    "search_names": [
+      "Folded Kite"
+    ],
+    "set": null,
+    "set_name": null,
+    "set_size": null,
+    "collector_number": null,
+    "release_year": null,
+    "last_added_at": null,
+    "location": null,
+    "reference_art": false
+  },
+  {
+    "key": {
+      "printing_id": "local-b",
+      "language": "en",
+      "finish": "nonfoil"
+    },
+    "revision": "r-local-b-nonfoil",
+    "group_id": "g4",
+    "quantity": 1,
+    "in_deck": false,
+    "name": "Cloud Ledger",
+    "printed_name": null,
+    "search_names": [
+      "Cloud Ledger"
+    ],
+    "set": null,
+    "set_name": null,
+    "set_size": null,
+    "collector_number": null,
+    "release_year": null,
+    "last_added_at": null,
+    "location": null,
+    "reference_art": false
+  }
+]

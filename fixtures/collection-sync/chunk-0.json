@@ -1,0 +1,77 @@
+[
+  {
+    "key": {
+      "printing_id": "garden-en",
+      "language": "en",
+      "finish": "nonfoil"
+    },
+    "revision": "r-garden-en-nonfoil",
+    "group_id": "g1",
+    "quantity": 2,
+    "in_deck": false,
+    "name": "Paper Sail",
+    "printed_name": null,
+    "search_names": [
+      "Paper Sail",
+      "Papiersegel"
+    ],
+    "set": "grd",
+    "set_name": "Paper Garden",
+    "set_size": 10,
+    "collector_number": "7a",
+    "release_year": 2025,
+    "last_added_at": 1760000000000,
+    "location": "Box A",
+    "reference_art": false
+  },
+  {
+    "key": {
+      "printing_id": "garden-de",
+      "language": "de",
+      "finish": "foil"
+    },
+    "revision": "r-garden-de-foil",
+    "group_id": "g1",
+    "quantity": 1,
+    "in_deck": true,
+    "name": "Paper Sail",
+    "printed_name": "Papiersegel",
+    "search_names": [
+      "Paper Sail",
+      "Papiersegel"
+    ],
+    "set": "grd",
+    "set_name": "Paper Garden",
+    "set_size": 10,
+    "collector_number": "7a",
+    "release_year": 2025,
+    "last_added_at": 1760000000000,
+    "location": "Binder B",
+    "reference_art": false
+  },
+  {
+    "key": {
+      "printing_id": "garden-de",
+      "language": "de",
+      "finish": "etched"
+    },
+    "revision": "r-garden-de-etched",
+    "group_id": "g1",
+    "quantity": 1,
+    "in_deck": false,
+    "name": "Paper Sail",
+    "printed_name": "Papiersegel",
+    "search_names": [
+      "Paper Sail",
+      "Papiersegel"
+    ],
+    "set": "grd",
+    "set_name": "Paper Garden",
+    "set_size": 10,
+    "collector_number": "7a",
+    "release_year": 2025,
+    "last_added_at": 1760000000000,
+    "location": "Binder C",
+    "reference_art": false
+  }
+]

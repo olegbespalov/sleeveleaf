@@ -1,0 +1,304 @@
+{
+  "increase": {
+    "request": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "source": {
+          "collection_id": "00000000-0000-4000-8000-000000000001",
+          "generation": "00000000-0000-4000-8000-000000000002"
+        },
+        "operation_id": "00000000-0000-4000-8000-000000000004",
+        "change": {
+          "type": "set_quantity",
+          "key": {
+            "printing_id": "garden-en",
+            "language": "en",
+            "finish": "nonfoil"
+          },
+          "revision": "r-garden-en-nonfoil",
+          "quantity": 3
+        }
+      }
+    },
+    "reply": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "operation_id": "00000000-0000-4000-8000-000000000004",
+        "outcome": {
+          "type": "applied",
+          "key": {
+            "printing_id": "garden-en",
+            "language": "en",
+            "finish": "nonfoil"
+          },
+          "quantity": 3,
+          "revision": "r-next"
+        }
+      }
+    }
+  },
+  "retry": {
+    "request": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "source": {
+          "collection_id": "00000000-0000-4000-8000-000000000001",
+          "generation": "00000000-0000-4000-8000-000000000002"
+        },
+        "operation_id": "00000000-0000-4000-8000-000000000004",
+        "change": {
+          "type": "set_quantity",
+          "key": {
+            "printing_id": "garden-en",
+            "language": "en",
+            "finish": "nonfoil"
+          },
+          "revision": "r-garden-en-nonfoil",
+          "quantity": 3
+        }
+      }
+    },
+    "reply": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "operation_id": "00000000-0000-4000-8000-000000000004",
+        "outcome": {
+          "type": "applied",
+          "key": {
+            "printing_id": "garden-en",
+            "language": "en",
+            "finish": "nonfoil"
+          },
+          "quantity": 3,
+          "revision": "r-next"
+        }
+      }
+    }
+  },
+  "reused_id": {
+    "request": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "source": {
+          "collection_id": "00000000-0000-4000-8000-000000000001",
+          "generation": "00000000-0000-4000-8000-000000000002"
+        },
+        "operation_id": "00000000-0000-4000-8000-000000000004",
+        "change": {
+          "type": "remove",
+          "key": {
+            "printing_id": "garden-en",
+            "language": "en",
+            "finish": "nonfoil"
+          },
+          "revision": "r-garden-en-nonfoil"
+        }
+      }
+    },
+    "reply": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "operation_id": "00000000-0000-4000-8000-000000000004",
+        "outcome": {
+          "type": "rejected",
+          "reason": "operation_id_reused"
+        }
+      }
+    }
+  },
+  "stale_delete": {
+    "request": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "source": {
+          "collection_id": "00000000-0000-4000-8000-000000000001",
+          "generation": "00000000-0000-4000-8000-000000000002"
+        },
+        "operation_id": "00000000-0000-4000-8000-000000000005",
+        "change": {
+          "type": "remove",
+          "key": {
+            "printing_id": "garden-en",
+            "language": "en",
+            "finish": "nonfoil"
+          },
+          "revision": "r-garden-en-nonfoil"
+        }
+      }
+    },
+    "reply": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "operation_id": "00000000-0000-4000-8000-000000000005",
+        "outcome": {
+          "type": "conflict",
+          "current": {
+            "key": {
+              "printing_id": "garden-en",
+              "language": "en",
+              "finish": "nonfoil"
+            },
+            "revision": "r-next",
+            "group_id": "g1",
+            "quantity": 3,
+            "in_deck": false,
+            "name": "Paper Sail",
+            "printed_name": null,
+            "search_names": [
+              "Paper Sail",
+              "Papiersegel"
+            ],
+            "set": "grd",
+            "set_name": "Paper Garden",
+            "set_size": 10,
+            "collector_number": "7a",
+            "release_year": 2025,
+            "last_added_at": 1760000000000,
+            "location": "Box A",
+            "reference_art": false
+          }
+        }
+      }
+    }
+  },
+  "missing": {
+    "request": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "source": {
+          "collection_id": "00000000-0000-4000-8000-000000000001",
+          "generation": "00000000-0000-4000-8000-000000000002"
+        },
+        "operation_id": "00000000-0000-4000-8000-000000000006",
+        "change": {
+          "type": "set_quantity",
+          "key": {
+            "printing_id": "garden-en",
+            "language": "en",
+            "finish": "nonfoil"
+          },
+          "revision": "r-garden-en-nonfoil",
+          "quantity": 3
+        }
+      }
+    },
+    "reply": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "operation_id": "00000000-0000-4000-8000-000000000006",
+        "outcome": {
+          "type": "conflict",
+          "current": null
+        }
+      }
+    }
+  },
+  "restored": {
+    "request": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "source": {
+          "collection_id": "00000000-0000-4000-8000-000000000001",
+          "generation": "00000000-0000-4000-8000-000000000002"
+        },
+        "operation_id": "00000000-0000-4000-8000-000000000007",
+        "change": {
+          "type": "remove",
+          "key": {
+            "printing_id": "garden-en",
+            "language": "en",
+            "finish": "nonfoil"
+          },
+          "revision": "r-garden-en-nonfoil"
+        }
+      }
+    },
+    "reply": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "operation_id": "00000000-0000-4000-8000-000000000007",
+        "outcome": {
+          "type": "restored",
+          "source": {
+            "collection_id": "00000000-0000-4000-8000-000000000001",
+            "generation": "00000000-0000-4000-8000-000000000008"
+          }
+        }
+      }
+    }
+  },
+  "removed": {
+    "request": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "source": {
+          "collection_id": "00000000-0000-4000-8000-000000000001",
+          "generation": "00000000-0000-4000-8000-000000000002"
+        },
+        "operation_id": "00000000-0000-4000-8000-000000000009",
+        "change": {
+          "type": "remove",
+          "key": {
+            "printing_id": "garden-de",
+            "language": "de",
+            "finish": "foil"
+          },
+          "revision": "r-garden-de-foil"
+        }
+      }
+    },
+    "reply": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "operation_id": "00000000-0000-4000-8000-000000000009",
+        "outcome": {
+          "type": "applied",
+          "key": {
+            "printing_id": "garden-de",
+            "language": "de",
+            "finish": "foil"
+          },
+          "quantity": 0,
+          "revision": null
+        }
+      }
+    }
+  },
+  "manual": {
+    "request": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "source": {
+          "collection_id": "00000000-0000-4000-8000-000000000001",
+          "generation": "00000000-0000-4000-8000-000000000002"
+        },
+        "operation_id": "00000000-0000-4000-8000-000000000010",
+        "change": {
+          "type": "add",
+          "card": {
+            "name": "Paper Bell",
+            "language": "en",
+            "finish": "nonfoil",
+            "quantity": 1
+          }
+        }
+      }
+    },
+    "reply": {
+      "protocol": "sleeveleaf.collection/1",
+      "body": {
+        "operation_id": "00000000-0000-4000-8000-000000000010",
+        "outcome": {
+          "type": "applied",
+          "key": {
+            "printing_id": "local-c",
+            "language": "en",
+            "finish": "nonfoil"
+          },
+          "quantity": 1,
+          "revision": "r-new"
+        }
+      }
+    }
+  }
+}

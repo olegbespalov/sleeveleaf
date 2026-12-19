@@ -1,0 +1,145 @@
+# Android collection sync v1
+
+This is the wire contract for [P1](https://github.com/olegbespalov/sleeveleaf/issues/10).
+The [implementation plan](android-collection-plan.md) tracks the server,
+local database, network client and screens separately. The scanner still
+uses its own temporary pairing, `/v1/catalog`, `/v1/batches` and outbox.
+
+## Messages
+
+Both [Rust](../src/collection_sync.rs) and [Kotlin](../android/app/src/main/kotlin/io/sleeveleaf/collection/CollectionProtocol.kt)
+read the same [examples](../fixtures/collection-sync). A control message is
+UTF-8 JSON with exactly two fields, `protocol` set to
+`sleeveleaf.collection/1` and `body` containing the payload for that route.
+Use canonical lowercase hyphenated UUIDs and integer counts. Keep field names,
+enum values and IDs independent of the interface language.
+
+| HTTPS request | Request body | Successful response |
+| --- | --- | --- |
+| POST `/collection/v1/pair` | PairRequest | Paired |
+| GET `/collection/v1/manifest` | — | Manifest |
+| GET `/collection/v1/snapshots/{snapshot_id}/{index}` | — | One JSON array of positions, gzip encoded |
+| POST `/collection/v1/edits` | One Edit | One EditReply |
+
+Use `application/json`. Reject unsupported protocols before applying data,
+even when the body looks familiar. Never fall back to scanner pairing.
+Return HTTP 400 for malformed messages, 401 for invalid credentials,
+403 for denied approval, 409 for an incompatible protocol, 410 for an
+expired snapshot and 413 for an oversized request. An unavailable route
+on an older peer must leave local state intact. Use HTTP 200 for a valid
+per-edit outcome, including a conflict. A missing or unreadable reply
+leaves delivery unconfirmed.
+
+## Pairing and discovery
+
+See [pairing.json](../fixtures/collection-sync/pairing.json). Each named
+example is a separate message. The QR carries the current private HTTPS
+endpoint, the SHA-256 digest of the desktop public key (DER SubjectPublicKeyInfo,
+lowercase hex), and a short-lived single-use secret. Verify the pinned key
+before sending the secret and phone name. After desktop approval, issue a
+device ID, a per-device revocable bearer credential and a source.
+Keep credentials out of URLs, logs, discovery records, exports and backups.
+
+Send the credential as `Authorization: Bearer <credential>` on every
+collection request after pairing. Bind the credential to the collection.
+Scanner and collection credentials are never interchangeable.
+Try the last private address and discover `_sleeveleaf._tcp` on the LAN.
+Verify the same pin for discovered and manually supplied endpoints. Never
+follow redirects or send credentials to a peer selected by name or address
+alone. Changing IP or port preserves trust. A new key requires pairing.
+
+## Download a confirmed snapshot
+
+A source combines a stable `collection_id` and a `generation` that changes
+atomically on backup restore. Scope all snapshots and operations to both.
+Do not replay edits from another collection or a prior generation.
+
+1. Read the [manifest](../fixtures/collection-sync/manifest.json) from a
+   consistent desktop snapshot. The entire `snapshot_id` must match
+   `[A-Za-z0-9_-]+` even for an empty collection. It occupies one URL path
+   segment and identifies immutable content, including display metadata.
+   Reuse it for unchanged content within a generation. Review outstanding
+   edits after a generation change, even if the collection looks identical.
+2. Fetch chunks in manifest order, starting at index zero. The requested
+   path and manifest identify the format of the raw array. Send
+   `Content-Encoding: gzip` for chunks. Limit the **decompressed** stream
+   to the declared byte count, at most 1 MiB per chunk. Stop on overflow
+   before buffering the whole response. Hash the exact uncompressed bytes
+   with SHA-256, including any final newline. Compare the lowercase hex
+   digest, byte length and number of positions before accepting the chunk.
+3. Stage the rows in private storage. Reject duplicate position keys both
+   within a chunk and across chunks, even if quantities differ. Reject
+   missing or extra chunks, bad digests, invalid counts and mixed snapshots.
+   Publish only once the full transfer and all checks succeed. An empty
+   snapshot has zero positions and an empty chunk list. A download that
+   stops after [chunk 0](../fixtures/collection-sync/chunk-0.json) of the
+   example is incomplete until [chunk 1](../fixtures/collection-sync/chunk-1.json)
+   arrives. If the snapshot expires, restart with a fresh manifest.
+4. Switch the confirmed data and retire covered operations in one local
+   transaction. Keep unresolved edits and the scanner outbox. Update the
+   last successful sync time even when the snapshot is unchanged.
+
+### Position identity
+
+| Field | Meaning |
+| --- | --- |
+| `key` | Exact inventory key of printing ID, actual owned language and finish (`nonfoil`, `foil` or `etched`). Preserve manual language labels. |
+| `revision` | Opaque desktop version of this position. Change it on quantity and membership changes, undo and recreation. Never infer freshness from a timestamp. |
+| `group_id` | Desktop grouping identity for a set and collector number. A gallery tile groups by this ID, language and finish. Keep unrelated unnumbered entries distinct. |
+| `quantity`, `in_deck` | Owned count from 1 to 1,000,000 and whether deletion affects any deck. No deck list is required. |
+| `set`, `set_name`, `set_size`, `collector_number` | Nullable set code, name, full size and printed number with suffix. Never expose an internal grouping ID as a printed number. |
+| `name`, `printed_name`, `search_names` | Display name, optional localized name and searchable aliases. Aliases never create inventory positions. |
+| `release_year`, `last_added_at`, `location` | Nullable printing year, UTC Unix milliseconds and storage location. |
+| `reference_art` | True when the representative printing uses a different language from the copy. |
+
+Emit explicit nulls for unknown position fields. Keep bytes for images,
+unowned catalogs, private notes and scanner photos out of the snapshot.
+Transfer previews independently in V1 of the work plan.
+
+## Submit one change
+
+[edits.json](../fixtures/collection-sync/edits.json) groups independent
+request and reply examples. Each request carries the source, a fresh
+`operation_id` UUID and a tagged `change`.
+
+- `add` carries a manual card with name, actual language, finish and
+  quantity. Omit unknown set code, set name and collector number. Use the
+  existing desktop manual entry rules. The receipt returns the saved key.
+- `set_quantity` carries an exact key, expected revision and desired
+  absolute count from 1 to 1,000,000.
+- `remove` carries the key and expected revision. Confirm deletion before
+  submitting it. Never send a gallery grouping ID as the target.
+
+Check authorization, collection and generation first. Within that scope
+look up the operation receipt **before** checking the revision. Compare
+the original typed request, independent of JSON formatting. Commit the
+write and receipt together. Echo the operation ID in every reply.
+
+| Example | Outcome |
+| --- | --- |
+| `increase`, `retry` | Same request and same applied receipt. No second increase or Activity entry, even if the reply was lost. |
+| `reused_id` | Reject a different change with the same operation ID. |
+| `stale_delete` | Conflict returns the current position. The two copies became three. Keep all three pending review. |
+| `missing` | Conflict with a null current position. Never recreate the card automatically. |
+| `restored` | Return the new source, fetch a fresh baseline and review old edits before submitting any replacement. |
+| `removed` | An applied deletion returns the exact key, zero quantity and a null revision. |
+| `manual` | Replace the temporary ID with the saved key on acknowledgement. |
+
+Reject wrong collections and invalid edits with stable reason codes.
+Keep unrelated changes moving. Retry an unconfirmed delivery with the
+same ID and payload. A reviewed replacement gets a new ID and current
+revision. Fetch a fresh manifest after writes.
+
+## Android repository
+
+[CollectionRepository](../android/app/src/main/kotlin/io/sleeveleaf/collection/CollectionRepository.kt)
+separates local reads and durable changes from network calls. Gallery pages
+and details include pending local edits. Pending removals remain reviewable
+even when hidden in the gallery. The delivery client freezes a request before
+sending it and records replies against the matching source and operation ID.
+Later changes must survive a reply for an earlier operation.
+
+Run `cargo test --locked --test collection_sync` from the repository root
+and `./gradlew testDebugUnitTest --tests '*CollectionProtocolTest'` from
+`android/`. The fixture directory is a JVM test resource only. If a chunk
+changes, refresh its byte count, SHA-256 and position count in the manifest.

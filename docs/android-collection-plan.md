@@ -2,6 +2,7 @@
 
 Planning document. The [current Android app](../README.md#scan-cards-with-android)
 scans cards from one set. This plan adds browsing and editing to the same app.
+See the [collection sync contract](collection-sync.md) for wire formats and shared fixtures.
 
 ## What the first version should do
 
