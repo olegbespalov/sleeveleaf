@@ -2,7 +2,7 @@
 
 Sleeveleaf is a free desktop app for keeping track of your paper Magic: The
 Gathering cards. Keep cards from every set in one collection and see which
-copies are foil and what language they're in.
+copies are foil, what language they're in, and where you keep them.
 
 Add your cards, then slice & dice your collection right on your computer,
 with no account or cloud sync.
@@ -93,7 +93,8 @@ aren't saved.
 Once connected, you can ask things like “Which German foils do I own?” or
 “Add these card photos to my collection.” Your agent reads the markings on
 the cards, and Sleeveleaf matches and saves them together, even across sets.
-Ask for a preview if you want to check the matches before saving.
+Ask for a preview if you want to check the matches before saving. For cards
+you have filed, [organize them from binder photos](docs/mcp.md#organize-binder-pages-from-photos).
 
 Add Sleeveleaf to the MCP settings of the agent you already use. A local
 runner can launch Sleeveleaf with `--mcp` and needs no token. If your runner

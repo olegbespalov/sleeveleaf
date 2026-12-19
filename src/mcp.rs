@@ -10,7 +10,7 @@ use crate::{
         Batch, Catalog, Entry, ManualCard, ManualFinish, Printing, Rarity, language_key, normalize,
     },
     collection_csv::CollectionCsv,
-    decks::{self, DeckEdit, DeckTarget},
+    decks::{self, DeckEdit, DeckPosition, DeckTarget},
     deep_link::DeepLink,
     pricing::{PriceSource, SetValueSort},
     quick_search::{CardKey, Query},
@@ -20,7 +20,7 @@ use crate::{
     universe::{self, Universe, UniverseFilter},
 };
 use anyhow::{Context, Result, ensure};
-use numbered::AddCardsByNumber;
+use numbered::{AddCardsByNumber, OrganizeByNumber};
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -93,6 +93,8 @@ struct SearchCards {
     artist: Option<String>,
     /// Exact saved printing release year. Requires collection: true or a deck.
     release_year: Option<u16>,
+    /// Case-insensitive storage location substring. Requires collection: true or a deck.
+    storage_location: Option<String>,
     /// Actual owned-copy language code or custom label. Includes only matching
     /// owned copies, independently of the languages available in the catalog.
     language: Option<String>,
@@ -126,6 +128,7 @@ impl Default for SearchCards {
             no_faction: false,
             artist: None,
             release_year: None,
+            storage_location: None,
             language: None,
             foils_only: false,
             sort: GallerySort::Default,
@@ -133,6 +136,17 @@ impl Default for SearchCards {
             limit: 20,
         }
     }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetStorageLocation {
+    /// Set code from a collection search result. Empty for an unknown set.
+    set: String,
+    /// Exact variant from an owned collection search result.
+    position: DeckPosition,
+    /// Free-text storage location, or null/empty to clear.
+    storage_location: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -169,6 +183,8 @@ fn first_page() -> u32 {
 struct AddPrinting {
     /// Optional deck name. All added positions join this deck. Creates it if absent.
     deck: Option<String>,
+    /// Optional storage location for this variant. Omit or leave blank to keep its saved location.
+    storage_location: Option<String>,
     /// New UUID for adding this row. Reuse it with unchanged input on retry.
     batch_id: Uuid,
     /// Set code from the chosen result in find_printings.
@@ -266,7 +282,12 @@ impl ServerHandler for Mcp {
                  Use list_sets to discover sets with owned cards by name or code. \
                  For a cached set checklist, pass set and leave collection false. \
                  Use list_related_cards to find other printings and linked cards you own. \
-                 For photos or stacks with readable set codes and collector numbers, use \
+                 For photos of binder pages, read each visible card's set, collector number, actual language and finish. \
+                 Ask about uncertain cards and the storage location before saving. Call organize_cards_by_number \
+                 with the location and all confirmed rows, using reconcile for copies already in the collection \
+                 or of unknown inventory status, and add only for explicitly new copies. Use manual_entries for \
+                 confirmed cards without a catalog match. Report each row's location, copies added, total owned, and card_url. \
+                 For other photos or stacks with readable set codes and collector numbers, use \
                  add_cards_by_number with the actual language, finish and quantity. Sleeveleaf \
                  resolves the whole batch. Put confirmed cards without a catalog match in \
                  manual_entries within the same call. Use preview: true only to review without adding. \
@@ -433,7 +454,7 @@ impl Mcp {
 
     #[tool(
         title = "Search the collection or a saved set",
-        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Use fuzzy: true with a collection or deck for typo-tolerant offline ranking. Owned gallery results are split by actual copy language and finish and can sort by latest addition, printing release year, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, universe, exact artist name, actual owned-copy language and foils_only (owned Foil and Etched). Use release_year for an exact year in a collection or deck. Set universe to magic for confirmed Magic worlds or crossovers for any known crossover. Returns printing IDs, owned copies, and local Sleeveleaf links. Use card_url on an owned gallery row to open its exact language and finish.",
+        description = "Use collection: true for owned cards across all sets, or deck to search a named deck. By default it searches one cached set and can include cards you do not own. Use fuzzy: true with a collection or deck for typo-tolerant offline ranking. Owned gallery results are split by actual copy language and finish and can sort by latest addition, printing release year, name, copy count or saved unit price. Combine search, set, rarity or tokens_only, type, color, faction, universe, exact artist name, actual owned-copy language and foils_only (owned Foil and Etched). Use release_year for an exact year and storage_location for a location substring in a collection or deck. Set universe to magic for confirmed Magic worlds or crossovers for any known crossover. Returns printing IDs, owned copies, and local Sleeveleaf links. Use card_url on an owned gallery row to open its exact language and finish.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_cards(&self, Parameters(input): Parameters<SearchCards>) -> CallToolResult {
@@ -487,7 +508,7 @@ impl Mcp {
 
     #[tool(
         title = "Add one exact printing",
-        description = "Save copies of one reviewed printing from find_printings without downloading its full set. Verifies an uncached printing on Scryfall and may resolve a missing Cardmarket ID when Cardmarket sync is enabled. A failed price lookup never blocks the addition. Reuse the same batch ID and input on retry.",
+        description = "Save copies of one reviewed printing from find_printings without downloading its full set. Optionally save a storage location and attach the variant to a deck in the same operation. Verifies an uncached printing on Scryfall and may resolve a missing Cardmarket ID when Cardmarket sync is enabled. A failed price lookup never blocks the addition. Reuse the same batch ID and input on retry.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -621,6 +642,60 @@ impl Mcp {
         }
     }
 
+    #[tool(
+        title = "Organize cards from binder pages",
+        description = "Save a free-text storage location for exact card variants read by the agent from photos. Each row has a card and an optional mode. Reconcile (default) adds only copies missing from the collection. Add counts explicitly new copies. Sum repeated sightings before reconciling. Use preview to review, then save atomically with a new batch_id. Retry the same batch ID and input. Unresolved rows block the whole save.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn organize_cards_by_number(
+        &self,
+        Parameters(input): Parameters<OrganizeByNumber>,
+    ) -> CallToolResult {
+        match self.organize_numbered(input).await {
+            Ok(result) => CallToolResult::structured(result),
+            Err(error) => tool_error(error),
+        }
+    }
+
+    #[tool(
+        title = "Set or clear a card's storage location",
+        description = "Set one free-text storage location shared by all owned copies of a printing's collector number, actual language and finish. Use an owned result from search_cards. Pass null to clear.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn set_storage_location(
+        &self,
+        Parameters(input): Parameters<SetStorageLocation>,
+    ) -> CallToolResult {
+        self.with_store(true, move |db| {
+            let position = input.position;
+            let location = input
+                .storage_location
+                .as_deref()
+                .map(crate::store::storage::parse_location)
+                .transpose()?
+                .flatten();
+            db.set_storage_location(
+                &input.set,
+                &position.printing_id,
+                &position.language,
+                &position.finish,
+                location,
+            )?;
+            Ok(json!({"status": "updated", "storage_location": location}))
+        })
+        .await
+    }
+
     async fn add_reviewed_printing(&self, input: AddPrinting) -> Result<Value> {
         let path = self.db.clone();
         let code = input.set.trim().to_ascii_lowercase();
@@ -681,12 +756,13 @@ impl Mcp {
             None
         };
         self.write_collection(move |db| {
-            let receipt = db.add_printing_to(
+            let receipt = db.add_printing_at(
                 &card,
                 input.batch_id,
                 input.entry,
                 input.deck.as_deref().map(DeckTarget::Name),
                 year,
+                input.storage_location.as_deref().unwrap_or_default(),
             )?;
             Ok(receipt_json(input.batch_id, receipt))
         })
@@ -1015,6 +1091,10 @@ fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
         filters.release_year.is_none(),
         "Filtering by release year requires collection: true or a deck."
     );
+    ensure!(
+        input.storage_location.is_none(),
+        "Filtering by storage location requires collection: true or a deck."
+    );
     let catalog = set_catalog(db, input.set.as_deref())?;
     let copies = db.copies()?;
     let overrides = db.faction_labels(&catalog.code)?;
@@ -1063,6 +1143,7 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
         sort,
         fuzzy,
         query,
+        storage_location,
         offset,
         limit,
         ..
@@ -1092,6 +1173,19 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
         &db.latest_finish_additions()?,
         &overrides,
     );
+    let locations = db.storage_locations()?;
+    if let Some(query) = storage_location
+        .as_deref()
+        .map(normalize)
+        .filter(|q| !q.is_empty())
+    {
+        matches.retain(|row| {
+            crate::store::storage::location_matches(
+                locations.get(row.printing, row.language, row.finish),
+                &query,
+            )
+        });
+    }
     let prices = sort
         .by_price()
         .then(|| {
@@ -1148,6 +1242,10 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
                 fields.insert("finish".into(), json!(row.finish));
                 fields.insert("language".into(), json!(row.language));
                 fields.insert("printing_id".into(), json!(p.id));
+                fields.insert(
+                    "storage_location".into(),
+                    json!(locations.get(p, row.language, row.finish)),
+                );
                 fields.insert("display_name".into(), json!(row.display_name()));
                 let url = p.collector_number().and_then(|number| {
                     let finish = ManualFinish::ALL
@@ -1542,6 +1640,142 @@ mod tests {
     }
 
     #[test]
+    fn binder_organize_reconciles_then_adds_and_preserves_a_later_move_on_retry() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let catalog = fixture::catalog();
+            store.cache_full_set(catalog.clone())?;
+            let entry = |id: &str, language: &str, finish: &str, quantity| Entry {
+                printing_id: id.into(),
+                language: language.into(),
+                finish: finish.into(),
+                quantity,
+            };
+            store.apply_album_batch_to(
+                &catalog,
+                Batch {
+                    id: Uuid::new_v4(),
+                    set: "demo".into(),
+                    entries: vec![
+                        entry("en-47a", "en", "nonfoil", 2),
+                        entry("de-47a", "de", "nonfoil", 2),
+                        entry("en-47a", "en", "foil", 1),
+                    ],
+                },
+                Some(DeckTarget::Name("Travel")),
+            )?;
+            let date = store.latest_finish_additions()?["de-47a"]["nonfoil"]["de"];
+            let row = |number, language, finish, quantity, mode| {
+                json!({
+                    "card": {"set":"demo", "collector_number":number,"language":language,"finish":finish,"quantity":quantity}, "mode":mode
+                })
+            };
+            let batch_id = Uuid::new_v4();
+            let payload = json!({
+                "batch_id": batch_id, "storage_location":"Blue Binder, page 4",
+                "entries":[row("47a","en","nonfoil",1,"reconcile"), row("047a","en","nonfoil",2,"reconcile"),
+                    row("47a","en","nonfoil",1,"add"), row("47a","de","nonfoil",1,"reconcile"),
+                    row("122","en","foil",1,"reconcile")],
+                "manual_entries":[{"card":{"name":"Unknown Example","language":"en","finish":"nonfoil","quantity":1}}]
+            });
+            let mut preview = payload.clone();
+            preview["preview"] = json!(true);
+            let result = client.call("organize_cards_by_number", preview).await?;
+            let result = &result["structuredContent"];
+            assert_eq!(result["copies_to_add"], 4, "{result}");
+            assert_eq!(result["copies_added"], 0);
+            assert_eq!(result["positions"][0]["owned_quantity"], 4);
+            assert_eq!(store.inventory_activity(10)?.len(), 1);
+            let mut invalid = payload.clone();
+            invalid["entries"]
+                .as_array_mut()
+                .context("entries")?
+                .push(row("999", "en", "nonfoil", 1, "reconcile"));
+            let result = client.call("organize_cards_by_number", invalid).await?;
+            assert_eq!(result["structuredContent"]["status"], "needs_review");
+            assert!(
+                store
+                    .storage_locations()?
+                    .get(&catalog.printings[0], "en", "nonfoil")
+                    .is_none()
+            );
+
+            let result = client
+                .call("organize_cards_by_number", payload.clone())
+                .await?;
+            let result = &result["structuredContent"];
+            assert_eq!(result["copies_added"], 4, "{result}");
+            assert_eq!(result["positions"][0]["copies_added"], 2);
+            assert_eq!(result["positions"][1]["owned_quantity"], 2);
+            assert_eq!(result["positions"][1]["copies_added"], 0);
+            assert!(result["positions"][1]["card_url"].is_string());
+            assert_eq!(
+                result["positions"][3]["storage_location"],
+                "Blue Binder, page 4"
+            );
+            assert_eq!(store.inventory_activity(10)?[0].copies, 4);
+            assert_eq!(
+                store.latest_finish_additions()?["de-47a"]["nonfoil"]["de"],
+                date
+            );
+
+            let found = client
+                .call(
+                    "search_cards",
+                    json!({
+                        "deck":"Travel","storage_location":"bINDER","language":"de","query":"47a",
+                    }),
+                )
+                .await?;
+            let found = &found["structuredContent"];
+            assert_eq!(found["total"], 1);
+            assert_eq!(found["cards"][0]["owned_quantity"], 2);
+            assert_eq!(found["cards"][0]["storage_location"], "Blue Binder, page 4");
+            let found = client
+                .call(
+                    "search_cards",
+                    json!({
+                        "collection":true,"storage_location":"binder","foils_only":true,
+                    }),
+                )
+                .await?;
+            assert_eq!(found["structuredContent"]["total"], 1);
+
+            let edit = json!({"set":"demo","position":{"printing_id":"de-47a","language":"de","finish":"nonfoil"},"storage_location":"Box Y"});
+            let moved = client.call("set_storage_location", edit.clone()).await?;
+            assert_eq!(moved["structuredContent"]["storage_location"], "Box Y");
+            let retry = client
+                .call("organize_cards_by_number", payload.clone())
+                .await?;
+            assert_eq!(retry["structuredContent"]["status"], "duplicate");
+            assert_eq!(
+                store
+                    .storage_locations()?
+                    .get(&catalog.printings[2], "de", "nonfoil"),
+                Some("Box Y")
+            );
+            let mut conflicting = payload;
+            conflicting["storage_location"] = json!("Another binder");
+            assert_eq!(
+                client.call("organize_cards_by_number", conflicting).await?["isError"],
+                true
+            );
+            let mut clear = edit;
+            clear["storage_location"] = Value::Null;
+            let cleared = client.call("set_storage_location", clear).await?;
+            assert_eq!(cleared["structuredContent"]["status"], "updated");
+            assert!(
+                store
+                    .storage_locations()?
+                    .get(&catalog.printings[2], "de", "nonfoil")
+                    .is_none()
+            );
+            assert_eq!(store.inventory_activity(10)?.len(), 2);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn numbered_mcp_batch_previews_then_commits_multiple_sets_exactly_once() -> Result<()> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static FETCHES: AtomicUsize = AtomicUsize::new(0);
@@ -1634,6 +1868,81 @@ mod tests {
                 Ok(())
             },
         )
+    }
+
+    #[test]
+    fn binder_reconciles_reference_copies_and_adds_to_the_newly_cached_localization() -> Result<()>
+    {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let mut catalog = fixture::catalog();
+            let token: Printing = serde_json::from_value(json!({
+                "id": "coin-en", "set": "demo", "number": "1", "name": "Paper Coin",
+                "lang": "en", "finishes": ["nonfoil"],
+                "classification": {"treatment": {"layout": "token"}}
+            }))?;
+            catalog.printings = vec![token.clone()];
+            store.cache_full_set(catalog.clone())?;
+            let card = json!({
+                "set":"demo", "collector_number":"1", "language":"de", "finish":"nonfoil", "quantity":2
+            });
+            let initial = client
+                .call(
+                    "organize_cards_by_number",
+                    json!({
+                        "batch_id": Uuid::new_v4(), "storage_location":"Binder",
+                        "entries":[{"card": card}]
+                    }),
+                )
+                .await?;
+            assert_eq!(initial["structuredContent"]["copies_added"], 2, "{initial}");
+            let mut localized = token;
+            localized.id = "coin-de".into();
+            localized.lang = "de".into();
+            localized.printed_name = Some("Papiermünze".into());
+            catalog.printings.push(localized);
+            store.cache_full_set(catalog)?;
+
+            let mut new_card = card.clone();
+            new_card["quantity"] = json!(1);
+            let second = client
+                .call(
+                    "organize_cards_by_number",
+                    json!({
+                        "batch_id": Uuid::new_v4(), "storage_location":"Binder",
+                        "entries":[{"card": card}, {"card": new_card, "mode":"add"}]
+                    }),
+                )
+                .await?;
+            assert_eq!(second["structuredContent"]["copies_added"], 1, "{second}");
+            assert_eq!(
+                second["structuredContent"]["positions"][0]["owned_quantity"],
+                3
+            );
+            let copies: HashMap<_, _> = store
+                .copies()?
+                .into_iter()
+                .map(|entry| (entry.printing_id, entry.quantity))
+                .collect();
+            assert_eq!(
+                copies,
+                HashMap::from([("coin-en".into(), 2), ("coin-de".into(), 1)])
+            );
+            let search = client
+                .call(
+                    "search_cards",
+                    json!({
+                        "collection": true, "language":"de", "storage_location":"binder"
+                    }),
+                )
+                .await?;
+            assert_eq!(search["structuredContent"]["total"], 1);
+            assert_eq!(
+                search["structuredContent"]["cards"][0]["printing_id"],
+                "coin-de"
+            );
+            Ok(())
+        })
     }
 
     #[test]
@@ -3921,6 +4230,66 @@ mod tests {
                 .call("search_cards", json!({"scope": "owned"}))
                 .await?;
             assert_eq!(original["structuredContent"]["total"], 0);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn add_printing_saves_location_with_copies_and_deck_and_retries_safely() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut db = Store::open(&path)?;
+            db.cache_full_set(fixture::catalog())?;
+            let payload = json!({
+                "batch_id": Uuid::new_v4(), "set": "demo",
+                "entry": {"printing_id": "de-47a", "language": "de", "finish": "foil", "quantity": 2},
+                "deck": "Travel", "storage_location": " Blue Binder "
+            });
+            let mut invalid = payload.clone();
+            invalid["storage_location"] = json!("x".repeat(161));
+            assert_eq!(client.call("add_printing", invalid).await?["isError"], true);
+            assert!(db.copies()?.is_empty());
+            assert!(db.decks()?.is_empty());
+            assert!(db.inventory_activity(10)?.is_empty());
+
+            let added = client.call("add_printing", payload.clone()).await?;
+            assert_eq!(added["structuredContent"]["status"], "added", "{added}");
+            let search = client
+                .call(
+                    "search_cards",
+                    json!({
+                        "deck":"Travel","storage_location":"blue binder"
+                    }),
+                )
+                .await?;
+            let row = &search["structuredContent"]["cards"][0];
+            assert_eq!(row["storage_location"], "Blue Binder");
+            assert_eq!(row["owned_quantity"], 2);
+            assert_eq!(row["printing_id"], "de-47a");
+
+            db.set_storage_location("demo", "de-47a", "de", "foil", Some("Box Y"))?;
+            let retry = client.call("add_printing", payload.clone()).await?;
+            assert_eq!(retry["structuredContent"]["status"], "duplicate");
+            let mut conflict = payload.clone();
+            conflict["storage_location"] = json!("Another binder");
+            assert_eq!(
+                client.call("add_printing", conflict).await?["isError"],
+                true
+            );
+            assert_eq!(db.inventory_activity(10)?.len(), 1);
+
+            let mut next = payload;
+            next["batch_id"] = json!(Uuid::new_v4());
+            next["storage_location"] = json!("  ");
+            let added = client.call("add_printing", next).await?;
+            assert_eq!(added["structuredContent"]["status"], "added");
+            let search = client
+                .call("search_cards", json!({"deck":"Travel"}))
+                .await?;
+            assert_eq!(search["structuredContent"]["cards"][0]["owned_quantity"], 4);
+            assert_eq!(
+                search["structuredContent"]["cards"][0]["storage_location"],
+                "Box Y"
+            );
             Ok(())
         })
     }

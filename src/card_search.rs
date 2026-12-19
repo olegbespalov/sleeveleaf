@@ -28,12 +28,14 @@ pub(super) enum ManualAction {
     Language(String),
     Finish(ManualFinish),
     Quantity(String),
+    StorageLocation(String),
     Save,
 }
 
 pub(super) struct ManualDraft {
     card: ManualCard,
     quantity: String,
+    storage_location: String,
 }
 
 impl Default for ManualDraft {
@@ -41,6 +43,7 @@ impl Default for ManualDraft {
         Self {
             card: ManualCard::default(),
             quantity: "1".into(),
+            storage_location: String::new(),
         }
     }
 }
@@ -75,6 +78,7 @@ pub(super) enum Action {
     MarketplaceProduct(String, String, Option<u64>),
     Finish(String),
     Quantity(bool),
+    StorageLocation(String),
     Save,
 }
 
@@ -92,6 +96,7 @@ struct Selection {
     card: CardMatch,
     finish: String,
     quantity: u32,
+    storage_location: String,
     marketplace_pending: bool,
 }
 
@@ -116,11 +121,17 @@ impl App {
             ManualAction::Language(s) => draft.card.language = s,
             ManualAction::Finish(f) => draft.card.finish = f,
             ManualAction::Quantity(s) => draft.quantity = s,
+            ManualAction::StorageLocation(s) => draft.storage_location = s,
             ManualAction::Save => {
                 if let Some(row) = draft.entry()
                     && self.db.as_mut().is_some_and(|db| {
-                        db.add_manual_cards_to(uuid::Uuid::new_v4(), &[row], deck)
-                            .is_ok()
+                        db.add_manual_cards_at(
+                            uuid::Uuid::new_v4(),
+                            &[row],
+                            deck,
+                            &draft.storage_location,
+                        )
+                        .is_ok()
                     })
                 {
                     self.manual_card = ManualDraft::default();
@@ -215,6 +226,12 @@ impl App {
             ]
             .spacing(10),
         )
+        .push(field(
+            "storage-location",
+            &manual.storage_location,
+            ManualAction::StorageLocation,
+            None,
+        ))
         .push_maybe(self.deck_target_picker())
         .push(
             button(self.font.text(self.l.t("printing-save")))
@@ -347,6 +364,7 @@ impl App {
                         finish,
                         card,
                         quantity: 1,
+                        storage_location: String::new(),
                         marketplace_pending,
                     });
                     lookup.visible_previews.clear();
@@ -412,6 +430,11 @@ impl App {
                     };
                 }
             }
+            Action::StorageLocation(value) => {
+                if let Some(selection) = &mut lookup.selected {
+                    selection.storage_location = value;
+                }
+            }
             Action::Save => {
                 let Some(selection) = &lookup.selected else {
                     return Task::none();
@@ -428,8 +451,15 @@ impl App {
                 };
                 let set = selection.card.printing.set.clone();
                 if self.db.as_mut().is_some_and(|db| {
-                    db.add_printing_to(&selection.card, uuid::Uuid::new_v4(), entry, deck, None)
-                        .is_ok()
+                    db.add_printing_at(
+                        &selection.card,
+                        uuid::Uuid::new_v4(),
+                        entry,
+                        deck,
+                        None,
+                        &selection.storage_location,
+                    )
+                    .is_ok()
                 }) {
                     self.card_search = CardSearch::default();
                     self.view = self.finish_deck_add();
@@ -568,6 +598,19 @@ impl App {
             .spacing(14)
             .wrap(),
         ]
+        .push(
+            column![
+                self.font.at(14.0, self.l.t("storage-location")),
+                text_input(
+                    &self.l.t("storage-location-placeholder"),
+                    &selection.storage_location
+                )
+                .on_input(|value| Message::Card(Action::StorageLocation(value)))
+                .size(self.font.base())
+                .padding(9),
+            ]
+            .spacing(4),
+        )
         .push_maybe(self.review_price(selection))
         .push_maybe(self.deck_target_picker())
         .push(

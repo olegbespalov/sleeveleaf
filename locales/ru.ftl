@@ -96,7 +96,7 @@ settings-subtitle = Выберите язык и оформление интер
 ui-language = Язык интерфейса
 ui-language-save-error = Не удалось сохранить язык интерфейса.
 backup-heading = Резервная копия коллекции
-backup-explainer = Сохраните экземпляры, колоды, заметки, назначенные вручную фракции и историю добавлений в локальный файл.
+backup-explainer = Сохраните экземпляры, колоды, заметки, места хранения, назначенные вручную фракции и историю добавлений в локальный файл.
 backup-save = Сохранить резервную копию…
 backup-open = Восстановить из копии…
 backup-file-type = Резервные копии Sleeveleaf
@@ -105,7 +105,7 @@ backup-review =
     { $file }
     Экземпляры { $copies } · Позиции { $positions } · Колоды { $decks } · Заметки { $notes }
     Назначения фракций { $factions } · Позиции с датой { $dated } · Записи в истории { $batches }
-backup-replace-warning = Восстановление заменит всю текущую коллекцию вместе с колодами, заметками, ручными назначениями фракций и историей.
+backup-replace-warning = Восстановление заменит всю текущую коллекцию вместе с колодами, заметками, местами хранения, ручными назначениями фракций и историей.
 backup-confirm = Заменить коллекцию
 backup-saved = Резервная копия коллекции сохранена.
 backup-restored = Коллекция восстановлена из резервной копии.
@@ -501,3 +501,11 @@ activity-read-error = Не удалось прочитать историю до
 activity-previous = Предыдущая страница
 activity-next = Следующая страница
 activity-range = { $start }–{ $end } из { $total } вариантов
+
+storage-location = Место хранения
+storage-location-placeholder = Биндер или коробка
+storage-location-add = Указать место
+storage-location-edit = Изменить место
+storage-location-save = Сохранить место
+storage-location-save-error = Не удалось сохранить место хранения.
+search-owned = Карта или место хранения

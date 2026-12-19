@@ -96,7 +96,7 @@ settings-subtitle = Wähle die Sprache und das Aussehen der Oberfläche, verwalt
 ui-language = Oberflächensprache
 ui-language-save-error = Die Oberflächensprache konnte nicht gespeichert werden.
 backup-heading = Sammlungssicherung
-backup-explainer = Speichere deine Exemplare, Decks, Notizen, Fraktionszuordnungen und den Verlauf der hinzugefügten Karten in einer lokalen Datei.
+backup-explainer = Speichere deine Exemplare, Decks, Notizen, Aufbewahrungsorte, Fraktionszuordnungen und den Verlauf der hinzugefügten Karten in einer lokalen Datei.
 backup-save = Sicherung speichern …
 backup-open = Sicherung wiederherstellen …
 backup-file-type = Sleeveleaf-Sicherungen
@@ -105,7 +105,7 @@ backup-review =
     { $file }
     Exemplare { $copies } · Positionen { $positions } · Decks { $decks } · Notizen { $notes }
     Eigene Fraktionszuordnungen { $factions } · Positionen mit Datum { $dated } · Verlaufseinträge { $batches }
-backup-replace-warning = Beim Wiederherstellen wird deine gesamte aktuelle Sammlung samt Decks, Notizen, Fraktionszuordnungen und Verlauf ersetzt.
+backup-replace-warning = Beim Wiederherstellen wird deine gesamte aktuelle Sammlung samt Decks, Notizen, Aufbewahrungsorte, Fraktionszuordnungen und Verlauf ersetzt.
 backup-confirm = Sammlung ersetzen
 backup-saved = Sammlungssicherung gespeichert.
 backup-restored = Sammlung aus der Sicherung wiederhergestellt.
@@ -489,3 +489,11 @@ activity-read-error = Der Verlauf konnte nicht geladen werden.
 activity-previous = Vorherige Seite
 activity-next = Nächste Seite
 activity-range = { $start }–{ $end } von { $total } Varianten
+
+storage-location = Aufbewahrungsort
+storage-location-placeholder = Ordner oder Schachtel
+storage-location-add = Ort hinzufügen
+storage-location-edit = Ort bearbeiten
+storage-location-save = Ort speichern
+storage-location-save-error = Der Aufbewahrungsort konnte nicht gespeichert werden.
+search-owned = Karte oder Ort suchen

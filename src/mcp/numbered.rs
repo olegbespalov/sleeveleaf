@@ -4,7 +4,10 @@ use crate::{
     decks::DeckTarget,
     deep_link::DeepLink,
     sources,
-    store::{MAX_BATCH, MAX_QUANTITY, SavedSet, Store},
+    store::{
+        MAX_BATCH, MAX_QUANTITY, SavedSet, Store,
+        storage::{OrganizeCard, OrganizeMode, parse_location},
+    },
 };
 use anyhow::{Context, Result, ensure};
 use schemars::JsonSchema;
@@ -30,6 +33,83 @@ pub(super) struct AddCardsByNumber {
     #[serde(default)]
     #[schemars(length(max = MAX_BATCH))]
     manual_entries: Vec<ManualCard>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OrganizeByNumber {
+    /// Required for save. Retry with the same ID and unchanged input.
+    batch_id: Option<Uuid>,
+    /// Review copy changes and previous locations without writing inventory or locations.
+    #[serde(default)]
+    preview: bool,
+    /// Shared location, such as a binder name and page.
+    storage_location: String,
+    /// Exact photographed variants from any set.
+    #[schemars(length(max = MAX_BATCH))]
+    entries: Vec<OrganizeNumberedRow>,
+    /// Confirmed variants without a catalog match.
+    #[serde(default)]
+    #[schemars(length(max = MAX_BATCH))]
+    manual_entries: Vec<OrganizeManualRow>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OrganizeNumberedRow {
+    card: NumberedEntry,
+    /// Reconcile visible copies by default. Use add for explicitly new copies.
+    #[serde(default)]
+    mode: OrganizeMode,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OrganizeManualRow {
+    card: ManualCard,
+    #[serde(default)]
+    mode: OrganizeMode,
+}
+
+type NumberedReceipt = (Uuid, [u8; 32]);
+
+#[derive(Default)]
+struct NumberedSets {
+    saved: HashMap<String, SavedSet>,
+    failed: BTreeSet<String>,
+    owned: Vec<Entry>,
+}
+
+impl NumberedSets {
+    fn resolve(&self, row: &NumberedEntry) -> Result<&Printing, Unmatched> {
+        let set = self.saved.get(&row.set);
+        resolve(set, row).or_else(|reason| {
+            let set = set.ok_or(reason)?;
+            let mut candidates = set.catalog.printings.iter().filter(|printing| {
+                printing
+                    .collector_number()
+                    .is_some_and(|number| number_key(number) == row.collector_number)
+                    && self.owned.iter().any(|entry| {
+                        entry.printing_id == printing.id
+                            && entry.language == row.language
+                            && entry.finish == row.finish.key()
+                    })
+            });
+            let printing = candidates.next().ok_or(reason)?;
+            if candidates.next().is_some() {
+                return Err(Unmatched::Ambiguous);
+            }
+            Ok(printing)
+        })
+    }
+
+    fn failure(&self, row: &NumberedEntry, reason: Unmatched) -> &'static str {
+        if self.failed.contains(&row.set) {
+            Unmatched::CatalogUnavailable.key()
+        } else {
+            reason.key()
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -163,6 +243,196 @@ impl Mcp {
         sources::fetch_catalog_if_available(set).await
     }
 
+    async fn numbered_sets(
+        &self,
+        rows: &[NumberedEntry],
+        receipt: Option<NumberedReceipt>,
+        include_owned: bool,
+    ) -> Result<Option<NumberedSets>> {
+        let codes: BTreeSet<_> = rows.iter().map(|row| row.set.clone()).collect();
+        let path = self.db.clone();
+        let cached = tokio::task::spawn_blocking(move || -> Result<_> {
+            if !path.try_exists()? {
+                return Ok(Some(NumberedSets::default()));
+            }
+            let db = Store::open_existing(&path, false)?;
+            db.read_snapshot(|db| {
+                if let Some((id, hash)) = receipt
+                    && db.has_numbered_receipt(id, &hash)?
+                {
+                    return Ok(None);
+                }
+                let mut sets = NumberedSets::default();
+                if include_owned && !codes.is_empty() {
+                    sets.owned = db.copies()?;
+                }
+                for code in codes {
+                    if let Some(set) = db.set_catalog(&code)? {
+                        sets.saved.insert(code, set);
+                    }
+                }
+                Ok(Some(sets))
+            })
+        })
+        .await??;
+        let Some(mut cached) = cached else {
+            return Ok(None);
+        };
+
+        let missing: BTreeSet<_> = rows
+            .iter()
+            .filter(|row| {
+                !cached.saved.get(&row.set).is_some_and(|s| s.complete)
+                    && cached.resolve(row).is_err()
+            })
+            .map(|row| row.set.clone())
+            .collect();
+        let mut downloads = Vec::new();
+        for code in missing {
+            match self.lookup_numbered_catalog(code.clone()).await {
+                Ok(Some(catalog)) => downloads.push(catalog),
+                Ok(None) => (),
+                Err(_) => {
+                    cached.failed.insert(code);
+                }
+            }
+        }
+        if !downloads.is_empty() {
+            cached.saved.extend(
+                self.write_collection(move |db| {
+                    let mut saved = HashMap::new();
+                    for catalog in downloads {
+                        let code = catalog.code.clone();
+                        db.cache_full_set(catalog)?;
+                        let set = db.set_catalog(&code)?.context("set was not cached")?;
+                        saved.insert(code, set);
+                    }
+                    Ok(saved)
+                })
+                .await?,
+            );
+        }
+
+        Ok(Some(cached))
+    }
+
+    pub(super) async fn organize_numbered(&self, input: OrganizeByNumber) -> Result<Value> {
+        ensure!(
+            (1..=MAX_BATCH).contains(&(input.entries.len() + input.manual_entries.len())),
+            "invalid batch size"
+        );
+        let location =
+            parse_location(&input.storage_location)?.context("storage location is required")?;
+        let receipt = if input.preview {
+            None
+        } else {
+            let id = input
+                .batch_id
+                .context("batch_id is required to save storage locations")?;
+            Some((
+                id,
+                Store::addition_hash(
+                    (
+                        "organize-cards-by-number",
+                        &input.storage_location,
+                        &input.entries,
+                        &input.manual_entries,
+                    ),
+                    None,
+                )?,
+            ))
+        };
+
+        let mut rows = Vec::new();
+        let mut manual = Vec::new();
+        let mut issues = Vec::new();
+        for (i, row) in input.entries.iter().enumerate() {
+            match normalize_row(&row.card) {
+                Ok(card) => rows.push(card),
+                Err(reason) => issues.push(json!({"row": i + 1, "reason": reason, "entry": row})),
+            }
+        }
+        for (i, row) in input.manual_entries.iter().enumerate() {
+            match Store::prepare_manual_card(&row.card) {
+                Ok(card) => manual.push((OrganizeCard::Manual(card), row.mode)),
+                Err(error) => issues.push(json!({
+                    "input": "manual_entries", "row": i + 1, "entry": row,
+                    "reason": "invalid_manual_entry", "detail": error.to_string(),
+                })),
+            }
+        }
+        if !issues.is_empty() {
+            return Ok(review(issues));
+        }
+        let Some(cached) = self.numbered_sets(&rows, receipt, true).await? else {
+            return Ok(duplicate(
+                receipt.context("missing batch ID for receipt")?.0,
+            ));
+        };
+        let mut cards = Vec::new();
+        for (i, (row, submitted)) in rows.into_iter().zip(&input.entries).enumerate() {
+            match cached.resolve(&row) {
+                Ok(printing) => cards.push((
+                    OrganizeCard::Numbered(
+                        printing.clone(),
+                        Entry {
+                            printing_id: printing.id.clone(),
+                            language: row.language,
+                            finish: row.finish.key().to_owned(),
+                            quantity: row.quantity,
+                        },
+                    ),
+                    submitted.mode,
+                )),
+                Err(reason) => {
+                    issues.push(json!({"row": i + 1, "reason": cached.failure(&row, reason), "entry": submitted}));
+                }
+            }
+        }
+        if !issues.is_empty() {
+            return Ok(review(issues));
+        }
+        cards.extend(manual);
+        let location = location.to_owned();
+        let positions = if receipt.is_some() {
+            self.write_collection(move |db| db.organize(cards, &location, receipt))
+                .await?
+        } else {
+            let path = self.db.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut db = if path.try_exists()? {
+                    Store::open_existing(&path, false)?
+                } else {
+                    Store::open(std::path::Path::new(":memory:"))?
+                };
+                db.organize(cards, &location, None)
+            })
+            .await??
+        };
+        match (positions, receipt) {
+            (None, Some((id, _))) => Ok(duplicate(id)),
+            (Some(positions), Some((id, _))) => {
+                let copies: u64 = positions
+                    .iter()
+                    .map(|pos| u64::from(pos.copies_added))
+                    .sum();
+                Ok(
+                    json!({"status": "organized", "batch_id": id, "copies_added": copies, "positions": positions}),
+                )
+            }
+            (Some(positions), None) => {
+                let copies: u64 = positions
+                    .iter()
+                    .map(|pos| u64::from(pos.copies_to_add))
+                    .sum();
+                Ok(
+                    json!({"status": "preview", "copies_added": 0, "copies_to_add": copies, "positions": positions}),
+                )
+            }
+            (None, None) => anyhow::bail!("missing storage preview"),
+        }
+    }
+
     pub(super) async fn add_numbered(&self, input: AddCardsByNumber) -> Result<Value> {
         ensure!(
             (1..=MAX_BATCH).contains(
@@ -209,72 +479,17 @@ impl Mcp {
             return Ok(review(issues));
         }
 
-        let codes: BTreeSet<_> = rows.iter().map(|row| row.set.clone()).collect();
-        let path = self.db.clone();
-        let cached = tokio::task::spawn_blocking(move || -> Result<_> {
-            let mut cached = HashMap::new();
-            if path.try_exists()? {
-                let db = Store::open_existing(&path, false)?;
-                if let Some((id, hash)) = receipt
-                    && db.has_numbered_receipt(id, &hash)?
-                {
-                    return Ok(None);
-                }
-                for code in codes {
-                    if let Some(set) = db.set_catalog(&code)? {
-                        cached.insert(code, set);
-                    }
-                }
-            }
-            Ok(Some(cached))
-        })
-        .await??;
-        let Some(mut cached) = cached else {
+        let Some(cached) = self.numbered_sets(&rows, receipt, false).await? else {
             return Ok(duplicate(
                 receipt.context("missing batch ID for receipt")?.0,
             ));
         };
 
-        let missing: BTreeSet<_> = rows
-            .iter()
-            .filter(|row| {
-                let set = cached.get(&row.set);
-                !set.is_some_and(|s| s.complete) && resolve(set, row).is_err()
-            })
-            .map(|row| row.set.clone())
-            .collect();
-        let mut failed = BTreeSet::new();
-        let mut downloads = Vec::new();
-        for code in missing {
-            match self.lookup_numbered_catalog(code.clone()).await {
-                Ok(Some(catalog)) => downloads.push(catalog),
-                Ok(None) => (),
-                Err(_) => {
-                    failed.insert(code);
-                }
-            }
-        }
-        if !downloads.is_empty() {
-            cached.extend(
-                self.write_collection(move |db| {
-                    let mut saved = HashMap::new();
-                    for catalog in downloads {
-                        let code = catalog.code.clone();
-                        db.cache_full_set(catalog)?;
-                        let set = db.set_catalog(&code)?.context("set was not cached")?;
-                        saved.insert(code, set);
-                    }
-                    Ok(saved)
-                })
-                .await?,
-            );
-        }
-
         let mut groups = HashMap::new();
         let mut positions = Vec::<Entry>::new();
         let mut details = Vec::new();
         for (i, (row, submitted)) in rows.iter().zip(&input.entries).enumerate() {
-            match resolve(cached.get(&row.set), row) {
+            match cached.resolve(row) {
                 Ok(p) => {
                     let finish = row.finish.key();
                     let next = positions.len();
@@ -320,12 +535,7 @@ impl Mcp {
                     }
                 }
                 Err(reason) => {
-                    let reason = if failed.contains(&row.set) {
-                        Unmatched::CatalogUnavailable
-                    } else {
-                        reason
-                    };
-                    issues.push(json!({"row": i + 1, "reason": reason.key(), "entry": submitted}));
+                    issues.push(json!({"row": i + 1, "reason": cached.failure(row, reason), "entry": submitted}));
                 }
             }
         }

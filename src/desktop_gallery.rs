@@ -228,10 +228,10 @@ impl App {
         let state = self.gallery_state(view);
         let copies = self.gallery_entries(view);
         let mut rows = match view {
-            View::Collection | View::Deck => self.owned_printings.collection_cards(
+            View::Collection | View::Deck => self.owned_printings.collection_cards_with_locations(
                 self.sets.iter().map(|set| &set.catalog),
                 state.set.as_deref(),
-                &state.filters,
+                (&state.filters, Some(&self.storage_locations)),
                 copies,
                 &self.latest_additions,
                 &self.faction_labels,

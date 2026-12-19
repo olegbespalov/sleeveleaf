@@ -57,7 +57,10 @@ The `initialize` response includes workflow guidance for agent runners.
   loading a full set. Take `set` and the selected printing's `printing_id`
   from `find_printings`. Pass `set`, a new UUID as `batch_id`, and an
   `entry` with `printing_id`, actual `language`, `finish` and
-  `quantity`. An uncached printing ID is verified on Scryfall. When
+  `quantity`. Pass an optional top-level `storage_location` to save a
+  location in the same transaction as the copies and any deck link.
+  Omit it or pass blank text to keep the current location. An uncached
+  printing ID is verified on Scryfall. When
   Cardmarket sync is on, the tool also tries to fill a missing Cardmarket ID
   from the exact English
   printing. A failed price lookup never blocks the addition. Retry with
@@ -101,7 +104,10 @@ The `initialize` response includes workflow guidance for agent runners.
   when the same card also has nonfoil copies. It combines with other filters,
   including `language`, and returns no matches with `scope: "missing"`.
   For example, `{"collection":true,"language":"de","foils_only":true}`
-  finds your German foils across sets.
+  finds your German foils across sets. For collection and deck results,
+  `storage_location` is the variant's saved text or null. Pass
+  `storage_location: "blue binder"` to filter by a case-insensitive
+  substring before pagination. Combine it with other filters.
   Use the optional `properties` object to add an exact, case-insensitive
   `subtype` or `keyword`, such as `"Time Lord"` or `"Flying"`.
   `mana_value`, `power` and `toughness` accept an inclusive range object
@@ -218,6 +224,31 @@ The `initialize` response includes workflow guidance for agent runners.
   retrying, send the same batch ID and entries to avoid adding copies twice.
   New batches acknowledge identical retries even if an exact localization has
   been cached since the first submission.
+
+## Storage tools
+
+- **`set_storage_location`** takes `set`, a `position` with `printing_id`,
+  actual `language`, and `finish` from an owned search result, and
+  `storage_location`. Pass null or blank text to clear. Use an empty set
+  code for a manual card with no known set. It returns the saved value.
+- **`organize_cards_by_number`** saves one location for a batch of variants
+  identified by the agent. Pass `storage_location` (up to 160 characters),
+  a new UUID as `batch_id`, and rows in `entries`. Each row has a `card`
+  with `set`, `collector_number`, `language`, `finish`, and positive
+  `quantity`. Wrap confirmed cards without a catalog match the same way in
+  `manual_entries`, using the `card` fields of `add_manual_cards`.
+  The combined limit is 1,000 rows. Use `entries: []` for a manual-only batch.
+  Set `mode: "add"` on rows that are explicitly new copies. The default,
+  `"reconcile"`, adds only the difference when the observed quantity is
+  greater than the owned quantity. Repeated rows of the same variant are
+  summed, and explicit additions are counted after reconciliation.
+- Use `preview: true` without a batch ID to review `copies_to_add`,
+  previous locations, and projected quantities. Save returns `organized`,
+  the total `copies_added`, and a `positions` array with per-variant
+  `storage_location`, `copies_added`, `owned_quantity`, and `card_url`
+  where available. `needs_review` identifies unresolved rows, with no
+  inventory or location changes. A retry of the original request gets
+  `duplicate` and leaves any later storage edits in place.
 
 ## Deck tools
 

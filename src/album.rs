@@ -2,6 +2,7 @@ use crate::catalog::{
     CardColor, CardType, Catalog, ClassifiedFace, Entry, Printing, Rarity, SearchNames,
     is_foil_finish, normalize, number_key,
 };
+use crate::store::storage::{StorageLocations, location_matches};
 use crate::universe::UniverseFilter;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -490,7 +491,7 @@ impl OwnedPrintings {
             dates,
             overrides,
             self.positions(catalog),
-            (&query, &number),
+            (&query, &number, None),
         )
     }
 
@@ -499,6 +500,25 @@ impl OwnedPrintings {
         catalogs: impl IntoIterator<Item = &'a Catalog>,
         set: Option<&str>,
         filters: &Filters,
+        entries: &'a [Entry],
+        dates: &FinishDates,
+        overrides: &FactionOverrides,
+    ) -> Vec<FinishCard<'a>> {
+        self.collection_cards_with_locations(
+            catalogs,
+            set,
+            (filters, None),
+            entries,
+            dates,
+            overrides,
+        )
+    }
+
+    pub fn collection_cards_with_locations<'a>(
+        &self,
+        catalogs: impl IntoIterator<Item = &'a Catalog>,
+        set: Option<&str>,
+        (filters, locations): (&Filters, Option<&StorageLocations>),
         entries: &'a [Entry],
         dates: &FinishDates,
         overrides: &FactionOverrides,
@@ -518,7 +538,7 @@ impl OwnedPrintings {
                     dates,
                     overrides.get(&c.code).unwrap_or(&empty),
                     self.positions(c),
-                    (&query, &number),
+                    (&query, &number, locations),
                 )
             })
             .collect();
@@ -537,7 +557,7 @@ fn finish_cards_indexed<'a>(
     dates: &FinishDates,
     overrides: &HashMap<String, String>,
     printings: &[(usize, SearchNames)],
-    (query, number): (&str, &str),
+    (query, number, locations): (&str, &str, Option<&StorageLocations>),
 ) -> Vec<FinishCard<'a>> {
     let mut quantities = HashMap::<String, u32>::new();
     let mut groups = HashMap::<&str, BTreeMap<(&str, &str), FinishCard<'_>>>::new();
@@ -605,12 +625,25 @@ fn finish_cards_indexed<'a>(
                 .filter_map(|(i, _)| catalog.printings.get(*i)),
             &quantities,
             overrides,
-            matching.as_ref(),
+            matching.as_ref().filter(|_| locations.is_none()),
         )
         .into_iter()
         .filter_map(|p| groups.remove(p.number.as_str()))
         .flat_map(|group| {
-            let mut rows: Vec<_> = group.into_values().collect();
+            let mut rows: Vec<_> = group
+                .into_values()
+                .filter(|row| {
+                    matching
+                        .as_ref()
+                        .is_none_or(|numbers| numbers.contains(row.printing.number.as_str()))
+                        || locations.is_some_and(|locations| {
+                            location_matches(
+                                locations.get(row.printing, row.language, row.finish),
+                                query,
+                            )
+                        })
+                })
+                .collect();
             rows.sort_by_key(|row| match row.finish {
                 "nonfoil" => 0,
                 "foil" => 1,

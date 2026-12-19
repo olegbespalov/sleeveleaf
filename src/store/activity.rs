@@ -268,12 +268,15 @@ impl Store {
                  WHERE batch_id=? AND attached_deck IS NOT NULL)",
             [id],
         )?;
-        tx.execute(
+        let removed = tx.execute(
             "DELETE FROM inventory WHERE (printing_id,language,finish) IN
                 (SELECT printing_id,language,finish FROM addition_positions
                  WHERE batch_id=? AND before_quantity=0)",
             [id],
         )?;
+        if removed > 0 {
+            super::storage::prune_locations(&tx)?;
+        }
         tx.execute(
             "UPDATE inventory AS i SET quantity=p.before_quantity
              FROM addition_positions p WHERE p.batch_id=? AND p.before_quantity>0 AND

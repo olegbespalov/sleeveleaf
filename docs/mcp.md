@@ -134,6 +134,22 @@ anything is saved.
 That review is something you ask the agent to do. Sleeveleaf's write tools
 save when called, without opening a confirmation dialog in the app.
 
+## Organize binder pages from photos
+
+Attach your photos in a chat that supports images and tell the agent where
+the cards are stored.
+
+> I moved the cards on this page to Blue binder, page 4. Record the location
+> and add any copies missing from my collection.
+
+The agent reads the set, collector number, language, and finish. It asks for
+clarification if a card can't be identified. On save, Sleeveleaf compares how
+many copies of each variant are visible with how many you already own. If you
+own two and the photo shows one, it sets the location for both. If the photo
+shows three, it adds one. If some copies are newly acquired, tell the agent
+which ones to add on top of your existing copies. You can ask for a preview
+first, or later ask it to find everything in a particular binder or box.
+
 ## Why there are different ways to add a card
 
 The agent chooses the tool based on what it knows about your cards.

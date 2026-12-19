@@ -2,7 +2,7 @@ use crate::{catalog::Catalog, decks};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
     if is_current(connection)? {
@@ -74,6 +74,7 @@ END;
             migrate_single_set(&tx)?;
         }
         tx.execute_batch(super::activity::SCHEMA)?;
+        tx.execute_batch(super::storage::SCHEMA)?;
         tx.pragma_update(None, "user_version", VERSION)?;
     }
     tx.commit()?;

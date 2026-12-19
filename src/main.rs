@@ -46,7 +46,7 @@ use sleeveleaf::{
     sources,
     store::{
         self, DesktopCatalogs, DetailConflict, DetailField, DetailRefresh, PriceTotals,
-        SavedPrices, SavedSet, Store, ValueEstimate,
+        SavedPrices, SavedSet, Store, ValueEstimate, storage::StorageLocations,
     },
     universe::{self, Franchise, Universe, UniverseFilter},
 };
@@ -69,6 +69,7 @@ const PAGE: usize = 18;
 const LOAD_MORE_DISTANCE: f32 = 210.0;
 const RELATED_PRINTINGS_PREVIEW: usize = 4;
 const QUERY_ID: &str = "batch-query";
+const STORAGE_LOCATION_ID: &str = "storage-location";
 const NOTE_ID: &str = "card-note";
 const FACTION_ID: &str = "card-faction";
 const GALLERY_ID: &str = "card-gallery";
@@ -516,6 +517,9 @@ enum Message {
     ToggleCardActions,
     ToggleDetailDeckPicker,
     OpenCardNote,
+    OpenStorageLocation,
+    EditStorageLocation(String),
+    SaveStorageLocation,
     OpenCustomFaction,
     RefreshCardPrice,
     CardPriceProduct(String, String, Result<Option<u64>, String>),
@@ -605,6 +609,7 @@ enum DetailPanel {
     Actions,
     DeckPicker,
     Note(text_editor::Content),
+    StorageLocation(String),
     Faction(String),
 }
 
@@ -658,6 +663,7 @@ struct App {
     collection_gallery: GalleryState,
     album_gallery: GalleryState,
     faction_labels: FactionOverrides,
+    storage_locations: StorageLocations,
     loading: bool,
     refresh_review: Option<RefreshReview>,
     notice: Option<&'static str>,
@@ -791,6 +797,7 @@ impl App {
             collection_gallery: GalleryState::default(),
             album_gallery: GalleryState::default(),
             faction_labels: HashMap::new(),
+            storage_locations: StorageLocations::default(),
             loading: false,
             refresh_review: None,
             notice,
@@ -999,6 +1006,7 @@ impl App {
             self.catalog_facets.take();
         }
         self.faction_labels = inventory.factions;
+        self.storage_locations = inventory.locations;
         self.owned_relations.take();
         self.collection_summary = CollectionSummary::from_printings(
             self.sets
@@ -1766,6 +1774,50 @@ impl App {
                 }
             }
             Message::CloseDetailPanel => self.detail_panel = DetailPanel::Closed,
+            Message::OpenStorageLocation => {
+                if let Some((catalog, printing)) = self.detail_printing()
+                    && !self.detail_copies(catalog, printing).is_empty()
+                {
+                    self.detail_panel = DetailPanel::StorageLocation(
+                        self.storage_locations
+                            .get(printing, &self.detail_language, &self.detail_finish)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    );
+                    self.notice = None;
+                    return iced::widget::operation::focus(STORAGE_LOCATION_ID);
+                }
+            }
+            Message::EditStorageLocation(value) => {
+                if let DetailPanel::StorageLocation(draft) = &mut self.detail_panel {
+                    *draft = value;
+                }
+            }
+            Message::SaveStorageLocation => {
+                let DetailPanel::StorageLocation(draft) = &self.detail_panel else {
+                    return Task::none();
+                };
+                let Some((catalog, printing)) = self.detail_printing() else {
+                    return Task::none();
+                };
+                let (set, printing) = (catalog.code.clone(), printing.id.clone());
+                if self.db.as_mut().is_some_and(|db| {
+                    db.set_storage_location(
+                        &set,
+                        &printing,
+                        &self.detail_language,
+                        &self.detail_finish,
+                        Some(draft),
+                    )
+                    .is_ok()
+                }) {
+                    self.detail_panel = DetailPanel::Closed;
+                    self.notice = None;
+                    self.reload_inventory();
+                } else {
+                    self.notice = Some("storage-location-save-error");
+                }
+            }
             Message::OpenCardNote => match self.read_detail_note() {
                 Ok(note) => {
                     self.detail_panel = DetailPanel::Note(text_editor::Content::with_text(
@@ -2268,7 +2320,7 @@ impl App {
             )
             || matches!(
                 self.detail_panel,
-                DetailPanel::Note(_) | DetailPanel::Faction(_)
+                DetailPanel::Note(_) | DetailPanel::Faction(_) | DetailPanel::StorageLocation(_)
             )
             || self.refresh_review.is_some()
             || self.deck_edit_open()
@@ -2827,8 +2879,13 @@ impl App {
             || types.contains(&CardType::Instant)
             || types.contains(&CardType::Sorcery);
         let show_refresh = refresh && options.is_empty() && types.is_empty() && !spells;
+        let search_label = if matches!(self.view, View::Collection | View::Deck) {
+            "search-owned"
+        } else {
+            "search-album"
+        };
         let mut controls = row![
-            text_input(&self.l.t("search-album"), &filters.query)
+            text_input(&self.l.t(search_label), &filters.query)
                 .on_input(Message::Search)
                 .size(self.font.scale(FILTER_SIZE))
                 .padding(FILTER_PADDING)
@@ -5136,6 +5193,45 @@ impl App {
         None
     }
 
+    fn detail_storage_location(&self, printing: &Printing) -> Element<'_, Message> {
+        let label = self.l.t("storage-location");
+        let body = if let DetailPanel::StorageLocation(draft) = &self.detail_panel {
+            column![
+                text_input(&self.l.t("storage-location-placeholder"), draft)
+                    .size(self.font.base())
+                    .id(STORAGE_LOCATION_ID)
+                    .on_input(Message::EditStorageLocation)
+                    .on_submit(Message::SaveStorageLocation)
+                    .padding(8),
+                row![
+                    self.action("storage-location-save", Message::SaveStorageLocation),
+                    self.quiet("detail-cancel", Message::CloseDetailPanel)
+                ]
+                .spacing(6),
+            ]
+            .spacing(5)
+        } else {
+            let location =
+                self.storage_locations
+                    .get(printing, &self.detail_language, &self.detail_finish);
+            column![]
+                .push_maybe(
+                    location
+                        .map(|location| self.font.text(location).shaping(text::Shaping::Advanced)),
+                )
+                .push(self.quiet(
+                    if location.is_some() {
+                        "storage-location-edit"
+                    } else {
+                        "storage-location-add"
+                    },
+                    Message::OpenStorageLocation,
+                ))
+                .spacing(4)
+        };
+        column![self.font.at(12.0, label), body].spacing(3).into()
+    }
+
     fn detail_saved_note(&self) -> Option<Element<'_, Message>> {
         let note = self.detail_note.as_ref()?;
         (!matches!(self.detail_panel, DetailPanel::Note(_))).then(|| {
@@ -5543,6 +5639,7 @@ impl App {
             )
             .push_maybe((!copies.is_empty()).then(|| Column::with_children(copy_rows).spacing(4)))
             .push_maybe(self.detail_saved_note())
+            .push_maybe((!copies.is_empty()).then(|| self.detail_storage_location(p)))
             .spacing(7)
             .width(270)
             .align_x(Alignment::Center);
@@ -11218,6 +11315,70 @@ mod tests {
         assert_eq!(show(&reopened), ["1", "1"]);
         let _ = reopened.update(faction(FactionFilter::Unassigned));
         assert_eq!(show(&reopened), ["2", "3"]);
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_storage_add_edit_search_and_clear_respect_language_and_finish() -> anyhow::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("collection.sqlite3");
+        let (mut app, _) = App::open_at(path.clone(), temp.path().join("images"), true);
+        let add = |app: &mut App, language: &str, finish, location: &str| {
+            use card_search::ManualAction as Field;
+            for action in [
+                Field::Name("Paper Kite".into()),
+                Field::Set("demo".into()),
+                Field::Number("007a".into()),
+                Field::Language(language.into()),
+                Field::Finish(finish),
+                Field::StorageLocation(location.into()),
+                Field::Save,
+            ] {
+                let _ = app.update(Message::Manual(action));
+            }
+        };
+        add(&mut app, "en", ManualFinish::Foil, "Sapphire Binder");
+        add(&mut app, "en", ManualFinish::Foil, "");
+        add(&mut app, "de", ManualFinish::Nonfoil, "Filing box");
+        let _ = app.update(Message::Search("SAPPHIRE".into()));
+        let rows = app.collection_cards();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].language, "en");
+        assert_eq!(rows[0].quantity, 2);
+        let printing = rows[0].printing.id.clone();
+        let _ = app.update(Message::InspectCollection(
+            "demo".into(),
+            printing,
+            "foil".into(),
+            "en".into(),
+        ));
+        let _ = app.update(Message::OpenStorageLocation);
+        assert!(
+            matches!(&app.detail_panel, DetailPanel::StorageLocation(value) if value == "Sapphire Binder")
+        );
+        let _ = app.update(Message::EditStorageLocation("Blue box".into()));
+        let _ = app.update(Message::SaveStorageLocation);
+        assert!(
+            app.projected_gallery(View::Collection)
+                .unwrap_or_default()
+                .is_empty()
+        );
+        let _ = app.update(Message::OpenStorageLocation);
+        let _ = app.update(Message::EditStorageLocation(String::new()));
+        let _ = app.update(Message::SaveStorageLocation);
+        let db = Store::open(&path)?;
+        let catalog = db.set_catalog("demo")?.unwrap().catalog;
+        assert_eq!(
+            db.storage_locations()?
+                .get(&catalog.printings[0], "en", "foil"),
+            None
+        );
+        assert_eq!(
+            db.storage_locations()?
+                .get(&catalog.printings[0], "de", "nonfoil"),
+            Some("Filing box")
+        );
         Ok(())
     }
 

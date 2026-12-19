@@ -23,6 +23,9 @@ pub mod activity;
 pub mod backup;
 mod schema;
 mod startup;
+pub mod storage;
+
+use storage::{StorageKey, StorageLocations, parse_location};
 
 use activity::{AdditionSource, Recorder};
 
@@ -233,6 +236,7 @@ pub struct DesktopInventory {
     pub decks: Vec<DeckContents>,
     pub dates: FinishDates,
     pub factions: crate::album::FactionOverrides,
+    pub locations: StorageLocations,
 }
 
 pub enum DesktopCatalogs {
@@ -704,6 +708,19 @@ impl Store {
         deck: Option<DeckTarget<'_>>,
         set_year: Option<u16>,
     ) -> Result<Receipt> {
+        self.add_printing_at(card, id, entry, deck, set_year, "")
+    }
+
+    pub fn add_printing_at(
+        &mut self,
+        card: &CardMatch,
+        id: Uuid,
+        entry: Entry,
+        deck: Option<DeckTarget<'_>>,
+        set_year: Option<u16>,
+        location: &str,
+    ) -> Result<Receipt> {
+        let location = parse_location(location)?;
         let p = &card.printing;
         ensure!(
             p.id == entry.printing_id && p.finishes.contains(&entry.finish),
@@ -753,8 +770,19 @@ impl Store {
             Cow::Borrowed(&batch),
             deck,
             false,
-            self.1,
+            (self.1, location),
         )?;
+        if receipt == Receipt::Added
+            && let Some(location) = location
+        {
+            let item = batch.entries.first().context("missing printing entry")?;
+            let language = language_key(&item.language).context("invalid language")?;
+            storage::write_location(
+                &tx,
+                &StorageKey::new(p, &language, &item.finish),
+                Some(location),
+            )?;
+        }
         if changed {
             Self::write_set(&tx, &set.catalog, set.complete)?;
         }
@@ -799,9 +827,23 @@ impl Store {
         rows: &[ManualCard],
         deck: Option<DeckTarget<'_>>,
     ) -> Result<Receipt> {
+        self.add_manual_cards_at(id, rows, deck, "")
+    }
+
+    pub fn add_manual_cards_at(
+        &mut self,
+        id: Uuid,
+        rows: &[ManualCard],
+        deck: Option<DeckTarget<'_>>,
+        location: &str,
+    ) -> Result<Receipt> {
+        let location = parse_location(location)?;
         ensure!((1..=MAX_BATCH).contains(&rows.len()), "invalid batch");
         let id = id.to_string();
-        let hash = Self::addition_hash(("manual-cards", rows), deck)?;
+        let hash = match location {
+            Some(location) => Self::addition_hash(("manual-cards-at", rows, location), deck)?,
+            None => Self::addition_hash(("manual-cards", rows), deck)?,
+        };
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -813,7 +855,15 @@ impl Store {
         let mut sets = HashMap::new();
         for (index, row) in rows.iter().enumerate() {
             Self::prepare_manual_card(row)
-                .and_then(|row| Self::write_manual_row(&activity, &mut sets, row, None, deck))
+                .and_then(|row| {
+                    let key =
+                        StorageKey::new(&row.printing, &row.entry.language, &row.entry.finish);
+                    Self::write_manual_row(&activity, &mut sets, row, None, deck)?;
+                    if let Some(location) = location {
+                        storage::write_location(&tx, &key, Some(location))?;
+                    }
+                    Ok(())
+                })
                 .with_context(|| format!("manual row {}", index + 1))?;
         }
         for saved in sets.values() {
@@ -862,22 +912,31 @@ impl Store {
         exact: Option<Uuid>,
         deck: Option<Uuid>,
     ) -> Result<()> {
+        let entry = Self::stage_manual_row(activity.connection(), sets, addition, exact)?;
+        Self::write_entry(activity, &entry, deck)
+    }
+
+    fn stage_manual_row(
+        conn: &Connection,
+        sets: &mut HashMap<String, SavedSet>,
+        addition: ManualAddition,
+        exact: Option<Uuid>,
+    ) -> Result<Entry> {
         let ManualAddition {
             mut printing,
             mut entry,
             set_name,
         } = addition;
         if let std::collections::hash_map::Entry::Vacant(slot) = sets.entry(printing.set.clone()) {
-            let saved =
-                Self::read_set(activity.connection(), &printing.set)?.unwrap_or_else(|| SavedSet {
-                    catalog: Catalog {
-                        code: printing.set.clone(),
-                        name: String::new(),
-                        release_year: None,
-                        printings: vec![],
-                    },
-                    complete: false,
-                });
+            let saved = Self::read_set(conn, &printing.set)?.unwrap_or_else(|| SavedSet {
+                catalog: Catalog {
+                    code: printing.set.clone(),
+                    name: String::new(),
+                    release_year: None,
+                    printings: vec![],
+                },
+                complete: false,
+            });
             slot.insert(saved);
         }
         let saved = sets
@@ -938,7 +997,7 @@ impl Store {
                 saved.catalog.printings.push(printing);
             }
         }
-        Self::write_entry(activity, &entry, deck)
+        Ok(entry)
     }
 
     pub(crate) fn prepare_manual_card(row: &ManualCard) -> Result<ManualAddition> {
@@ -1313,6 +1372,7 @@ impl Store {
             decks: self.decks()?,
             dates: self.latest_finish_additions()?,
             factions: self.all_faction_labels()?,
+            locations: self.storage_locations()?,
         })
     }
 
@@ -1401,7 +1461,9 @@ impl Store {
                 "DELETE FROM inventory WHERE printing_id=? AND language=? AND finish=? AND quantity=1",
                 key,
             )?;
-            if removed == 0 {
+            if removed > 0 {
+                storage::prune_locations(&tx)?;
+            } else {
                 tx.execute(
                     "UPDATE inventory SET quantity=quantity-1
                      WHERE printing_id=? AND language=? AND finish=?",
@@ -1519,7 +1581,7 @@ impl Store {
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let receipt = Self::write_batch(&tx, catalog, batch, deck, localize, self.1)?;
+        let receipt = Self::write_batch(&tx, catalog, batch, deck, localize, (self.1, None))?;
         tx.commit()?;
         Ok(receipt)
     }
@@ -1530,7 +1592,7 @@ impl Store {
         mut batch: Cow<'_, Batch>,
         deck: Option<DeckTarget<'_>>,
         localize: bool,
-        source: AdditionSource,
+        (source, location): (AdditionSource, Option<&str>),
     ) -> Result<Receipt> {
         ensure!(
             batch.set == catalog.code
@@ -1538,7 +1600,10 @@ impl Store {
                 && batch.entries.len() <= MAX_BATCH,
             "invalid batch"
         );
-        let digest = Self::addition_hash(batch.as_ref(), deck)?;
+        let digest = match location {
+            Some(location) => Self::addition_hash(("printing-at", batch.as_ref(), location), deck)?,
+            None => Self::addition_hash(batch.as_ref(), deck)?,
+        };
         // Distinguish request-based receipts from the 32-byte hashes used by
         // earlier builds. Exact batches (including Android) keep their format.
         let mut submitted = Vec::with_capacity(digest.len() + 1);
@@ -1584,7 +1649,7 @@ impl Store {
         Ok(Receipt::Added)
     }
 
-    fn addition_hash(
+    pub(crate) fn addition_hash(
         payload: impl serde::Serialize,
         deck: Option<DeckTarget<'_>>,
     ) -> Result<[u8; 32]> {

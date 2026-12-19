@@ -5,7 +5,8 @@ use std::{collections::HashSet, fmt, path::Path};
 use tempfile::{NamedTempFile, TempPath};
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"SLBK");
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
+const STORAGE_TABLE: &str = "storage_locations";
 
 // Keep the backup format independent of database migrations and copy only
 // collection data. Parents precede children; trigger-owned rows come last.
@@ -13,6 +14,10 @@ const TABLES: &[(&str, &str)] = &[
     ("set_catalogs", "code,body,complete"),
     ("set_numbers", "code,body"),
     ("inventory", "printing_id,language,finish,quantity"),
+    (
+        STORAGE_TABLE,
+        "set_code,collector_key,language,finish,location",
+    ),
     ("decks", "id,name,name_key"),
     ("deck_members", "deck_id,printing_id,language,finish"),
     ("card_notes", "set_code,collector_number,finish,body"),
@@ -142,13 +147,18 @@ fn copy_collection(db: &mut Connection, source: &Path, check_format: bool) -> Re
     db.pragma_update(None, "trusted_schema", false)?;
     db.execute("ATTACH DATABASE ? AS incoming", [uri.as_str()])?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if check_format {
-        check_backup_format(&tx)?;
-    }
+    let incoming_has_storage = if check_format {
+        check_backup_format(&tx)? >= 2
+    } else {
+        has_table(&tx, STORAGE_TABLE)?
+    };
     for (table, _) in TABLES.iter().rev() {
         tx.execute(&format!("DELETE FROM main.{table}"), [])?;
     }
     for &(table, columns) in TABLES {
+        if table == STORAGE_TABLE && !incoming_has_storage {
+            continue;
+        }
         // The inventory and membership triggers create fresh dates/revisions.
         // Replace those rows as a whole, including historically absent rows.
         if matches!(table, "inventory_dates" | "inventory_revisions") {
@@ -163,21 +173,29 @@ fn copy_collection(db: &mut Connection, source: &Path, check_format: bool) -> Re
     Ok(())
 }
 
-fn check_backup_format(tx: &Transaction<'_>) -> Result<()> {
+fn check_backup_format(tx: &Transaction<'_>) -> Result<u32> {
     let id: u32 = tx.query_row("PRAGMA incoming.application_id", [], |row| row.get(0))?;
     ensure!(id == APPLICATION_ID, BackupError::Invalid);
     let version: u32 = tx.query_row("PRAGMA incoming.user_version", [], |row| row.get(0))?;
-    ensure!(version == FORMAT_VERSION, BackupError::UnsupportedVersion);
+    ensure!(
+        (1..=FORMAT_VERSION).contains(&version),
+        BackupError::UnsupportedVersion
+    );
     for &(name, _) in TABLES {
-        let table: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema='incoming'
-             AND name=? AND type='table')",
-            [name],
-            |row| row.get(0),
-        )?;
-        ensure!(table, BackupError::Invalid);
+        if name != STORAGE_TABLE || version >= 2 {
+            ensure!(has_table(tx, name)?, BackupError::Invalid);
+        }
     }
-    Ok(())
+    Ok(version)
+}
+
+fn has_table(tx: &Transaction<'_>, name: &str) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema='incoming'
+         AND name=? AND type='table')",
+        [name],
+        |row| row.get(0),
+    )?)
 }
 
 fn summarize(db: &Store) -> Result<BackupSummary> {

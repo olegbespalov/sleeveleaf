@@ -18,6 +18,17 @@ printing** to pick another language or printing. The review screen uses a
 **Foil** switch when the printing has both nonfoil and foil, and an explicit
 finish choice when Etched is available.
 
+## Track where a card is stored
+
+Enter an optional **Storage location** when adding a card, or open the card
+details and choose **Add location** or **Edit location**. You can enter a binder,
+page, or box in your own words. To clear a saved location, empty the field and
+save. A card's copies share one location for each language and finish.
+
+To find cards in a binder or box, type part of its name in the **Collection**
+search field. You can combine that search with your usual filters. If you have
+photos of your binder pages, [ask a connected agent to organize them](mcp.md#organize-binder-pages-from-photos).
+
 ## Review or undo a recent addition
 
 Open **Activity** to see recent batches with their local time and source,
@@ -207,7 +218,7 @@ move to another computer or lose the original collection.
 
 The backup includes all owned printings, languages, finishes, and quantities,
 including manual entries. It also includes decks and their memberships, card
-notes, faction overrides, recorded addition dates, Activity, and saved card
+notes, storage locations, faction overrides, recorded addition dates, Activity, and saved card
 details for offline use. App preferences, MCP credentials, cached images, and
 price downloads stay on the original device.
 
