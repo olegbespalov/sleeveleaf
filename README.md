@@ -89,6 +89,18 @@ Search **Collection** by name, collector number or storage location. Images
 download separately from the desktop cache. The text is available immediately,
 even when a preview is missing. A label marks images in another language.
 
+Tap the foil count to show Foil and Etched copies. Open **Summary** and tap
+a type, rarity, color or language to narrow the results. **Filters** also
+lets you choose a universe, set, faction, release year or artist. Tap a
+selected filter to remove it. The totals always cover the whole collection
+or album. Tap the current sort order to change it.
+
+Open **Sets** to find a set by name or code, choose a universe, or sort by
+year or completion. Open an album to see every variant you own in collector
+number order. Three versions of number 7a count once toward completion.
+If the desktop doesn't know the set size yet, you'll see only the owned
+count. Sync once with an updated desktop to get the new filters and set years.
+
 Open a card and use **+**, **−** or the copies field. When several positions
 share a tile, choose the one you want. Removing a variant removes its links
 from every deck. Other languages and finishes stay in the collection.
@@ -98,7 +110,9 @@ finish. Leave the set code or collector number blank if unknown.
 ### Back on your network
 
 Open **Sync** to review changes or cancel an unsent edit. **Sync now** sends
-edits and downloads desktop changes. If a transfer stops, retry. An edit
+edits and downloads desktop changes. If the desktop only supports downloads,
+the phone keeps your edits until you update Sleeveleaf on the computer and
+sync again. You can still cancel unsent changes. If a transfer stops, retry. An edit
 made during transfer may need another sync. If both devices changed one
 position, compare the original, phone and desktop counts. Keep the desktop
 value or confirm the phone value, then sync again. Check the new count

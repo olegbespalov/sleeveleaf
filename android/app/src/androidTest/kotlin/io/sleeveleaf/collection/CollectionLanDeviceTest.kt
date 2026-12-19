@@ -50,7 +50,9 @@ class CollectionLanDeviceTest {
                 check(moved.host != URI(saved.endpoint).host && moved.port != URI(saved.endpoint).port)
                 val address = requireNotNull(manualEndpoint(moved.host, moved.port.toString()))
                 CollectionSnapshotDatabase(context, database).use { db ->
-                    assertTrue(client.sync(saved, SqliteCollectionRepository(db)))
+                    val result = client.sync(saved, SqliteCollectionRepository(db))
+                    assertTrue(result.changed)
+                    assertTrue(result.supportsEdits)
                 }
                 val scanner = PairClient(Pairing.parse(config.getJSONObject("scanner").toString()))
                 val index = scanner.index()
@@ -70,6 +72,16 @@ class CollectionLanDeviceTest {
                     assertEquals("de", foil.key.language)
                     assertEquals(Finish.FOIL, foil.key.finish)
                     assertTrue(foil.inDeck)
+                    val album = offline.albumOptions("demo").first()
+                    assertEquals(1, album.unique)
+                    assertEquals(4L, album.copies)
+                    assertEquals(2L, album.foils)
+                    assertEquals(4L, album.counts[Facet.TYPE]?.get("artifact"))
+                    assertEquals(4L, album.counts[Facet.COLOR]?.get("colorless"))
+                    assertEquals(4L, album.counts[Facet.RARITY]?.get("rare"))
+                    assertEquals(0.5, checkNotNull(album.albums.single().completion), 0.0001)
+                    val byArtist = GalleryQuery(foilsOnly = true, filters = mapOf(Facet.ARTIST to "Example Artist"))
+                    assertEquals(2, offline.gallery(byArtist, 0, 10).first().size)
                     offline.adjust(source, foil, 1)
                     assertEquals(2, offline.position(foil.key).first()?.quantity)
                 }

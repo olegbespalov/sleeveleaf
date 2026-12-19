@@ -6,11 +6,16 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -28,6 +33,196 @@ class CollectionSnapshotDeviceTest {
     private val manifest = fixture("manifest")
     private val source = Json.decodeFromString<Message<Manifest>>(manifest.decodeToString()).body.source
     private val chunks = listOf(fixture("chunk-0"), fixture("chunk-1"))
+
+    @Test fun combinedGalleryFiltersAndProgressIncludePendingEditsOffline() {
+        withDatabase { _, repository ->
+            repository.install(source, manifest, chunks.asFlow())
+            val garden = repository.albumOptions("grd").first()
+            assertEquals(1, garden.unique)
+            assertEquals(4L, garden.copies)
+            assertEquals(2L, garden.foils)
+            assertEquals(0.1, checkNotNull(garden.albums.single().completion), 0.0001)
+            val filters = mapOf(
+                Facet.COLOR to "blue",
+                Facet.TYPE to "artifact",
+                Facet.RARITY to "rare",
+                Facet.FACTION to "Sailmakers",
+                Facet.YEAR to "2025",
+                Facet.UNIVERSE to "magic",
+                Facet.ARTIST to "a. finch"
+            )
+            val combined = GalleryQuery("Binder", "grd", "de", true, filters)
+            val tiles = repository.gallery(combined, 0, 10).first()
+            assertEquals(listOf(Finish.FOIL, Finish.ETCHED), tiles.map { it.variant.finish })
+            for (facet in filters.keys) {
+                val wrong = combined.copy(filters = filters + (facet to "no match"))
+                assertTrue(repository.gallery(wrong, 0, 10).first().isEmpty())
+            }
+            assertEquals(garden, repository.albumOptions("grd").first())
+            val etched = tiles.last().positions.single()
+            repository.enqueue(Edit(source, UUID.randomUUID(), etched.changeTo(0)))
+            val updated = repository.albumOptions("grd").first()
+            assertEquals(3L, updated.copies)
+            assertEquals(1L, updated.foils)
+            assertEquals(garden.albums, updated.albums)
+            assertEquals(Finish.FOIL, repository.gallery(combined, 0, 10).first().single().variant.finish)
+        }
+    }
+
+    @Test fun scrollingAndLocalChangesKeepAllLoadedPagesInOrder() {
+        withDatabase { _, repository ->
+            repository.install(source, manifest, chunks.asFlow())
+            val limits = MutableStateFlow(2)
+            val results = Channel<List<GalleryRow>>()
+            val query = GalleryQuery(order = CardOrder.NAME)
+            withTimeout(10_000) {
+                launch { repository.pagedGallery(query, limits).take(4).collect { results.send(it) } }
+                val all = repository.gallery(query, 0, 10).first()
+                assertEquals(all.take(2), results.receive())
+                limits.value = 4
+                assertEquals(all.take(4), results.receive())
+                val target = all.first { it.positions.size == 1 }.positions.single()
+                repository.enqueue(Edit(source, UUID.randomUUID(), target.changeTo(0)))
+                val remaining = all.filterNot { target in it.positions }
+                assertEquals(remaining.take(4), results.receive())
+                limits.value = 6
+                assertEquals(remaining, results.receive())
+            }
+        }
+    }
+
+    @Test fun matchingVariantUsesAllItsPositionsForQuantityPagingAndDetails() {
+        withDatabase { _, repository ->
+            val card = Json.decodeFromString<List<Position>>(chunks.first().decodeToString()).first()
+            val manual = card.copy(
+                key = card.key.copy(printingId = "manual"),
+                quantity = 4,
+                gallery = null,
+                location = "New binder"
+            )
+            val other = card.copy(key = card.key.copy(printingId = "other"), groupId = "g2", quantity = 3)
+            val (header, bytes) = snapshot("grouped", listOf(listOf(card, manual, other)))
+            repository.install(source, header, bytes.asFlow())
+            val query = GalleryQuery(filters = mapOf(Facet.RARITY to "rare"), order = CardOrder.MOST)
+            val tile = repository.gallery(query, 0, 1).first().single()
+            assertEquals(6, tile.positions.sumOf { it.quantity })
+            assertEquals(tile, repository.details(tile.variant).first())
+            assertEquals(other, repository.gallery(query, 1, 1).first().single().positions.single())
+            assertEquals(tile, repository.gallery(query.copy(search = "New binder"), 0, 1).first().single())
+            repository.enqueue(Edit(source, UUID.randomUUID(), manual.changeTo(0)))
+            assertEquals(other, repository.gallery(query, 0, 1).first().single().positions.single())
+        }
+    }
+
+    @Test fun nameAndYearPagingUseTheExactLanguageShownInTheGalleryAndDetails() {
+        withDatabase { _, repository ->
+            val card = Json.decodeFromString<List<Position>>(chunks.first().decodeToString()).first()
+            val exact = card.copy(printedName = "Zulu", releaseYear = 2000, lastAddedAt = null)
+            val reference = card.copy(
+                key = card.key.copy(printingId = "a-reference"),
+                name = "Alpha",
+                referenceArt = true,
+                releaseYear = 2025
+            )
+            val other = card.copy(
+                key = card.key.copy(printingId = "b-other"),
+                groupId = "other",
+                collectorNumber = "8",
+                name = "Beta",
+                releaseYear = 2010,
+                lastAddedAt = 1
+            )
+            val (header, bytes) = snapshot("representative", listOf(listOf(reference, other, exact)))
+            repository.install(source, header, bytes.asFlow())
+            suspend fun page(order: CardOrder, offset: Int) =
+                repository.gallery(GalleryQuery(order = order), offset, 1).first().single()
+
+            val tile = page(CardOrder.NAME, 1)
+            assertEquals(other, page(CardOrder.NAME, 0).positions.single())
+            assertEquals(listOf(exact, reference), tile.positions)
+            assertEquals(tile, repository.details(tile.variant).first())
+            assertEquals(tile, page(CardOrder.YEAR_ASC, 0))
+            assertEquals(tile, page(CardOrder.YEAR_DESC, 1))
+            assertEquals(tile, page(CardOrder.RECENT, 0))
+            assertEquals(tile, page(CardOrder.MOST, 0))
+            repository.enqueue(Edit(source, UUID.randomUUID(), exact.changeTo(0)))
+            assertEquals(reference, page(CardOrder.NAME, 0).positions.single())
+        }
+    }
+
+    @Test fun collectionTiesKeepRecencyEvenWithASetFilterWhileAlbumTiesKeepNumberOrder() {
+        withDatabase { _, repository ->
+            val card = Json.decodeFromString<List<Position>>(chunks.first().decodeToString()).first()
+            fun row(code: String, number: String, added: Long?) = card.copy(
+                groupId = "$code-$number",
+                key = card.key.copy(printingId = "$code-$number"),
+                set = code,
+                collectorNumber = number,
+                lastAddedAt = added
+            )
+            val older = row("abc", "1", 1)
+            val first = row("grd", "2", 2)
+            val last = row("grd", "10", 3)
+            val unknown = row("abc", "3", null)
+            val (header, bytes) = snapshot("ties", listOf(listOf(older, first, last, unknown)))
+            repository.install(source, header, bytes.asFlow())
+            suspend fun rows(query: GalleryQuery, offset: Int = 0, limit: Int = 10) =
+                repository.gallery(query, offset, limit).first().map { it.positions.single() }
+            val orders = listOf(
+                CardOrder.NAME,
+                CardOrder.YEAR_ASC,
+                CardOrder.YEAR_DESC,
+                CardOrder.MOST,
+                CardOrder.FEWEST
+            )
+            for (order in orders) {
+                val query = GalleryQuery(order = order)
+                assertEquals(listOf(last, first, older, unknown), rows(query))
+                assertEquals(listOf(first, older), rows(query, 1, 2))
+                assertEquals(listOf(last, first), rows(query.copy(set = "grd")))
+                assertEquals(listOf(first, last), rows(query.copy(album = "grd")))
+            }
+            repository.adjust(source, older, 1)
+            assertEquals(older.key, rows(GalleryQuery(order = CardOrder.NAME)).first().key)
+        }
+    }
+
+    @Test fun mixedSetOpensInNumberOrderAndMissingDatesStayLast() {
+        withDatabase { _, repository ->
+            val card = Json.decodeFromString<List<Position>>(chunks.first().decodeToString()).first()
+            fun row(number: String, year: Int?, added: Long?, quantity: Int, name: String) = card.copy(
+                groupId = number,
+                key = card.key.copy(printingId = number),
+                name = name,
+                collectorNumber = number,
+                releaseYear = year,
+                lastAddedAt = added,
+                quantity = quantity,
+                gallery = checkNotNull(card.gallery).copy(universe = if (number == "10") "godzilla" else "magic")
+            )
+            val mixed = listOf(
+                row("10", 2021, 2000, 1, "Ash"),
+                row("7a", null, 3000, 3, "Oak"),
+                row("7", 2023, null, 2, "Pine")
+            )
+            val (header, bytes) = snapshot("mixed", listOf(mixed))
+            repository.install(source, header, bytes.asFlow())
+            val set = repository.galleryOptions.first().albums.browse("", "crossovers", SetOrder.NAME).single()
+            assertEquals(3, set.owned)
+            suspend fun numbers(order: CardOrder): List<String> {
+                val query = GalleryQuery(set = set.code, order = order)
+                return repository.gallery(query, 0, 10).first().map { it.variant.groupId }
+            }
+            assertEquals(listOf("7", "7a", "10"), numbers(CardOrder.NUMBER))
+            assertEquals(listOf("7a", "10", "7"), numbers(CardOrder.RECENT))
+            assertEquals(listOf("10", "7a", "7"), numbers(CardOrder.OLDEST))
+            assertEquals(listOf("7", "10", "7a"), numbers(CardOrder.YEAR_DESC))
+            assertEquals(listOf("10", "7", "7a"), numbers(CardOrder.YEAR_ASC))
+            assertEquals(listOf("7a", "7", "10"), numbers(CardOrder.MOST))
+            assertEquals(listOf("10", "7", "7a"), numbers(CardOrder.FEWEST))
+            assertEquals(listOf("10", "7a", "7"), numbers(CardOrder.NAME))
+        }
+    }
 
     @Test fun pagedVariantsAndExactPositionsRemainAvailableAfterReopening() {
         withDatabase { database, repository ->

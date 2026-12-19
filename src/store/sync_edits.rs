@@ -51,16 +51,16 @@ impl Store {
                 }
             } else {
                 let result = self.apply_change(&tx, &edit.change)?;
-                if matches!(result, Outcome::Applied { .. }) {
-                    tx.execute(
-                        "INSERT INTO sync_receipts VALUES(?,?,?)",
-                        params![
-                            id,
-                            serde_json::to_string(&edit)?,
-                            serde_json::to_string(&result)?
-                        ],
-                    )?;
-                }
+                // A retry after a lost reply must never turn a rejection or
+                // conflict into a write, even if the collection has changed.
+                tx.execute(
+                    "INSERT INTO sync_receipts VALUES(?,?,?)",
+                    params![
+                        id,
+                        serde_json::to_string(&edit)?,
+                        serde_json::to_string(&result)?
+                    ],
+                )?;
                 result
             }
         };
@@ -110,10 +110,7 @@ impl Store {
                 let current = self.sync_revision(key)?;
                 if current.as_ref() != Some(revision) {
                     let current = if current.is_some() {
-                        self.collection_positions()?
-                            .into_iter()
-                            .find(|p| p.key == *key)
-                            .map(Box::new)
+                        self.conflict_position(key)?.map(Box::new)
                     } else {
                         None
                     };
@@ -187,6 +184,74 @@ mod tests {
         decks::{DeckEdit, DeckPosition},
     };
     use uuid::Uuid;
+
+    #[test]
+    fn lost_rejection_and_conflict_replies_survive_restart_and_inventory_changes() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("db");
+        let mut desktop = Store::open(&path)?;
+        let hash = [19; 32];
+        let source = desktop.grant_sync_device(Uuid::new_v4(), "Phone", &hash)?;
+        let card = ManualCard {
+            name: "Paper Star".into(),
+            language: "en".into(),
+            quantity: MAX_QUANTITY,
+            ..ManualCard::default()
+        };
+        desktop.add_manual_cards(Uuid::new_v4(), std::slice::from_ref(&card))?;
+        let entry = desktop.copies()?.remove(0);
+        let key = PositionKey {
+            printing_id: entry.printing_id.clone(),
+            language: entry.language.clone(),
+            finish: card.finish,
+        };
+        let rejected_id = Uuid::new_v4();
+        let conflict_id = Uuid::new_v4();
+        let add = |operation_id| Edit {
+            operation_id,
+            source: source.clone(),
+            change: Change::Add {
+                card: ManualCard {
+                    quantity: 1,
+                    ..card.clone()
+                },
+            },
+        };
+        let stale = || Edit {
+            operation_id: conflict_id,
+            source: source.clone(),
+            change: Change::Remove {
+                key: key.clone(),
+                revision: "stale".into(),
+            },
+        };
+        let rejected = desktop.apply_sync_edit(&hash, add(rejected_id))?.unwrap();
+        assert_eq!(rejected.outcome, invalid());
+        let conflict = desktop.apply_sync_edit(&hash, stale())?.unwrap();
+        assert!(
+            matches!(&conflict.outcome, Outcome::Conflict { current: Some(row) } if row.quantity == MAX_QUANTITY)
+        );
+        drop(desktop);
+        let mut reopened = Store::open(&path)?;
+        reopened.adjust_quantity(&entry, false)?;
+        assert_eq!(
+            reopened.apply_sync_edit(&hash, add(rejected_id))?,
+            Some(rejected)
+        );
+        assert_eq!(reopened.apply_sync_edit(&hash, stale())?, Some(conflict));
+        assert_eq!(
+            reopened
+                .apply_sync_edit(&hash, add(conflict_id))?
+                .unwrap()
+                .outcome,
+            Outcome::Rejected {
+                reason: Rejection::OperationIdReused
+            }
+        );
+        assert_eq!(reopened.copies()?[0].quantity, MAX_QUANTITY - 1);
+        assert_eq!(reopened.inventory_activity(10)?.len(), 1);
+        Ok(())
+    }
 
     #[test]
     fn merged_addition_respects_the_limit_and_decreases_are_not_additions() -> Result<()> {

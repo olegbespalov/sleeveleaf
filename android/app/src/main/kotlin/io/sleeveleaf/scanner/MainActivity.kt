@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
 
 private enum class Section(val label: Int) {
     Collection(R.string.collection_tab),
+    Sets(R.string.sets_tab),
     Scanner(R.string.scanner_tab),
     Sync(R.string.sync_tab)
 }
@@ -129,6 +130,7 @@ private fun SleeveleafApp(
         state.SaveableStateProvider(section.name) {
             when (section) {
                 Section.Collection -> CollectionScreen(collection) { section = Section.Sync }
+                Section.Sets -> CollectionScreen(collection, sets = true) { section = Section.Sync }
                 Section.Scanner -> ScannerApp(scanner, onUiLanguage)
                 Section.Sync -> CollectionPairingApp(collection)
             }

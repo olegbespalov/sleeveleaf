@@ -2,21 +2,37 @@ package io.sleeveleaf.collection
 
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.Serializable
-
-internal data class GalleryQuery(
-    val search: String = "",
-    val set: String? = null,
-    val language: String? = null,
-    val foilsOnly: Boolean = false
-)
 
 // A tile can represent several inventory keys. Edits always target an individual key.
 internal data class Variant(val groupId: String, val language: String, val finish: Finish)
 
 internal data class GalleryRow(val variant: Variant, val positions: List<Position>)
 
-internal data class GalleryOptions(val sets: List<String>, val languages: List<String>)
+// Each collector owns a single query's rows, including the lookahead row.
+// A local edit or snapshot change can move any tile, so refresh the window
+// in one read instead of combining pages from different inventory versions.
+internal fun galleryWindow(
+    changes: Flow<Long>,
+    limits: Flow<Int>,
+    read: suspend (offset: Int, limit: Int) -> List<GalleryRow>
+): Flow<List<GalleryRow>> = flow {
+    var version: Long? = null
+    var rows = emptyList<GalleryRow>()
+    combine(changes, limits, ::Pair).distinctUntilChanged().collect { (current, limit) ->
+        require(limit > 0)
+        rows = if (current != version || limit < rows.size) {
+            read(0, limit)
+        } else {
+            rows + read(rows.size, limit - rows.size)
+        }
+        version = current
+        emit(rows)
+    }
+}
 
 internal data class ConfirmedSnapshot(val source: Source, val snapshotId: String, val syncedAtMillis: Long)
 
@@ -30,7 +46,9 @@ internal data class PendingEdit(
     val laterQuantity: Int? = null,
     val current: Position? = null,
     // A restore reply alone does not provide a new baseline for review.
-    val awaitingSnapshot: Boolean = false
+    val awaitingSnapshot: Boolean = false,
+    // Local display order only. Never send it as a timestamp or a revision.
+    val localAddition: Long? = null
 )
 
 /** Local reads of the last successful transfer. No method opens a network connection. */
@@ -38,7 +56,11 @@ internal interface ConfirmedCollectionRepository {
     val confirmed: Flow<ConfirmedSnapshot?>
     val galleryOptions: Flow<GalleryOptions>
 
+    fun albumOptions(code: String): Flow<GalleryOptions>
+
     fun gallery(query: GalleryQuery, offset: Int, limit: Int): Flow<List<GalleryRow>>
+
+    fun pagedGallery(query: GalleryQuery, limits: Flow<Int>): Flow<List<GalleryRow>>
 
     fun details(variant: Variant): Flow<GalleryRow?>
 

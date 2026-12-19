@@ -24,11 +24,13 @@ pub enum Franchise {
     Warhammer40000,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Universe {
     Magic,
-    Crossover(Franchise),
     Unknown,
+    #[serde(untagged)]
+    Crossover(Franchise),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]

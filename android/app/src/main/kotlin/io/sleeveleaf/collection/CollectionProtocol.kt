@@ -98,7 +98,21 @@ internal data class Position(
     @SerialName("last_added_at") val lastAddedAt: Long?,
     val location: String?,
     @SerialName("reference_art") val referenceArt: Boolean,
-    @SerialName("set_owned") val setOwned: Int? = null
+    @SerialName("set_owned") val setOwned: Int? = null,
+    @SerialName("gallery_v1") val gallery: GalleryFields? = null
+)
+
+@Serializable
+internal data class GalleryFields(
+    val types: List<String>,
+    val colors: List<String>?,
+    val rarity: String?,
+    val token: Boolean,
+    val factions: List<String>,
+    val artists: List<String>,
+    val universe: String,
+    @SerialName("set_year") val setYear: Int?,
+    @SerialName("counts_for_progress") val countsForProgress: Boolean
 )
 
 @Serializable

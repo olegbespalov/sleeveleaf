@@ -82,6 +82,10 @@ internal fun privateEndpoint(value: String): URI {
     return uri
 }
 
+internal data class VerifiedSource(val source: Source, val supportsEdits: Boolean)
+
+internal data class SyncResult(val changed: Boolean, val supportsEdits: Boolean)
+
 internal class CollectionPairingClient(
     private val connection: (SavedCollectionPairing) -> CollectionTransport = {
         PinnedCollectionConnection(privateEndpoint(it.endpoint), it.publicKeySha256)
@@ -105,12 +109,14 @@ internal class CollectionPairingClient(
         manual: String? = null,
         discover: suspend () -> List<String> = { emptyList() },
         verified: (SavedCollectionPairing) -> Unit = {}
-    ): Boolean {
+    ): SyncResult {
         val (peer, connection, observed) = reconnect(saved, manual, discover)
         if (peer.endpoint != saved.endpoint) verified(peer)
-        var source = observed
+        var source = observed.source
         val credential = saved.grant.credential
-        if (repository.confirmed.first()?.source == source) {
+        // An older desktop can serve snapshots without accepting edits. Never
+        // freeze an unsent operation until this peer advertises write support.
+        if (observed.supportsEdits && repository.confirmed.first()?.source == source) {
             while (true) {
                 val edit = repository.nextForDelivery(source) ?: break
                 val reply = connection.request(
@@ -124,7 +130,7 @@ internal class CollectionPairingClient(
                     repository.recordReply(source, reply)
                 }
                 if (reply.outcome is Outcome.Restored) {
-                    source = source(connection, saved)
+                    source = source(connection, saved).source
                     break
                 }
             }
@@ -135,7 +141,7 @@ internal class CollectionPairingClient(
         if (previous?.source == source && previous.snapshotId == manifest.snapshotId &&
             repository.markSynced(source, manifest.snapshotId)
         ) {
-            return false
+            return SyncResult(false, observed.supportsEdits)
         }
         parseSnapshot {
             repository.install(
@@ -149,7 +155,7 @@ internal class CollectionPairingClient(
                 }
             )
         }
-        return true
+        return SyncResult(true, observed.supportsEdits)
     }
 
     // Check discovery candidates only before delivery. A failed transfer must
@@ -158,8 +164,8 @@ internal class CollectionPairingClient(
         saved: SavedCollectionPairing,
         manual: String?,
         discover: suspend () -> List<String>
-    ): Triple<SavedCollectionPairing, CollectionTransport, Source> {
-        fun verify(address: String): Triple<SavedCollectionPairing, CollectionTransport, Source> {
+    ): Triple<SavedCollectionPairing, CollectionTransport, VerifiedSource> {
+        fun verify(address: String): Triple<SavedCollectionPairing, CollectionTransport, VerifiedSource> {
             val peer = SavedCollectionPairing(address, saved.publicKeySha256, saved.grant)
             val transport = connection(peer)
             return Triple(peer, transport, source(transport, peer))
@@ -194,10 +200,12 @@ internal class CollectionPairingClient(
         throw originalFailure
     }
 
-    private fun source(connection: CollectionTransport, saved: SavedCollectionPairing): Source =
-        connection.request("/collection/v1/source", credential = saved.grant.credential)
-            .decode<Source>(unauthorized = PairingProblem.REVOKED)
-            .also { it.requireSameCollection(saved.grant.source) }
+    private fun source(connection: CollectionTransport, saved: SavedCollectionPairing): VerifiedSource {
+        val reply = connection.request("/collection/v1/source", credential = saved.grant.credential)
+        val source = reply.decode<Source>(unauthorized = PairingProblem.REVOKED)
+        source.requireSameCollection(saved.grant.source)
+        return VerifiedSource(source, reply.supportsEdits)
+    }
 
     private inline fun <T> parseSnapshot(parse: () -> T): T = try {
         parse()
@@ -208,7 +216,7 @@ internal class CollectionPairingClient(
     }
 }
 
-internal class CollectionReply(val status: Int, val body: String?) {
+internal class CollectionReply(val status: Int, val body: String?, val supportsEdits: Boolean = false) {
     inline fun <reified T> decode(unauthorized: PairingProblem): T {
         requireSuccess(status, unauthorized)
         return try {
@@ -299,7 +307,7 @@ internal class PinnedCollectionConnection(private val endpoint: URI, keySha256: 
         } else {
             null
         }
-        CollectionReply(status, body)
+        CollectionReply(status, body, supportsEdits = connection.getHeaderField("Sleeveleaf-Edits") == "1")
     }
 
     override fun download(
@@ -332,6 +340,7 @@ internal class PinnedCollectionConnection(private val endpoint: URI, keySha256: 
             connection.connectTimeout = 7000
             connection.readTimeout = readTimeoutMillis
             connection.setRequestProperty("Accept", "application/json")
+            if (path == "/collection/v1/manifest") connection.setRequestProperty("Sleeveleaf-Gallery", "1")
             // Explicit negotiation keeps Android from transparently decoding a chunk.
             connection.setRequestProperty("Accept-Encoding", if (gzip) "gzip" else "identity")
             if (credential != null) connection.setRequestProperty("Authorization", "Bearer $credential")

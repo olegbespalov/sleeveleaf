@@ -4,7 +4,7 @@ use crate::{
     deep_link::DeepLink,
 };
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -232,6 +232,23 @@ pub(crate) struct OrganizedPosition {
 }
 
 impl Store {
+    pub(super) fn storage_location(
+        &self,
+        printing: &Printing,
+        language: &str,
+        finish: &str,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT location FROM storage_locations
+             WHERE (set_code,collector_key,language,finish)=(?,?,?,?)",
+                StorageKey::new(printing, language, finish).params(),
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn storage_locations(&self) -> Result<StorageLocations> {
         read_locations(&self.0)
     }

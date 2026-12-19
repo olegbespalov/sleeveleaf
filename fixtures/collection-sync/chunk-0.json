@@ -23,7 +23,29 @@
     "last_added_at": 1760000000000,
     "location": "Box A",
     "reference_art": false,
-    "set_owned": 1
+    "set_owned": 1,
+    "gallery_v1": {
+      "types": [
+        "artifact",
+        "creature"
+      ],
+      "colors": [
+        "red",
+        "blue"
+      ],
+      "rarity": "rare",
+      "token": false,
+      "factions": [
+        "Sailmakers"
+      ],
+      "artists": [
+        "R. Reed",
+        "A. Finch"
+      ],
+      "universe": "magic",
+      "set_year": 2024,
+      "counts_for_progress": true
+    }
   },
   {
     "key": {
@@ -49,7 +71,29 @@
     "last_added_at": 1760000000000,
     "location": "Binder B",
     "reference_art": false,
-    "set_owned": 1
+    "set_owned": 1,
+    "gallery_v1": {
+      "types": [
+        "artifact",
+        "creature"
+      ],
+      "colors": [
+        "red",
+        "blue"
+      ],
+      "rarity": "rare",
+      "token": false,
+      "factions": [
+        "Sailmakers"
+      ],
+      "artists": [
+        "R. Reed",
+        "A. Finch"
+      ],
+      "universe": "magic",
+      "set_year": 2024,
+      "counts_for_progress": true
+    }
   },
   {
     "key": {
@@ -75,6 +119,28 @@
     "last_added_at": 1760000000000,
     "location": "Binder C",
     "reference_art": false,
-    "set_owned": 1
+    "set_owned": 1,
+    "gallery_v1": {
+      "types": [
+        "artifact",
+        "creature"
+      ],
+      "colors": [
+        "red",
+        "blue"
+      ],
+      "rarity": "rare",
+      "token": false,
+      "factions": [
+        "Sailmakers"
+      ],
+      "artists": [
+        "R. Reed",
+        "A. Finch"
+      ],
+      "universe": "magic",
+      "set_year": 2024,
+      "counts_for_progress": true
+    }
   }
 ]

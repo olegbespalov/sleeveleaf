@@ -21,6 +21,7 @@ internal fun SQLiteDatabase.createEditQueue() {
             deliver INTEGER NOT NULL, payload TEXT NOT NULL
         )"""
     )
+    execSQL("CREATE INDEX IF NOT EXISTS collection_numbers ON collection_position(slot, set_code, sort_number)")
     execSQL("CREATE INDEX IF NOT EXISTS edit_target ON collection_edit(collection_id, printing_id, language, finish)")
     execSQL(
         """CREATE VIEW IF NOT EXISTS visible_position AS
@@ -67,7 +68,77 @@ private fun SQLiteDatabase.discard(item: PendingEdit) {
     if (!item.review) delete("collection_position", "slot = $OVERLAY AND $KEY", item.display().key.args())
 }
 
-private fun SQLiteDatabase.save(item: PendingEdit) {
+// Assign a sequence number within the write transaction, independent of clock
+// skew between devices. Retries and snapshot reconciliation keep that number.
+private fun SQLiteDatabase.nextAddition(): Long =
+    rawQuery("SELECT COALESCE(MAX(local_addition), 0) + 1 FROM collection_position WHERE slot = $OVERLAY", null)
+        .use {
+            check(it.moveToFirst())
+            it.getLong(0)
+        }
+
+private fun SQLiteDatabase.overlayPosition(item: PendingEdit): Position {
+    val row = item.display()
+    if (item.original != null || row.set == null) return row
+    // The active snapshot retains set metadata even when local removals hide every saved copy.
+    val matching = row.collectorNumber?.let { savedNumber(row.set, it) }
+    val saved = matching ?: rawQuery(
+        "SELECT payload FROM collection_position WHERE slot = $ACTIVE_SLOT AND set_code = ? LIMIT 1",
+        arrayOf(row.set)
+    ).use { cursor ->
+        if (!cursor.moveToFirst()) return row
+        Json.decodeFromString<Position>(cursor.getString(0))
+    }
+    // The set can supply its totals and year, but only an exact number can supply
+    // the universe, effective factions and eligibility shared across variants.
+    val numberFields = matching?.gallery
+    return row.copy(
+        groupId = matching?.groupId ?: row.groupId,
+        setName = saved.setName ?: row.setName,
+        setSize = saved.setSize,
+        setOwned = saved.setOwned,
+        // Keep older snapshots without per-number eligibility on their saved set total.
+        gallery = saved.gallery?.let { fields ->
+            GalleryFields(
+                types = emptyList(),
+                colors = null,
+                rarity = null,
+                token = false,
+                factions = numberFields?.factions.orEmpty(),
+                artists = emptyList(),
+                universe = numberFields?.universe ?: "unknown",
+                setYear = fields.setYear,
+                countsForProgress = numberFields?.countsForProgress == true
+            )
+        }
+    )
+}
+
+// The numeric sort key can match both 7a and 007a, so verify the exact printed number as well.
+private fun SQLiteDatabase.savedNumber(code: String, number: String): Position? = rawQuery(
+    "SELECT payload FROM collection_position WHERE slot = $ACTIVE_SLOT AND set_code = ? AND sort_number = ?",
+    arrayOf(code, number.collectorSortKey())
+).use { cursor ->
+    while (cursor.moveToNext()) {
+        val saved = Json.decodeFromString<Position>(cursor.getString(0))
+        if (saved.collectorNumber == number) return saved
+    }
+    null
+}
+
+private fun SQLiteDatabase.insertOverlay(item: PendingEdit) {
+    if (item.review || item.desired == 0) return
+    val row = overlayPosition(item).values(OVERLAY).apply { put("local_addition", item.localAddition) }
+    insertOrThrow("collection_position", null, row)
+}
+
+private fun SQLiteDatabase.save(queued: PendingEdit) {
+    val addition = if (!queued.review && queued.desired > (queued.original?.quantity ?: 0)) {
+        queued.localAddition ?: nextAddition()
+    } else {
+        null
+    }
+    val item = queued.copy(localAddition = addition)
     val position = item.display()
     val values = ContentValues().apply {
         put("id", item.edit.operationId.toString())
@@ -80,13 +151,50 @@ private fun SQLiteDatabase.save(item: PendingEdit) {
         put("payload", Json.encodeToString(item))
     }
     insertOrThrow("collection_edit", null, values)
-    if (!item.review && position.quantity > 0) insertOrThrow("collection_position", null, position.values(OVERLAY))
+    insertOverlay(item)
 }
+
+// Rebuild derived rows on upgrade without acknowledging in-flight requests
+// or changing the order in which the queue delivers them.
+internal fun SQLiteDatabase.rebuildEditOverlay() {
+    delete("collection_position", "slot = $OVERLAY", null)
+    for ((index, queued) in activeEdits().withIndex()) {
+        if (queued.review) continue
+        val current = queued.original?.key?.let { baseline(it) }
+        val item = queued.withFreshMetadata(current)
+        val indexed = if (item.localAddition == null && item.desired > (item.original?.quantity ?: 0)) {
+            item.copy(localAddition = index + 1L)
+        } else {
+            item
+        }
+        if (indexed != queued || indexed.original == null) {
+            update(
+                "collection_edit",
+                ContentValues().apply {
+                    put("language", indexed.display().key.language)
+                    put("payload", Json.encodeToString(indexed))
+                },
+                "id = ?",
+                arrayOf(item.edit.operationId.toString())
+            )
+        }
+        insertOverlay(indexed)
+    }
+}
+
+// Catalog refreshes can change the name, facets or progress without
+// changing the inventory revision. Keep the edit and its delivery state.
+private fun PendingEdit.withFreshMetadata(current: Position?): PendingEdit =
+    if (current != null && current.revision == original?.revision) copy(original = current) else this
 
 // Called only inside the snapshot publication transaction, including no-change syncs.
 internal fun SQLiteDatabase.reconcile(source: Source) {
     delete("collection_position", "slot = $OVERLAY", null)
-    val edits = activeEdits()
+    // A settled edit must not block a later addition that merged into the same desktop key.
+    // A restore still requires review, even if the previous generation sent a receipt.
+    val edits = activeEdits().filterNot {
+        it.edit.source == source && it.outcome is Outcome.Applied && it.laterQuantity == null
+    }
     delete("collection_edit", "collection_id = ?", arrayOf(source.collectionId.toString()))
     val occupied = edits.mapNotNull { it.original?.key }.toMutableSet()
     for (queued in edits) {
@@ -107,7 +215,7 @@ internal fun SQLiteDatabase.reconcile(source: Source) {
             item.review -> save(item.copy(current = current))
             !item.sent && item.original != null && item.original.revision != current?.revision ->
                 save(item.copy(outcome = Outcome.Conflict(current), current = current))
-            else -> save(item)
+            else -> save(item.withFreshMetadata(current))
         }
     }
 }
@@ -146,7 +254,9 @@ internal class CollectionEditQueue(private val database: CollectionSnapshotDatab
         require(item.edit.source == edit.source && revision == visible.revision && visible.quantity > 0)
         val next = item.withQuantity(count(visible.quantity))
         if (previous != null) discard(previous)
-        if (next != null) save(next)
+        if (next != null) {
+            save(if (next.desired > visible.quantity) next.copy(localAddition = null) else next)
+        }
     }
 
     suspend fun cancel(id: UUID) = write {

@@ -13,6 +13,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -24,7 +25,7 @@ internal const val ACTIVE_SLOT = "(SELECT slot FROM confirmed_snapshot WHERE sin
 
 /** Reuse one database helper for the app's confirmed collection. */
 internal class CollectionSnapshotDatabase(context: Context, name: String = "confirmed-collection.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 3) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 9) {
     val installs = Mutex()
     val changes = MutableStateFlow(0L)
 
@@ -65,16 +66,21 @@ internal class CollectionSnapshotDatabase(context: Context, name: String = "conf
             ) WITHOUT ROWID
             """.trimIndent()
         )
+        db.addGalleryColumns()
         db.createEditQueue()
         db.execSQL("CREATE INDEX collection_variants ON collection_position(slot, group_id, language, finish)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..2 && newVersion == 3) {
+        check(oldVersion in 1..8 && newVersion == 9) {
             "Unsupported collection database upgrade: $oldVersion to $newVersion"
         }
-        if (oldVersion == 1) db.rebuildSearchText()
-        db.createEditQueue()
+        if (oldVersion < 7) {
+            db.addGalleryColumns()
+            db.rebuildGalleryIndex()
+            db.createEditQueue()
+        }
+        db.rebuildEditOverlay()
     }
 }
 
@@ -140,26 +146,18 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         }
     }
 
-    override val galleryOptions: Flow<GalleryOptions> = read { db ->
-        db.rawQuery(
-            "SELECT DISTINCT set_code, language FROM visible_position",
-            null
-        ).use { cursor ->
-            val sets = sortedSetOf<String>()
-            val languages = sortedSetOf<String>()
-            while (cursor.moveToNext()) {
-                cursor.getString(0)?.let(sets::add)
-                languages.add(cursor.getString(1))
-            }
-            GalleryOptions(sets.toList(), languages.toList())
-        }
-    }
+    override val galleryOptions = read { it.summarize(null) }
+
+    override fun albumOptions(code: String) = read { it.summarize(code) }
+
+    override fun pagedGallery(query: GalleryQuery, limits: Flow<Int>) =
+        galleryWindow(database.changes, limits) { offset, limit -> gallery(query, offset, limit).first() }
 
     override fun gallery(query: GalleryQuery, offset: Int, limit: Int): Flow<List<GalleryRow>> {
         require(offset >= 0 && limit > 0)
         val filters = mutableListOf<String>()
         val args = mutableListOf<String>()
-        query.set?.let {
+        (query.album ?: query.set)?.let {
             filters.add("set_code = ?")
             args.add(it.lowercase())
         }
@@ -170,31 +168,57 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         if (query.foilsOnly) {
             filters.add("finish IN ('FOIL', 'ETCHED')")
         }
+        // A facet match selects the tile. Its quantity, dates and edit targets
+        // still cover all positions of that exact language and finish.
+        val groupFilters = mutableListOf<String>()
+        if (query.filters.isNotEmpty()) {
+            val facets = query.filters.entries.joinToString(" AND ") { (facet, value) ->
+                args.add(facetKey(facet, value))
+                "instr(facets, ?) > 0"
+            }
+            groupFilters.add("MAX($facets) = 1")
+        }
         val search = foldSearchText(query.search.trim())
-        val matchingGroups = if (search.isEmpty()) {
-            ""
-        } else {
+        if (search.isNotEmpty()) {
             args.add(search)
-            "HAVING MAX(instr(search_text, ?)) > 0"
+            groupFilters.add("MAX(instr(search_text, ?)) > 0")
         }
         args.add(limit.toString())
         args.add(offset.toString())
+        // Apply the same deterministic order to both the page and its expanded positions.
+        val sort = when (query.order) {
+            CardOrder.NAME, CardOrder.YEAR_ASC, CardOrder.YEAR_DESC, CardOrder.MOST, CardOrder.FEWEST ->
+                if (query.album == null) query.order.sql + ", " + CardOrder.RECENT.sql else query.order.sql
+            else -> query.order.sql
+        }
+        val order = sort + ", album, number IS NULL, number, group_id, " +
+            "CASE finish WHEN 'NONFOIL' THEN 0 WHEN 'FOIL' THEN 1 ELSE 2 END, language"
+        // Only name and year need the representative before applying the page limit.
+        val page = when (query.order) {
+            CardOrder.NAME, CardOrder.YEAR_ASC, CardOrder.YEAR_DESC ->
+                """
+                SELECT grouped.*, representative.sort_name AS name, representative.release_year AS year
+                FROM grouped JOIN visible_position AS representative USING (group_id, language, finish, display_key)
+                """
+            else -> "SELECT * FROM grouped"
+        }
         val sql = """
-            WITH page AS (
-                SELECT group_id, language, finish, MIN(sort_name) AS name
+            WITH grouped AS (
+                SELECT group_id, language, finish, MIN(display_key) AS display_key,
+                    MIN(set_code) AS album, MIN(sort_number) AS number, MAX(added_at) AS added,
+                    MAX(local_addition) AS local_order, SUM(quantity) AS copies
                 FROM visible_position
                 ${if (filters.isEmpty()) "" else "WHERE " + filters.joinToString(" AND ")}
                 GROUP BY group_id, language, finish
-                $matchingGroups
-                ORDER BY name, group_id, language, finish
+                ${if (groupFilters.isEmpty()) "" else "HAVING " + groupFilters.joinToString(" AND ")}
+            ), page AS (
+                $page
+                ORDER BY $order
                 LIMIT ? OFFSET ?
             )
             SELECT position.payload
-            FROM page JOIN visible_position AS position
-                ON position.group_id = page.group_id
-                AND position.language = page.language
-                AND position.finish = page.finish
-            ORDER BY page.name, page.group_id, page.language, page.finish, position.printing_id
+            FROM page JOIN visible_position AS position USING (group_id, language, finish)
+            ORDER BY $order, position.display_key
         """.trimIndent()
         return read { db ->
             db.positions(sql, args.toTypedArray()).groupBy(Position::variant).map { (variant, positions) ->
@@ -208,7 +232,7 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
             """
             SELECT payload FROM visible_position
             WHERE group_id = ? AND language = ? AND finish = ?
-            ORDER BY printing_id
+            ORDER BY display_key
             """.trimIndent(),
             arrayOf(variant.groupId, variant.language, variant.finish.name)
         )
@@ -313,15 +337,42 @@ private fun SQLiteDatabase.positions(sql: String, args: Array<String>): List<Pos
 
 private fun Position.variant() = Variant(groupId, key.language, key.finish)
 
-private fun SQLiteDatabase.rebuildSearchText() {
+private fun SQLiteDatabase.summarize(code: String?): GalleryOptions {
+    val where = if (code == null) "" else " WHERE set_code = ?"
+    return rawQuery("SELECT payload FROM visible_position$where", code?.let { arrayOf(it) }).use { cursor ->
+        sequence {
+            while (cursor.moveToNext()) yield(Json.decodeFromString<Position>(cursor.getString(0)))
+        }.summarize()
+    }
+}
+
+private fun SQLiteDatabase.addGalleryColumns() {
+    val columns = rawQuery("PRAGMA table_info(collection_position)", null).use { cursor ->
+        buildSet { while (cursor.moveToNext()) add(cursor.getString(1)) }
+    }
+    for (column in listOf(
+        "display_key TEXT",
+        "sort_number TEXT",
+        "release_year INTEGER",
+        "added_at INTEGER",
+        "local_addition INTEGER",
+        "quantity INTEGER",
+        "facets TEXT"
+    )) {
+        if (column.substringBefore(' ') !in columns) execSQL("ALTER TABLE collection_position ADD COLUMN $column")
+    }
+}
+
+private fun SQLiteDatabase.rebuildGalleryIndex() {
     var after: Array<String>? = null
     while (true) {
-        val boundary = if (after == null) "" else "WHERE (slot, printing_id, language, finish) > (?, ?, ?, ?)"
+        val boundary = if (after == null) "" else "AND (slot, printing_id, language, finish) > (?, ?, ?, ?)"
+        // The edit queue rebuilds the overlay separately. Only reindex the confirmed snapshot here.
         // Close each read cursor before updating its page inside the upgrade transaction.
         val page = rawQuery(
             """
-            SELECT slot, payload FROM collection_position
-            $boundary
+            SELECT slot, printing_id, language, finish, payload FROM collection_position
+            WHERE slot = $ACTIVE_SLOT $boundary
             ORDER BY slot, printing_id, language, finish
             LIMIT 64
             """.trimIndent(),
@@ -329,18 +380,17 @@ private fun SQLiteDatabase.rebuildSearchText() {
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
-                    val position = Json.decodeFromString<Position>(cursor.getString(1))
-                    val key = position.key
-                    val rowKey = arrayOf(cursor.getString(0), key.printingId, key.language, key.finish.name)
-                    add(rowKey to position.searchText())
+                    val position = Json.decodeFromString<Position>(cursor.getString(4))
+                    val rowKey = Array(4) { cursor.getString(it) }
+                    add(rowKey to position.indexValues())
                 }
             }
         }
         if (page.isEmpty()) return
-        for ((key, text) in page) {
+        for ((key, values) in page) {
             update(
                 "collection_position",
-                ContentValues().apply { put("search_text", text) },
+                values,
                 "slot = ? AND printing_id = ? AND language = ? AND finish = ?",
                 key
             )
@@ -356,14 +406,42 @@ private fun Position.searchText(): String {
     return foldSearchText(fields.joinToString("\u001f"))
 }
 
-internal fun Position.values(slot: Int) = ContentValues().apply {
+internal fun String.collectorSortKey(): String {
+    val digits = takeWhile { it in '0'..'9' }
+    val prefix = digits.toUIntOrNull()?.toString()?.padStart(10, '0')
+    return (if (prefix == null) "0" else "1$prefix") + drop(digits.length)
+}
+
+private fun Position.indexValues() = ContentValues().apply {
+    // MIN selects the same first position as the detail view, even on SQLite before window functions.
+    val priority = when {
+        referenceArt -> 2
+        key.printingId.startsWith("pending:") -> 1
+        else -> 0
+    }
+    put("display_key", "$priority${key.printingId}")
+    put("sort_name", (printedName ?: name).lowercase())
+    put("search_text", searchText())
+    put("sort_number", collectorNumber?.collectorSortKey())
+    put("release_year", releaseYear)
+    put("added_at", lastAddedAt)
+    put("quantity", quantity)
+    put(
+        "facets",
+        buildString {
+            for ((facet, labels) in facets()) {
+                for (label in labels) append(facetKey(facet, label))
+            }
+        }
+    )
+}
+
+internal fun Position.values(slot: Int) = indexValues().apply {
     put("slot", slot)
     put("printing_id", key.printingId)
     put("language", key.language)
     put("finish", key.finish.name)
     put("group_id", groupId)
     put("set_code", set?.lowercase())
-    put("sort_name", name.lowercase())
-    put("search_text", searchText())
     put("payload", Json.encodeToString(this@values))
 }

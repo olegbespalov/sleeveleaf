@@ -127,6 +127,7 @@
     <string name="collection_copies">Копий · %1$d</string>
     <string name="collection_variant">%1$s · %2$s · Копий %3$d</string>
     <string name="edit_pending">Ожидают отправки · %1$d</string>
+    <string name="edit_read_only">Эта версия на компьютере поддерживает только загрузку коллекции. Обновите Sleeveleaf на компьютере, чтобы отправить сохранённые изменения.</string>
     <string name="edit_remaining">Часть изменений нужно проверить или синхронизировать ещё раз.</string>
     <string name="edit_failed">Не удалось сохранить изменение. Проверьте текущее количество и повторите попытку.</string>
     <string name="edit_name">Название карты</string>

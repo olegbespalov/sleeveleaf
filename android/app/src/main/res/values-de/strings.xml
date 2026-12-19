@@ -125,6 +125,7 @@
     <string name="collection_copies">Anzahl · %1$d</string>
     <string name="collection_variant">%1$s · %2$s · Anzahl %3$d</string>
     <string name="edit_pending">Ausstehende Änderungen · %1$d</string>
+    <string name="edit_read_only">Diese Desktopversion unterstützt nur Downloads. Aktualisiere Sleeveleaf auf dem Computer, um deine gespeicherten Änderungen zu senden.</string>
     <string name="edit_remaining">Einige Änderungen musst du noch prüfen oder erneut synchronisieren.</string>
     <string name="edit_failed">Die Änderung konnte nicht gespeichert werden. Prüfe die aktuelle Anzahl und versuche es erneut.</string>
     <string name="edit_name">Kartenname</string>

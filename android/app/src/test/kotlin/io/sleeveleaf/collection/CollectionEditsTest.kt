@@ -58,6 +58,27 @@ class CollectionEditsTest {
         item.validateReply(applied)
     }
 
+    @Test fun manualLanguageUsesDesktopNormalizationWithoutChangingTheRequest() {
+        val card = ManualCard("Bell", "  ＥＮ  ΟΣ  ", Finish.FOIL, 1)
+        val queued = PendingEdit(Edit(source, UUID.randomUUID(), Change.Add(card)), null)
+        assertEquals("en  οσ", queued.display().key.language)
+        assertEquals(Change.Add(card), queued.edit.change)
+    }
+
+    @Test fun numberedAdditionsShareOnlyTheirGalleryGroup() {
+        val card = ManualCard("Bell", "en", Finish.NONFOIL, 1, set = "GRD", collectorNumber = "7a")
+        fun local(value: ManualCard) = PendingEdit(Edit(source, UUID.randomUUID(), Change.Add(value)), null).display()
+        val first = local(card)
+        val second = local(card.copy(set = "grd"))
+        assertEquals(first.groupId, second.groupId)
+        assertNotEquals(first.key, second.key)
+        assertNotEquals(first.groupId, local(card.copy(collectorNumber = "7")).groupId)
+        assertNotEquals(first.groupId, local(card.copy(set = "abc")).groupId)
+        for (incomplete in listOf(card.copy(set = null), card.copy(collectorNumber = null))) {
+            assertNotEquals(local(incomplete).groupId, local(incomplete).groupId)
+        }
+    }
+
     @Test fun manualEntryAllowsUnknownFieldsAndRejectsInvalidCountsAndInternalNumbers() {
         val card = ManualCard("Bell", "Ancient Greek", Finish.ETCHED, 1)
         assertTrue(card.valid())

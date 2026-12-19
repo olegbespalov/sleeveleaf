@@ -207,10 +207,13 @@ shows the last successful transfer. An unchanged collection skips the card
 download. If a transfer is interrupted, tap **Sync now** to retry. The phone
 keeps the previous collection until a complete snapshot has been validated.
 
-Open **Collection** to browse the saved variants offline. Search by card
-name, collector number, or storage location and combine it with set,
-language, and foil filters. Open a row for its copy count and printing
-details. The **Scanner** still has its own draft and receiver.
+Open **Collection** to browse the saved variants offline. Combine search
+with summary shortcuts and filters. **Sets** opens the same gallery scoped
+to one album. The Android collection database upgrades its local search
+and sort index on open, including the pending edits. A sync with a desktop
+that supports the [gallery extension](collection-sync.md#offline-gallery-extension)
+fills in the extra display fields. The **Scanner** keeps its own draft and
+receiver.
 
 After restarting the desktop, turn on sharing again. Android
 encrypts its per-device credential with Android Keystore and stores the
@@ -238,6 +241,11 @@ open an upgraded database. The upgrade keeps existing quantities, dates,
 deck links and Activity intact. Undo restores the previous Activity revision
 and gives the position a fresh sync revision so an offline edit can detect
 the change.
+
+Schema 9 indexes printing IDs by set for Android conflict replies. The
+upgrade builds this index from saved catalogs. A restore rebuilds it
+from the incoming catalogs. Desktop builds supporting only schema 8 or
+earlier cannot open the upgraded database.
 
 The [collection sync protocol](collection-sync.md) uses these values to
 identify stale edits. Backup format 2 stays unchanged. Restoring a backup

@@ -46,6 +46,32 @@ pub(super) fn initialize(tx: &Transaction<'_>) -> Result<()> {
             WHERE printing_id=OLD.printing_id AND language=OLD.language AND finish=OLD.finish;
          END;",
     )?;
+    // Derived only from the canonical catalogs. The insert trigger also
+    // rebuilds the lookup during restore without changing the backup format.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_printings(
+            code TEXT NOT NULL REFERENCES set_catalogs(code) ON DELETE CASCADE,
+            printing_id TEXT NOT NULL,
+            PRIMARY KEY(code,printing_id)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS sync_printing_ids ON sync_printings(printing_id);
+         CREATE TRIGGER IF NOT EXISTS sync_catalog_insert AFTER INSERT ON set_catalogs
+         WHEN json_valid(NEW.body)
+         BEGIN
+            INSERT OR IGNORE INTO sync_printings
+            SELECT NEW.code, value ->> '$.id' FROM json_each(NEW.body, '$.printings');
+         END;
+         CREATE TRIGGER IF NOT EXISTS sync_catalog_update AFTER UPDATE OF body ON set_catalogs
+         BEGIN
+            DELETE FROM sync_printings WHERE code=OLD.code;
+            INSERT OR IGNORE INTO sync_printings
+            SELECT NEW.code, value ->> '$.id'
+            FROM json_each(CASE WHEN json_valid(NEW.body) THEN NEW.body END, '$.printings');
+         END;
+         INSERT OR IGNORE INTO sync_printings
+         SELECT s.code, p.value ->> '$.id' FROM set_catalogs s,
+            json_each(CASE WHEN json_valid(s.body) THEN s.body END, '$.printings') p;",
+    )?;
     tx.execute(
         "INSERT INTO sync_source VALUES(1,?,?) ON CONFLICT(singleton) DO NOTHING",
         params![Uuid::new_v4().to_string(), Uuid::new_v4().to_string()],

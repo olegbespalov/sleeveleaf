@@ -1,6 +1,7 @@
 package io.sleeveleaf.collection
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
 import android.widget.Toast
@@ -8,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.zxing.ReaderException
 import io.sleeveleaf.scanner.R
+import io.sleeveleaf.scanner.UiLocalization
 import io.sleeveleaf.scanner.readPairing
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -18,6 +20,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal fun editFailureMessage(context: Context): String =
+    UiLocalization.localizedContext(context).getString(R.string.edit_failed)
 
 internal data class CollectionPairingScreen(
     val busy: Boolean = false,
@@ -85,7 +90,8 @@ internal class CollectionPairingModel(app: Application, val repository: Collecti
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                Toast.makeText(getApplication(), R.string.edit_failed, Toast.LENGTH_LONG).show()
+                val app = getApplication<Application>()
+                Toast.makeText(app, editFailureMessage(app), Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -124,7 +130,7 @@ internal class CollectionPairingModel(app: Application, val repository: Collecti
         val saved = pairing ?: return
         run(R.string.collection_syncing, R.string.collection_data_error) {
             downloads?.cancel()
-            val changed = withContext(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 client.sync(
                     saved,
                     repository,
@@ -137,9 +143,11 @@ internal class CollectionPairingModel(app: Application, val repository: Collecti
                 )
             }
             fetchArtwork(pairing ?: saved)
+            val pending = repository.pending.first()
             when {
-                repository.pending.first().isNotEmpty() -> R.string.edit_remaining
-                changed -> R.string.collection_synced
+                !result.supportsEdits && pending.any { it.outcome == null } -> R.string.edit_read_only
+                pending.isNotEmpty() -> R.string.edit_remaining
+                result.changed -> R.string.collection_synced
                 else -> R.string.collection_unchanged
             }
         }

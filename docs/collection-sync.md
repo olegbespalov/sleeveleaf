@@ -61,7 +61,12 @@ collection request after pairing. Bind the credential to the collection.
 Scanner and collection credentials are never interchangeable.
 Use `GET /collection/v1/source` to validate a saved credential and read the
 current collection ID and generation before syncing. The reply uses the
-same message envelope as pairing.
+same message envelope as pairing. An authenticated response with the
+`Sleeveleaf-Edits: 1` header advertises support for the v1 edit endpoint.
+Check it on every sync before freezing any edit. Without it, pull the
+snapshot and keep unsent changes editable and cancellable. Never unfreeze
+a request that might already have reached the desktop.
+
 Try the last private address first. On an unreachable host or failed TLS
 handshake, use Android NSD to find `_sleeveleaf._tcp.local.` services.
 The desktop announces a random session name and the actual listener port
@@ -122,6 +127,7 @@ Do not replay edits from another collection or a prior generation.
 | `name`, `printed_name`, `search_names` | Display name, optional localized name and searchable aliases. Aliases never create inventory positions. |
 | `release_year`, `last_added_at`, `location` | Nullable printing year, UTC Unix milliseconds and storage location. |
 | `reference_art` | True when the representative printing uses a different language from the copy. |
+| `gallery_v1` | Optional display fields negotiated when requesting the manifest. |
 
 When a legacy position is missing its cached printing, use its printing ID
 as the display name and leave unknown metadata empty. Keep the exact key and
@@ -132,6 +138,37 @@ manual cards.
 Emit explicit nulls for unknown position fields. Keep bytes for images,
 unowned catalogs, private notes and scanner photos out of the snapshot.
 Transfer previews independently after publishing the snapshot.
+
+### Offline gallery extension
+
+Android sends `Sleeveleaf-Gallery: 1` with the manifest request. The desktop
+includes `gallery_v1` in each position with cached printing data. Requests
+without this header, edit conflict replies and the scanner keep their
+original formats. The snapshot digest covers the new fields. An older
+desktop can ignore the header and Android can still import the collection.
+
+The extension uses the desktop's snake_case type, rarity, color and
+franchise keys. It contains the following fields.
+
+- `types` lists all card types. `token` selects the token bucket and
+  suppresses `rarity`. Both tokens and other cards keep their types.
+- `colors` contains actual colors. An empty array means colorless and
+  null means unknown. A multicolor card matches each of its colors but
+  counts only once in the multicolor total.
+- `factions` includes the effective labels after local overrides.
+  `artists` includes credits from all faces.
+- `universe` is `magic`, `unknown` or an individual franchise key.
+  The desktop classifies each printing so one set can span several worlds.
+- `set_year` is the nullable year of the set. `counts_for_progress`
+  marks numbers eligible for the desktop's set total. Android counts
+  distinct eligible numbers before gallery filters. A manual addition
+  can reuse eligibility for the exact set and collector number in the
+  confirmed snapshot, even after removing the last saved copy locally.
+  A different language or finish does not change eligibility.
+  For older snapshots, use the saved `set_owned` or omit the percentage if
+  unavailable. With no set size, count each distinct owned number and
+  each unnumbered group once across languages and finishes.
+  No checklist is transferred.
 
 ### Optional offline previews
 
@@ -168,7 +205,9 @@ request and reply examples. Each request carries the source, a fresh
 Check authorization, collection and generation first. Within that scope
 look up the operation receipt **before** checking the revision. Compare
 the original typed request, independent of JSON formatting. Commit the
-write and receipt together. Echo the operation ID in every reply.
+write and receipt together. Save conflicts and rejections in the same
+scope too. A retry returns the original outcome even if inventory has
+changed since then. Echo the operation ID in every reply.
 
 | Example | Outcome |
 | --- | --- |
@@ -183,7 +222,8 @@ write and receipt together. Echo the operation ID in every reply.
 Reject wrong collections and invalid edits with stable reason codes.
 Keep unrelated changes moving. Retry an unconfirmed delivery with the
 same ID and payload. A reviewed replacement gets a new ID and current
-revision. Fetch a fresh manifest after writes.
+revision. Fetch a fresh manifest after writes. Use the refreshed snapshot
+for conflict review because the original reply may describe an older state.
 
 ## Android repository
 
@@ -197,12 +237,42 @@ staged rows on the next import.
 Gallery queries page by group, language and finish. A case-insensitive
 substring can match a name, alias, collector number or location. A matching
 gallery row returns all of its exact positions, and details can look up
-either the group or a single inventory key.
+either the group or a single inventory key. Apply combined metadata filters
+to the same position, then sort and page using the entire matching variant.
+The gallery and details use the same position for the title and artwork,
+preferring an exact language match. Name and year sorting use that position.
+Quantities and the latest addition date still cover all copies in the tile.
+When names, years or quantities tie, Collection keeps the most recently
+added variant first, even with a set filter. An album keeps collector
+number order for ties.
+Scrolling keeps the loaded rows and reads the next page by offset. A local
+edit or a new snapshot refreshes the loaded range in one query.
 
 The edit queue lives in the same private database, separate from the two
 snapshot slots and the scanner outbox. Gallery queries overlay local changes
 before filtering and paging. The Sync tab keeps pending removals visible.
 Only the active collection’s edits are displayed or eligible for delivery.
+Local additions and quantity increases sort after dated copies in chronological
+order and first in **Recently added**. A local sequence preserves their order
+across restarts and retries. The desktop supplies the confirmed dates after sync.
+
+Manual additions with a known set and collector number share a tile with
+copies in the same language and finish. For grouping and filtering, Android
+trims the language label, applies Unicode NFKC and lowercases it as on desktop.
+The original request stays intact for retries. The active snapshot supplies
+the set name, year and size even if local edits hide the last confirmed copy.
+An exact match on set and collector number also preserves the universe and
+effective factions across languages and finishes. A new number inherits
+neither field and needs desktop confirmation to count toward completion.
+Snapshots without `gallery_v1` keep their saved set progress until the next sync.
+Each addition keeps its temporary edit key, so cancelling it leaves the
+other copies intact. Without a set or number, each addition stays separate
+until the desktop resolves it.
+
+When a snapshot refreshes a printing without changing the position's
+revision, the phone displays the new metadata with the pending quantity.
+This keeps search, filters and completion current without changing the
+operation ID or the request awaiting delivery.
 
 Before sending, repeated edits collapse to one desired quantity. After the
 first send, the original request is immutable. A further change stores a
@@ -213,9 +283,10 @@ when the snapshot ID is unchanged.
 
 A later change gets a new operation ID and the revision returned by the
 receipt. If a manual addition merged with existing copies, its follow-up
-adjusts only the number added on the phone. A newer revision or a restored
+adjusts only the number added on the phone. An earlier settled edit to the
+same position does not block this adjustment. A newer revision or a restored
 generation requires review. A missing position cannot be recreated through
-quantity controls. The desktop stores accepted receipts locally and clears
+quantity controls. The desktop stores operation receipts locally and clears
 them when rotating the generation on restore.
 
 Run `cargo test --locked --test collection_sync` from the repository root

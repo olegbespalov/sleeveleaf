@@ -1,5 +1,6 @@
 package io.sleeveleaf.collection
 
+import android.content.res.Configuration
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
@@ -12,6 +13,7 @@ import io.sleeveleaf.scanner.MainActivity
 import io.sleeveleaf.scanner.R
 import io.sleeveleaf.scanner.UiLanguage
 import io.sleeveleaf.scanner.UiLocalization
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -20,6 +22,31 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class CollectionNavigationDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun albumPercentReservesZeroAndOneHundredForEmptyAndFullSets() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val english = UiLocalization.localizedContext(context, UiLanguage.English).resources
+        assertEquals("0%", english.albumPercent(0, 3000))
+        assertEquals("<0.1%", english.albumPercent(1, 3000))
+        assertEquals("0.1%", english.albumPercent(1, 2000))
+        assertEquals("99.9%", english.albumPercent(999, 1000))
+        assertEquals(">99.9%", english.albumPercent(2999, 3000))
+        assertEquals("100%", english.albumPercent(3000, 3000))
+        for (language in listOf(UiLanguage.German, UiLanguage.Russian)) {
+            val resources = UiLocalization.localizedContext(context, language).resources
+            assertEquals("<0,1 %", resources.albumPercent(1, 3000))
+            assertEquals("12,5 %", resources.albumPercent(1, 8))
+            assertEquals(">99,9 %", resources.albumPercent(2999, 3000))
+        }
+    }
+
+    @Test fun editFailureUsesTheInterfaceLanguageOnAGermanSystem() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val configuration = Configuration(context.resources.configuration).apply { setLocale(Locale.GERMAN) }
+        val system = context.createConfigurationContext(configuration)
+        val expected = compose.activity.getString(R.string.edit_failed)
+        assertEquals(expected, editFailureMessage(system))
+    }
 
     @Test fun tabsExposeAccessibleSelectionAndStartInCollection() {
         val collection = compose.activity.getString(R.string.collection_tab)

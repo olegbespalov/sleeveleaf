@@ -1,8 +1,9 @@
 //! Collection sync wire types. The scanner's v1 index remains independent.
 //! See docs/collection-sync.md for transport, retry and restore semantics.
 
-use crate::catalog::{ManualCard, ManualFinish};
+use crate::catalog::{CardColor, CardType, ManualCard, ManualFinish, Rarity};
 use crate::store::MAX_QUANTITY;
+use crate::universe::Universe;
 use anyhow::{Result, ensure};
 use flate2::{Compression, write::GzEncoder};
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
@@ -105,6 +106,22 @@ pub struct Position {
     pub last_added_at: Option<i64>,
     pub location: Option<String>,
     pub reference_art: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gallery_v1: Option<GalleryFields>,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct GalleryFields {
+    pub types: Vec<CardType>,
+    pub colors: Option<Vec<CardColor>>,
+    pub rarity: Option<Rarity>,
+    pub token: bool,
+    pub factions: Vec<String>,
+    pub artists: Vec<String>,
+    pub universe: Universe,
+    pub set_year: Option<u16>,
+    pub counts_for_progress: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

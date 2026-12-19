@@ -591,6 +591,16 @@ impl Store {
         Ok(sets)
     }
 
+    fn set_numbers_for(&self, code: &str) -> Result<Option<HashSet<String>>> {
+        let body: Option<String> = self
+            .0
+            .query_row("SELECT body FROM set_numbers WHERE code=?", [code], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(body.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
     pub fn set_numbers(&self) -> Result<HashMap<String, HashSet<String>>> {
         let mut query = self.0.prepare("SELECT code, body FROM set_numbers")?;
         let mut rows = query.query([])?;
@@ -1326,18 +1336,10 @@ impl Store {
         if cached_version == Some(version) {
             let (catalogs, inventory) = self.read_snapshot(|db| {
                 let catalogs = match changed_set {
-                    Some(code) => {
-                        let numbers: Option<String> = db
-                            .0
-                            .query_row("SELECT body FROM set_numbers WHERE code=?", [code], |row| {
-                                row.get(0)
-                            })
-                            .optional()?;
-                        DesktopCatalogs::Updated {
-                            set: db.set_catalog(code)?.context("updated set is missing")?,
-                            numbers: numbers.as_deref().map(serde_json::from_str).transpose()?,
-                        }
-                    }
+                    Some(code) => DesktopCatalogs::Updated {
+                        set: db.set_catalog(code)?.context("updated set is missing")?,
+                        numbers: db.set_numbers_for(code)?,
+                    },
                     None => DesktopCatalogs::Unchanged,
                 };
                 Ok((catalogs, db.read_desktop_inventory()?))

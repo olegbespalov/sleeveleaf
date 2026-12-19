@@ -490,17 +490,18 @@ async fn pair(
 async fn source(
     State(shared): State<Arc<Shared>>,
     headers: HeaderMap,
-) -> Result<Json<Message<Source>>, StatusCode> {
+) -> Result<Response, StatusCode> {
     let source = authorized_read(shared, &headers, |_, source| Ok(source)).await?;
-    Ok(Json(Message::new(source)))
+    Ok(([("Sleeveleaf-Edits", "1")], Json(Message::new(source))).into_response())
 }
 
 async fn manifest(
     State(shared): State<Arc<Shared>>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    let snapshot = authorized_read(shared.clone(), &headers, |db, _| {
-        db.prepare_collection_snapshot()
+    let gallery = headers.get("Sleeveleaf-Gallery").is_some_and(|v| v == "1");
+    let snapshot = authorized_read(shared.clone(), &headers, move |db, _| {
+        db.prepare_sync_snapshot(gallery)
     })
     .await?;
     // Recheck because preparation may overlap with revocation or a restore.

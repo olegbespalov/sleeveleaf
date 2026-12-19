@@ -72,6 +72,32 @@ fn source_request(server: &Server, client: &Client, token: &str) -> reqwest::Req
 }
 
 #[tokio::test]
+async fn authenticated_source_advertises_edit_support_without_changing_the_v1_body() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("collection.sqlite3");
+    Store::open(&db)?;
+    let (server, cert, _) = listen(&db, PAIRING_LIFETIME)?;
+    let client = client(&cert)?;
+    let paired = approve(&server, &client, "Phone").await?;
+    let response = source_request(&server, &client, &paired.credential)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        response
+            .headers()
+            .get("Sleeveleaf-Edits")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    assert_eq!(
+        response.json::<Message<Source>>().await?.body,
+        paired.source
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn pairing_waits_for_consent_and_the_code_is_consumed_on_first_use() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db = temp.path().join("collection.sqlite3");

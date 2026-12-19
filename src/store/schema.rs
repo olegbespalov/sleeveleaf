@@ -2,7 +2,7 @@ use crate::{catalog::Catalog, decks};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 
 pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
     if is_current(connection)? {

@@ -1,5 +1,6 @@
 package io.sleeveleaf.collection
 
+import java.text.Normalizer
 import java.util.UUID
 
 internal const val MAX_QUANTITY = 1_000_000
@@ -18,21 +19,38 @@ internal val PendingEdit.review: Boolean get() = outcome != null && outcome !is 
 internal fun Position.changeTo(count: Int): Change =
     if (count == 0) Change.Remove(key, revision) else Change.SetQuantity(key, revision, count)
 
+// Match catalog::language_key, including context-independent lowercasing of Greek sigma.
+private fun String.languageKey(): String {
+    val normalized = Normalizer.normalize(trim(), Normalizer.Form.NFKC)
+    return buildString {
+        var index = 0
+        while (index < normalized.length) {
+            val next = index + Character.charCount(normalized.codePointAt(index))
+            append(normalized.substring(index, next).lowercase())
+            index = next
+        }
+    }
+}
+
 internal fun PendingEdit.display(): Position {
     original?.let { return it.copy(quantity = desired) }
     val card = (edit.change as Change.Add).card
     val temporary = "pending:${edit.operationId}"
+    val code = card.set?.lowercase()
+    val number = card.collectorNumber
+    // Keep an independent edit key even when multiple additions share a tile.
+    val group = if (code != null && number != null) "set:${code.length}:$code$number" else temporary
     return Position(
-        key = PositionKey(temporary, card.language, card.finish),
+        key = PositionKey(temporary, card.language.languageKey(), card.finish),
         revision = temporary,
-        groupId = temporary,
+        groupId = group,
         quantity = desired,
         name = card.name,
         printedName = null,
         searchNames = listOf(card.name),
-        set = card.set,
+        set = code,
         setName = card.setName,
-        collectorNumber = card.collectorNumber,
+        collectorNumber = number,
         setSize = null,
         releaseYear = null,
         lastAddedAt = null,
@@ -91,7 +109,11 @@ internal fun PendingEdit.afterReceipt(result: Outcome.Applied, confirmed: Positi
         revision = requireNotNull(result.revision),
         quantity = result.quantity
     )
-    val next = PendingEdit(Edit(edit.source, UUID.randomUUID(), base.changeTo(total)), base)
+    val next = PendingEdit(
+        Edit(edit.source, UUID.randomUUID(), base.changeTo(total)),
+        base,
+        localAddition = localAddition
+    )
     return when {
         total > MAX_QUANTITY -> next.copy(outcome = Outcome.Rejected(Rejection.INVALID_EDIT), current = confirmed)
         confirmed?.revision != result.revision -> next.copy(outcome = Outcome.Conflict(confirmed), current = confirmed)

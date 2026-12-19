@@ -49,13 +49,311 @@ class CollectionEditsDeviceTest {
 
     private fun edit(change: Change) = Edit(source, UUID.randomUUID(), change)
 
-    private suspend fun sync(origin: Source = source) {
+    private suspend fun sync(origin: Source = source): SyncResult {
         val pairing = SavedCollectionPairing(
             "https://192.168.10.2:8766",
             "a".repeat(64),
             Paired(UUID.randomUUID(), "b".repeat(64), origin)
         )
-        client.sync(pairing, repository)
+        return client.sync(pairing, repository)
+    }
+
+    @Test fun manualCopiesJoinAnOwnedTileButCanBeEditedAndCancelledSeparately() = runBlocking {
+        desktop.publish(cards)
+        sync()
+        val card = ManualCard("Paper Sail", "de", Finish.FOIL, 2, set = "GRD", collectorNumber = "7a")
+        val first = edit(Change.Add(card))
+        val second = edit(Change.Add(card.copy(quantity = 1)))
+        repository.enqueue(first)
+        repository.enqueue(second)
+        reopen()
+
+        val query = GalleryQuery(set = "grd", order = CardOrder.MOST)
+        val tiles = repository.gallery(query, 0, 10).first()
+        assertEquals(3, tiles.size)
+        val combined = tiles.first()
+        assertEquals(Variant(foil.groupId, "de", Finish.FOIL), combined.variant)
+        assertEquals(4, combined.positions.sumOf { it.quantity })
+        assertEquals(3, combined.positions.map { it.key }.distinct().size)
+        assertEquals(combined, repository.details(combined.variant).first())
+        val pending = combined.positions.single { it.quantity == 2 }
+        repository.adjust(source, pending, 1)
+        repository.cancelUnsent(second.operationId)
+        val remaining = checkNotNull(repository.details(combined.variant).first())
+        assertEquals(4, remaining.positions.sumOf { it.quantity })
+        assertEquals(foil, repository.position(foil.key).first())
+        repository.cancelUnsent(first.operationId)
+        assertEquals(listOf(foil), repository.details(combined.variant).first()?.positions)
+    }
+
+    @Test fun normalizedManualLanguageSharesCountsFiltersAndEditsAfterUpgrade() = runBlocking {
+        desktop.publish(listOf(english))
+        sync()
+        val card = ManualCard("Sail", "ＥＮ", Finish.NONFOIL, 1, "grd", collectorNumber = "7a")
+        val add = edit(Change.Add(card))
+        repository.enqueue(add)
+        assertEquals(add, repository.nextForDelivery(source))
+        val query = GalleryQuery(language = "en")
+        assertEquals(2, repository.gallery(query, 0, 10).first().single().positions.size)
+        val queued = repository.pending.first().single().display()
+        val old = queued.copy(key = queued.key.copy(language = card.language))
+        db.writableDatabase.apply {
+            execSQL("UPDATE collection_edit SET language = ?", arrayOf(card.language))
+            execSQL(
+                "UPDATE collection_position SET language = ?, payload = ? WHERE slot = 2",
+                arrayOf(card.language, Json.encodeToString(old))
+            )
+            version = 6
+        }
+        reopen()
+        val summary = repository.galleryOptions.first()
+        assertEquals(listOf("en"), summary.languages)
+        assertEquals(mapOf("en" to 3L), summary.counts[Facet.LANGUAGE])
+        val combined = repository.gallery(query, 0, 10).first().single()
+        val local = combined.positions.single { it.key != english.key }
+        repository.adjust(source, local, 1)
+        assertEquals(2, repository.position(local.key).first()?.quantity)
+        assertEquals(add, repository.nextForDelivery(source))
+    }
+
+    @Test fun manualReplacementKeepsSetMetadataWithoutInheritingCardPropertiesOrProgress() = runBlocking {
+        desktop.publish(listOf(english))
+        sync()
+        val card = ManualCard("Bell", "en", Finish.NONFOIL, 1, "grd", collectorNumber = "999")
+        val add = edit(Change.Add(card))
+        repository.enqueue(add)
+        val removal = edit(english.changeTo(0))
+        repository.enqueue(removal)
+        reopen()
+        val options = repository.galleryOptions.first()
+        val album = options.albums.browse("Paper Garden", null, SetOrder.NAME).single()
+        assertEquals(2024, album.year)
+        assertEquals(10, album.size)
+        assertEquals(0, album.owned)
+        assertEquals(1L, options.copies)
+        assertEquals(mapOf("unknown" to 1L), options.counts[Facet.RARITY])
+        assertEquals(album, repository.albumOptions("grd").first().albums.single())
+        val local = repository.gallery(GalleryQuery(), 0, 1).first().single().positions.single()
+        assertEquals(english.setName, local.setName)
+        repository.cancelUnsent(removal.operationId)
+        assertEquals(1, repository.galleryOptions.first().albums.single().owned)
+        assertEquals(add, repository.nextForDelivery(source))
+    }
+
+    @Test fun manualReplacementKeepsUniverseAndFactionsOnlyForTheExactNumber() = runBlocking {
+        val original = english.copy(gallery = checkNotNull(english.gallery).copy(universe = "godzilla"))
+        desktop.publish(listOf(original))
+        sync()
+        val card = ManualCard("Sail", "de", Finish.FOIL, 1, "GRD", collectorNumber = "7a")
+        val replacement = edit(Change.Add(card))
+        repository.enqueue(replacement)
+        repository.enqueue(edit(original.changeTo(0)))
+        repository.enqueue(edit(Change.Add(card.copy(collectorNumber = "007a"))))
+        reopen()
+
+        val filters = mapOf(Facet.UNIVERSE to "godzilla", Facet.FACTION to "Sailmakers")
+        val row = repository.gallery(GalleryQuery(filters = filters), 0, 10).first().single()
+        assertEquals(Variant(original.groupId, "de", Finish.FOIL), row.variant)
+        val albums = repository.galleryOptions.first().albums
+        assertEquals("grd", albums.browse("", "godzilla", SetOrder.NAME).single().code)
+        repository.cancelUnsent(replacement.operationId)
+        val remaining = repository.galleryOptions.first()
+        assertTrue(remaining.albums.browse("", "crossovers", SetOrder.NAME).isEmpty())
+        assertEquals(setOf("unknown"), remaining.choices[Facet.UNIVERSE])
+        assertEquals(setOf(""), remaining.choices[Facet.FACTION])
+    }
+
+    @Test fun legacyReplacementKeepsSavedProgressAfterUpgradeAndHidesUnknownProgress() = runBlocking {
+        val legacy = english.copy(gallery = null, setSize = 10, setOwned = 1)
+        desktop.publish(listOf(legacy))
+        sync()
+        val add = edit(Change.Add(ManualCard("Sail", "de", Finish.FOIL, 1, "grd", collectorNumber = "7a")))
+        repository.enqueue(add)
+        repository.enqueue(edit(legacy.changeTo(0)))
+        suspend fun album() = repository.albumOptions("grd").first().albums.single()
+        assertEquals(0.1, checkNotNull(album().completion), 0.0001)
+
+        // Version 8 synthesized a non-eligible number even for snapshots without gallery_v1.
+        val local = repository.gallery(GalleryQuery(), 0, 10).first().single().positions.single()
+        val old = local.copy(setOwned = null, gallery = checkNotNull(english.gallery).copy(countsForProgress = false))
+        db.writableDatabase.apply {
+            execSQL(
+                "UPDATE collection_position SET payload = ? WHERE printing_id = ?",
+                arrayOf(Json.encodeToString(old), old.key.printingId)
+            )
+            version = 8
+        }
+        reopen()
+        assertEquals(0.1, checkNotNull(album().completion), 0.0001)
+        assertNull(repository.position(local.key).first()?.gallery)
+        desktop.supportsEdits = false
+        desktop.publish(listOf(legacy.copy(setOwned = null)))
+        sync()
+        assertNull(album().completion)
+        assertEquals(add, repository.nextForDelivery(source))
+    }
+
+    @Test fun replacingTheLastCopyKeepsOnlyExactConfirmedNumbersInProgress() = runBlocking {
+        desktop.publish(listOf(english))
+        sync()
+        val card = ManualCard("Sail", "de", Finish.FOIL, 1, "GRD", collectorNumber = "7a")
+        val add = edit(Change.Add(card))
+        repository.enqueue(add)
+        repository.enqueue(edit(english.changeTo(0)))
+        repository.enqueue(edit(Change.Add(card.copy(collectorNumber = "007a"))))
+        suspend fun owned() = repository.albumOptions("grd").first().albums.single().owned
+        assertEquals(1, owned())
+        val tile = repository.details(Variant(english.groupId, "de", Finish.FOIL)).first()
+        val local = checkNotNull(tile).positions.single()
+        val old = local.copy(gallery = checkNotNull(local.gallery).copy(countsForProgress = false))
+        db.writableDatabase.apply {
+            execSQL(
+                "UPDATE collection_position SET payload = ? WHERE printing_id = ?",
+                arrayOf(Json.encodeToString(old), old.key.printingId)
+            )
+            version = 7
+        }
+        reopen()
+        assertEquals(1, owned())
+        repository.cancelUnsent(add.operationId)
+        assertEquals(0, owned())
+    }
+
+    @Test fun upgradeRegroupsExistingManualCopiesWithoutResendingAnEdit() = runBlocking {
+        desktop.publish(cards)
+        sync()
+        val add = edit(Change.Add(ManualCard("Sail", "de", Finish.FOIL, 1, "grd", collectorNumber = "7a")))
+        repository.enqueue(add)
+        assertEquals(add, repository.nextForDelivery(source))
+        val queued = repository.pending.first().single().display()
+        val old = queued.copy(groupId = queued.key.printingId)
+        db.writableDatabase.apply {
+            execSQL(
+                "UPDATE collection_position SET group_id = ?, payload = ? WHERE printing_id = ?",
+                arrayOf(old.groupId, Json.encodeToString(old), old.key.printingId)
+            )
+            version = 5
+        }
+        reopen()
+        val tile = repository.details(Variant(foil.groupId, "de", Finish.FOIL)).first()
+        assertEquals(2, tile?.positions?.size)
+        assertTrue(repository.pending.first().single().sent)
+        assertEquals(add, repository.nextForDelivery(source))
+    }
+
+    @Test fun sameRevisionRefreshesMetadataWhileLocalQuantityAndRequestSurvive() = runBlocking {
+        val old = english.copy(name = "Old name", gallery = null, setSize = null, setOwned = null)
+        desktop.publish(listOf(old))
+        sync()
+        repository.adjust(source, old, 1)
+        val original = repository.pending.first().single().edit
+        desktop.supportsEdits = false
+        desktop.publish(listOf(english))
+        sync()
+        reopen()
+
+        val query = GalleryQuery(search = english.name, filters = mapOf(Facet.FACTION to "Sailmakers"))
+        val row = repository.gallery(query, 0, 10).first().single()
+        assertEquals(english.copy(quantity = 3), row.positions.single())
+        assertTrue(repository.gallery(query.copy(search = "Old name"), 0, 10).first().isEmpty())
+        val album = repository.albumOptions("grd").first().albums.single()
+        assertEquals(0.1, checkNotNull(album.completion), 0.0001)
+        assertEquals(original, repository.nextForDelivery(source))
+
+        val refreshed = english.copy(gallery = checkNotNull(english.gallery).copy(factions = listOf("Gardeners")))
+        desktop.publish(listOf(refreshed))
+        sync()
+        assertEquals(refreshed.copy(quantity = 3), repository.position(english.key).first())
+        assertTrue(repository.gallery(query, 0, 10).first().isEmpty())
+        assertTrue(repository.pending.first().single().sent)
+        assertEquals(original, repository.nextForDelivery(source))
+        assertTrue(desktop.received.isEmpty())
+    }
+
+    @Test fun downloadOnlyPeerKeepsEditsCancellableAndStillRefreshesOtherCards() = runBlocking {
+        desktop.publish(cards)
+        sync()
+        val add = edit(Change.Add(ManualCard("Bell", "en", Finish.FOIL, 1)))
+        repository.enqueue(add)
+        repository.adjust(source, foil, 1)
+        desktop.supportsEdits = false
+        val changed = english.copy(quantity = 6, revision = "updated")
+        desktop.publish(cards - english + changed)
+        val result = sync()
+        assertTrue(result.changed && !result.supportsEdits)
+        reopen()
+        assertTrue(!sync().changed)
+        assertTrue(desktop.received.isEmpty())
+        assertEquals(changed, repository.position(english.key).first())
+        assertEquals(2, repository.position(foil.key).first()?.quantity)
+        repository.cancelUnsent(add.operationId)
+        val pending = repository.pending.first().single()
+        assertTrue(!pending.sent)
+        desktop.supportsEdits = true
+        desktop.reply = { Outcome.Applied(foil.key, 2, "committed") }
+        desktop.publish(listOf(changed, foil.copy(quantity = 2, revision = "committed")))
+        sync()
+        assertEquals(listOf(pending.edit), desktop.received)
+        assertTrue(repository.pending.first().isEmpty())
+    }
+
+    @Test fun localAdditionsSortByActionOrderAcrossRestartCancellationAndConfirmation() = runBlocking {
+        val newer = english.copy(lastAddedAt = Long.MAX_VALUE)
+        val undated = cards.first { it.set == null }
+        desktop.publish(listOf(foil, newer, undated))
+        sync()
+        suspend fun ids(order: CardOrder = CardOrder.RECENT) =
+            repository.gallery(GalleryQuery(order = order), 0, 10).first().map { it.positions.single().key }
+        assertEquals(listOf(newer.key, foil.key, undated.key), ids())
+        repository.adjust(source, foil, 1)
+        val add = edit(Change.Add(ManualCard("Bell", "en", Finish.NONFOIL, 1, "grd", collectorNumber = "999")))
+        repository.enqueue(add)
+        val local = repository.pending.first().single { it.edit == add }.display()
+        assertEquals(listOf(local.key, foil.key, newer.key, undated.key), ids())
+        assertEquals(1, repository.albumOptions("grd").first().albums.single().owned)
+        repository.adjust(source, foil, 1)
+        reopen()
+        assertEquals(listOf(foil.key, local.key, newer.key, undated.key), ids())
+        assertEquals(listOf(newer.key, local.key, foil.key, undated.key), ids(CardOrder.OLDEST))
+        assertEquals(foil.lastAddedAt, repository.position(foil.key).first()?.lastAddedAt)
+        repository.cancelUnsent(add.operationId)
+        repository.adjust(source, newer, -1)
+        assertEquals(foil.key, ids().first())
+        val accepted = foil.copy(quantity = 3, revision = "saved", lastAddedAt = 1234)
+        val decreased = newer.copy(quantity = 1, revision = "less")
+        desktop.publish(listOf(accepted, decreased, undated))
+        desktop.reply = { edit ->
+            val saved = if ((edit.change as Change.SetQuantity).key == foil.key) accepted else decreased
+            Outcome.Applied(saved.key, saved.quantity, saved.revision)
+        }
+        sync()
+        assertEquals(listOf(newer.key, foil.key, undated.key), ids())
+        assertEquals(accepted, repository.position(foil.key).first())
+    }
+
+    @Test fun upgradingAnOlderQueuePreservesFrozenDeliveryAndIndexesUnsentAdditions() = runBlocking {
+        desktop.publish(cards)
+        sync()
+        repository.adjust(source, foil, 1)
+        val frozen = repository.nextForDelivery(source)
+        val add = edit(Change.Add(ManualCard("Bell", "en", Finish.FOIL, 1)))
+        repository.enqueue(add)
+        val queued = repository.pending.first()
+        val database = db.writableDatabase
+        for (item in queued) {
+            database.execSQL(
+                "UPDATE collection_edit SET payload = ? WHERE id = ?",
+                arrayOf(Json.encodeToString(item.copy(localAddition = null)), item.edit.operationId.toString())
+            )
+        }
+        database.execSQL("UPDATE collection_position SET local_addition = NULL")
+        database.version = 4
+        reopen()
+        val recent = repository.gallery(GalleryQuery(), 0, 2).first()
+        assertEquals(listOf(queued.last().display().key, foil.key), recent.map { it.positions.single().key })
+        assertEquals(frozen, repository.nextForDelivery(source))
+        repository.cancelUnsent(add.operationId)
+        assertTrue(repository.pending.first().single().sent)
     }
 
     @Test fun rapidTapsLostReplyAndLaterEditSurviveFailedDownload() = runBlocking {
@@ -153,6 +451,34 @@ class CollectionEditsDeviceTest {
         assertEquals(3, desktop.received.size)
     }
 
+    @Test fun settledQuantityDoesNotBlockALaterChangeToAMergedAddition() = runBlocking {
+        desktop.publish(listOf(english))
+        sync()
+        val increase = edit(english.changeTo(3))
+        val add = edit(Change.Add(ManualCard("Paper Sail", "en", Finish.NONFOIL, 1, "grd", collectorNumber = "7a")))
+        repository.enqueue(increase)
+        repository.enqueue(add)
+        assertEquals(increase, repository.nextForDelivery(source))
+        repository.recordReply(source, EditReply(increase.operationId, Outcome.Applied(english.key, 3, "three")))
+        assertEquals(add, repository.nextForDelivery(source))
+        val temporary = repository.pending.first().single { it.edit == add }.display()
+        repository.adjust(source, temporary, 1)
+        repository.recordReply(source, EditReply(add.operationId, Outcome.Applied(english.key, 4, "four")))
+        val merged = english.copy(quantity = 4, revision = "four")
+        desktop.publish(listOf(merged))
+        sync()
+        reopen()
+        assertEquals(5, repository.position(english.key).first()?.quantity)
+        val followUp = repository.pending.first().single()
+        assertEquals(merged.changeTo(5), followUp.edit.change)
+        assertEquals(followUp.edit, repository.nextForDelivery(source))
+        desktop.reply = { Outcome.Applied(english.key, 5, "five") }
+        desktop.publish(listOf(merged.copy(quantity = 5, revision = "five")))
+        sync()
+        assertEquals(listOf(followUp.edit), desktop.received)
+        assertTrue(repository.pending.first().isEmpty())
+    }
+
     @Test fun manualCardCanBeCancelledOrEditedDuringDeliveryAndMergedWithAnExistingPosition() = runBlocking {
         desktop.publish(cards)
         sync()
@@ -162,7 +488,7 @@ class CollectionEditsDeviceTest {
         val temporary = repository.pending.first().single().display()
         assertNull(temporary.set)
         assertEquals("7a", temporary.collectorNumber)
-        assertEquals("Ancient Greek", temporary.key.language)
+        assertEquals("ancient greek", temporary.key.language)
         repository.enqueue(edit(temporary.changeTo(0)))
         sync()
         assertTrue(desktop.received.isEmpty())
@@ -306,6 +632,7 @@ class CollectionEditsDeviceTest {
 
     private class Desktop(var source: Source) : CollectionTransport {
         var authorized = true
+        var supportsEdits = true
         var interrupt = false
         var reply: (Edit) -> Outcome = { error("unexpected edit") }
         val received = mutableListOf<Edit>()
@@ -327,7 +654,7 @@ class CollectionEditsDeviceTest {
         ): CollectionReply {
             if (!authorized) return CollectionReply(401, null)
             if (path == "/collection/v1/source") {
-                return CollectionReply(200, Json.encodeToString(Message(Protocol.V1, source)))
+                return CollectionReply(200, Json.encodeToString(Message(Protocol.V1, source)), supportsEdits)
             }
             check(path == "/collection/v1/edits")
             val edit = Json.decodeFromString<Message<Edit>>(requireNotNull(data)).body
