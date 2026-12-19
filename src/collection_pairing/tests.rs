@@ -262,6 +262,29 @@ async fn scanner_and_collection_use_separate_routes_and_credentials() -> Result<
     let client = client(&cert)?;
     let paired = approve(&server, &client, "Phone").await?;
 
+    let attempt = Edit {
+        source: paired.source.clone(),
+        operation_id: Uuid::new_v4(),
+        change: crate::collection_sync::Change::Add {
+            card: ManualCard {
+                name: "Paper Bell".into(),
+                language: "en".into(),
+                quantity: 1,
+                ..ManualCard::default()
+            },
+        },
+    };
+    assert_eq!(
+        client
+            .post(format!("{}{EDIT_PATH}", server.endpoint))
+            .bearer_auth(&scanner.pairing.token)
+            .json(&Message::new(attempt))
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(Store::open(&db)?.copies()?.is_empty());
     for path in [
         SOURCE_PATH,
         MANIFEST_PATH,
@@ -381,5 +404,138 @@ async fn authenticated_download_keeps_frozen_chunks_and_handles_empty_and_revoke
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(get(&path).send().await?.status(), StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[tokio::test]
+async fn phone_edits_are_authenticated_independent_and_replayable() -> Result<()> {
+    use crate::collection_sync::{Change, Outcome, Rejection};
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("collection.sqlite3");
+    let mut store = Store::open(&db)?;
+    let (server, cert, _) = listen(&db, PAIRING_LIFETIME)?;
+    let client = client(&cert)?;
+    let paired = approve(&server, &client, "Phone").await?;
+    let send = |token: &str, request: &Edit| {
+        client
+            .post(format!("{}{EDIT_PATH}", server.endpoint))
+            .bearer_auth(token)
+            .json(&Message::new(request))
+    };
+    let post = |request: &Edit| {
+        let response = send(&paired.credential, request);
+        async move {
+            Ok::<_, anyhow::Error>(
+                response
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<Message<EditReply>>()
+                    .await?
+                    .body,
+            )
+        }
+    };
+    let edit = |change| Edit {
+        source: paired.source.clone(),
+        operation_id: Uuid::new_v4(),
+        change,
+    };
+    let mut create = edit(Change::Add {
+        card: ManualCard {
+            name: "Paper Bell".into(),
+            language: "Ancient Greek".into(),
+            quantity: 2,
+            ..ManualCard::default()
+        },
+    });
+    assert_eq!(
+        send(&token(), &create).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    create.source.collection_id = Uuid::new_v4();
+    assert!(matches!(
+        post(&create).await?.outcome,
+        Outcome::Rejected {
+            reason: Rejection::WrongCollection
+        }
+    ));
+    create.source = paired.source.clone();
+    let first = post(&create).await?;
+    assert_eq!(first, post(&create).await?);
+    let Outcome::Applied {
+        key,
+        revision: Some(revision),
+        quantity: 2,
+    } = first.outcome
+    else {
+        anyhow::bail!("missing creation receipt")
+    };
+    assert_eq!(key.language, "ancient greek");
+    let remove = edit(Change::Remove {
+        key: key.clone(),
+        revision: revision.clone(),
+    });
+    create.change = Change::Remove {
+        key: key.clone(),
+        revision: revision.clone(),
+    };
+    assert!(matches!(
+        post(&create).await?.outcome,
+        Outcome::Rejected {
+            reason: Rejection::OperationIdReused
+        }
+    ));
+    for quantity in [0, 1_000_001] {
+        assert!(matches!(
+            post(&edit(Change::SetQuantity {
+                key: key.clone(),
+                revision: revision.clone(),
+                quantity
+            }))
+            .await?
+            .outcome,
+            Outcome::Rejected {
+                reason: Rejection::InvalidEdit
+            }
+        ));
+    }
+    let increase = edit(Change::SetQuantity {
+        key: key.clone(),
+        revision,
+        quantity: 3,
+    });
+    drop(
+        send(&paired.credential, &increase)
+            .send()
+            .await?
+            .error_for_status()?,
+    );
+    assert!(
+        matches!(post(&remove).await?.outcome,Outcome::Conflict{current:Some(p)} if p.quantity==3 && p.key==key)
+    );
+    let receipt = post(&increase).await?;
+    assert!(matches!(
+        receipt.outcome,
+        Outcome::Applied { quantity: 3, .. }
+    ));
+    let history = store.inventory_activity(10)?;
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].copies, 1);
+    assert!(store.undo_latest_addition(history[0].id)?);
+    assert_eq!(post(&increase).await?, receipt);
+    assert_eq!(store.copies()?[0].quantity, 2);
+    let archive = temp.path().join("baseline.sleeveleaf-backup");
+    backup::export_file(&db, &archive)?;
+    backup::ReviewedBackup::from_file(&archive)?.restore(&db)?;
+    assert!(matches!(
+        post(&increase).await?.outcome,
+        Outcome::Restored { .. }
+    ));
+    revoke(&store, paired.device_id)?;
+    assert_eq!(
+        send(&paired.credential, &increase).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
     Ok(())
 }

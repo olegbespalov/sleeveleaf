@@ -1,7 +1,8 @@
 //! Desktop collection sharing. The scanner owns a separate listener and trust.
 use crate::{
     collection_sync::{
-        Message, PairRequest, Paired, PairingCode, PreparedSnapshot, Protocol, Source,
+        Edit, EditReply, Message, PairRequest, Paired, PairingCode, PreparedSnapshot, Protocol,
+        Source,
     },
     store::Store,
 };
@@ -41,6 +42,7 @@ const PORT: u16 = 8766;
 const PAIRING_LIFETIME: Duration = Duration::from_secs(120);
 const TOKEN_LENGTH: usize = 64;
 const PAIR_PATH: &str = "/collection/v1/pair";
+const EDIT_PATH: &str = "/collection/v1/edits";
 const SOURCE_PATH: &str = "/collection/v1/source";
 const MANIFEST_PATH: &str = "/collection/v1/manifest";
 const SNAPSHOT_PATH: &str = "/collection/v1/snapshots/{id}/{index}";
@@ -179,6 +181,7 @@ impl Server {
         let app = Router::new()
             .route(PAIR_PATH, post(pair))
             .route(SOURCE_PATH, get(source))
+            .route(EDIT_PATH, post(edit))
             .route(MANIFEST_PATH, get(manifest))
             .route(SNAPSHOT_PATH, get(snapshot_chunk))
             .layer(DefaultBodyLimit::max(4096))
@@ -365,15 +368,14 @@ async fn private_request(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PairEnvelope {
+struct Envelope {
     protocol: serde_json::Value,
     body: serde_json::Value,
 }
 
-async fn pair(
-    State(shared): State<Arc<Shared>>,
-    request: Result<Json<PairEnvelope>, JsonRejection>,
-) -> Result<Json<Message<Paired>>, StatusCode> {
+fn decode<T: serde::de::DeserializeOwned>(
+    request: Result<Json<Envelope>, JsonRejection>,
+) -> Result<T, StatusCode> {
     let Json(request) = request.map_err(|error| match error.status() {
         StatusCode::PAYLOAD_TOO_LARGE => StatusCode::PAYLOAD_TOO_LARGE,
         _ => StatusCode::BAD_REQUEST,
@@ -381,8 +383,42 @@ async fn pair(
     if serde_json::from_value::<Protocol>(request.protocol).is_err() {
         return Err(StatusCode::CONFLICT);
     }
-    let request: PairRequest =
-        serde_json::from_value(request.body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    serde_json::from_value(request.body).map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+fn credential(headers: &HeaderMap) -> Result<[u8; 32], StatusCode> {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|value| valid_token(value))
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    Ok(digest(token))
+}
+
+async fn edit(
+    State(shared): State<Arc<Shared>>,
+    headers: HeaderMap,
+    request: Result<Json<Envelope>, JsonRejection>,
+) -> Result<Json<Message<EditReply>>, StatusCode> {
+    let hash = credential(&headers)?;
+    let edit: Edit = decode(request)?;
+    tokio::task::spawn_blocking(move || {
+        Store::open_existing(&shared.db, true)
+            .and_then(|store| store.apply_sync_edit(&hash, edit))
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .map(|reply| Json(Message::new(reply)))
+            .ok_or(StatusCode::UNAUTHORIZED)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+async fn pair(
+    State(shared): State<Arc<Shared>>,
+    request: Result<Json<Envelope>, JsonRejection>,
+) -> Result<Json<Message<Paired>>, StatusCode> {
+    let request: PairRequest = decode(request)?;
     let name = request.device_name.trim();
     if name.is_empty()
         || name.chars().count() > 80
@@ -494,13 +530,7 @@ async fn authorized_read<T: Send + 'static>(
     headers: &HeaderMap,
     read: impl FnOnce(&Store, Source) -> Result<T> + Send + 'static,
 ) -> Result<T, StatusCode> {
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .filter(|value| valid_token(value))
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    let hash = digest(token);
+    let hash = credential(headers)?;
     tokio::task::spawn_blocking(move || {
         let store = Store::open_existing(&shared.db, false)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;

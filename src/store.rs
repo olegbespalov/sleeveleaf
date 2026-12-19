@@ -26,6 +26,7 @@ mod schema;
 mod startup;
 pub mod storage;
 mod sync;
+mod sync_edits;
 
 use storage::{StorageKey, StorageLocations, parse_location};
 

@@ -18,6 +18,9 @@ pub(super) fn initialize(tx: &Transaction<'_>) -> Result<()> {
             FOREIGN KEY(printing_id,language,finish)
                 REFERENCES inventory(printing_id,language,finish) ON DELETE CASCADE
          ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS sync_receipts(
+            operation_id TEXT PRIMARY KEY, request TEXT NOT NULL, outcome TEXT NOT NULL
+         ) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS sync_devices(
             id TEXT PRIMARY KEY, name TEXT NOT NULL, collection_id TEXT NOT NULL,
             credential_hash BLOB UNIQUE NOT NULL
@@ -58,6 +61,7 @@ pub(super) fn initialize(tx: &Transaction<'_>) -> Result<()> {
 }
 
 pub(super) fn rotate_generation(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute("DELETE FROM sync_receipts", [])?;
     let changed = tx.execute(
         "UPDATE sync_source SET generation=? WHERE singleton=1",
         [Uuid::new_v4().to_string()],

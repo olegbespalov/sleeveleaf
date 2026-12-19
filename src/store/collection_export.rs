@@ -62,7 +62,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    fn collection_positions(&self) -> Result<Vec<Position>> {
+    pub(super) fn collection_positions(&self) -> Result<Vec<Position>> {
         let inventory = self.sync_inventory()?;
         if inventory.is_empty() {
             return Ok(Vec::new());
@@ -599,6 +599,45 @@ mod tests {
             snapshot.manifest().body.snapshot_id,
             again.manifest().body.snapshot_id
         );
+        Ok(())
+    }
+
+    #[test]
+    fn phone_snapshot_tracks_scanner_retries_mcp_and_undo() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("collection.sqlite3");
+        let mut desktop = Store::open(&path)?;
+        let catalog = fixture::catalog();
+        desktop.cache_full_set(catalog.clone())?;
+        let reader = Store::open_existing(&path, false)?;
+        let mut scanner =
+            Store::open_existing(&path, true)?.with_addition_source(AdditionSource::Android);
+        let batch = Batch {
+            id: Uuid::new_v4(),
+            set: catalog.code.clone(),
+            entries: vec![Entry {
+                printing_id: "de-47a".into(),
+                language: "de".into(),
+                finish: "foil".into(),
+                quantity: 1,
+            }],
+        };
+        scanner.apply(&catalog, &batch)?;
+        let scanned = decode(&reader.prepare_collection_snapshot()?)?;
+        assert_eq!(scanned[0].quantity, 1);
+        assert_eq!(scanner.apply(&catalog, &batch)?, Receipt::Duplicate);
+        assert_eq!(decode(&reader.prepare_collection_snapshot()?)?, scanned);
+
+        let mut mcp = Store::open_existing(&path, true)?.with_addition_source(AdditionSource::Mcp);
+        mcp.adjust_quantity(&batch.entries[0], true)?;
+        let increased = decode(&reader.prepare_collection_snapshot()?)?;
+        assert_eq!(increased[0].quantity, 2);
+        let latest = desktop.inventory_activity(1)?[0].id;
+        assert!(desktop.undo_latest_addition(latest)?);
+        let after = decode(&reader.prepare_collection_snapshot()?)?;
+        assert_eq!(after[0].quantity, 1);
+        assert_ne!(after[0].revision, scanned[0].revision);
+        assert_ne!(after[0].revision, increased[0].revision);
         Ok(())
     }
 
