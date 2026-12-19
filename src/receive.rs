@@ -131,7 +131,7 @@ pub async fn start(ip: Ipv4Addr, catalog: Catalog, db: PathBuf) -> Result<Sessio
     Ok(session)
 }
 
-async fn start_inner(
+pub(crate) async fn start_inner(
     ip: Ipv4Addr,
     mut catalog: Catalog,
     db: PathBuf,

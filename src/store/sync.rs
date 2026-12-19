@@ -18,6 +18,10 @@ pub(super) fn initialize(tx: &Transaction<'_>) -> Result<()> {
             FOREIGN KEY(printing_id,language,finish)
                 REFERENCES inventory(printing_id,language,finish) ON DELETE CASCADE
          ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS sync_devices(
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, collection_id TEXT NOT NULL,
+            credential_hash BLOB UNIQUE NOT NULL
+         ) WITHOUT ROWID;
          CREATE TRIGGER IF NOT EXISTS sync_insert AFTER INSERT ON inventory
          BEGIN
             INSERT INTO sync_revisions VALUES(NEW.printing_id,NEW.language,NEW.finish,randomblob(16));
@@ -73,6 +77,65 @@ impl Store {
             collection_id: collection.parse()?,
             generation: generation.parse()?,
         })
+    }
+
+    pub(crate) fn grant_sync_device(
+        &self,
+        id: Uuid,
+        name: &str,
+        credential_hash: &[u8; 32],
+    ) -> Result<Source> {
+        let source = self.sync_source()?;
+        self.0.execute(
+            "INSERT INTO sync_devices(id,name,collection_id,credential_hash) VALUES(?,?,?,?)",
+            params![
+                id.to_string(),
+                name,
+                source.collection_id.to_string(),
+                credential_hash
+            ],
+        )?;
+        Ok(source)
+    }
+
+    pub(crate) fn sync_device_source(&self, credential_hash: &[u8; 32]) -> Result<Option<Source>> {
+        let row: Option<(String, String)> = self
+            .0
+            .query_row(
+                "SELECT s.collection_id,s.generation FROM sync_source s
+             JOIN sync_devices d USING(collection_id)
+             WHERE s.singleton=1 AND d.credential_hash=?",
+                [credential_hash],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(collection, generation)| {
+            Ok(Source {
+                collection_id: collection.parse()?,
+                generation: generation.parse()?,
+            })
+        })
+        .transpose()
+    }
+
+    pub(crate) fn sync_devices(&self) -> Result<Vec<(Uuid, String)>> {
+        let mut query = self.0.prepare(
+            "SELECT d.id,d.name FROM sync_devices d JOIN sync_source s USING(collection_id)
+             WHERE s.singleton=1 ORDER BY d.name COLLATE NOCASE,d.id",
+        )?;
+        query
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?
+            .map(|row| {
+                let (id, name) = row?;
+                Ok((id.parse()?, name))
+            })
+            .collect()
+    }
+
+    pub(crate) fn revoke_sync_device(&self, id: Uuid) -> Result<()> {
+        self.0
+            .execute("DELETE FROM sync_devices WHERE id=?", [id.to_string()])?;
+        Ok(())
     }
 
     /// Compare only within the same source generation and database transaction.

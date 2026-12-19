@@ -2,7 +2,7 @@ use crate::{catalog::Catalog, decks};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
     if is_current(connection)? {
@@ -24,7 +24,7 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-// Backup files share the collection schema but have no local sync identity or revisions.
+// Backup files share the collection schema without local sync state or device grants.
 pub(super) fn create_collection_tables(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(&format!(
         r#"

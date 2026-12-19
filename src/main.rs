@@ -6,6 +6,7 @@ mod card_art;
 mod card_properties_view;
 mod card_rim;
 mod card_search;
+mod collection_sharing_view;
 mod decks_view;
 mod desktop_gallery;
 mod desktop_settings;
@@ -883,7 +884,14 @@ impl App {
         } else {
             Subscription::none()
         };
-        Subscription::batch([tick, inventory])
+        let sharing = if self.view == View::Settings {
+            self.settings.sharing.subscription().map(|action| {
+                Message::Settings(desktop_settings::Action::CollectionSharing(action))
+            })
+        } else {
+            Subscription::none()
+        };
+        Subscription::batch([tick, inventory, sharing])
     }
 
     fn reload_inventory(&mut self) -> bool {
@@ -4690,6 +4698,15 @@ impl App {
             self.font.text(self.l.t("settings-subtitle")),
             self.appearance_settings(),
             self.settings_section(
+                "sharing-heading",
+                self.settings
+                    .sharing
+                    .view(&self.l, self.font, available)
+                    .map(|action| {
+                        Message::Settings(desktop_settings::Action::CollectionSharing(action))
+                    })
+            ),
+            self.settings_section(
                 "backup-heading",
                 self.settings
                     .backup_view(&self.l, self.font, available)
@@ -5759,7 +5776,7 @@ fn card_surface(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-fn make_qr(pairing: &receive::Pairing) -> Option<image::Handle> {
+fn make_qr(pairing: &impl serde::Serialize) -> Option<image::Handle> {
     let code = qrcode::QrCode::new(serde_json::to_string(pairing).ok()?.as_bytes()).ok()?;
     let width = code.width() + 8;
     let scale = 5;

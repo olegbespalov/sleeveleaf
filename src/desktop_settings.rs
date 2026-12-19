@@ -1,4 +1,5 @@
 use crate::brand::FontSize;
+use crate::collection_sharing_view;
 use fluent_bundle::FluentArgs;
 use iced::{
     Alignment, Element, Length, Task, clipboard,
@@ -40,6 +41,7 @@ pub enum Action {
     ServerEnded(Uuid, Option<String>),
     CopyEndpoint,
     CopyToken,
+    CollectionSharing(collection_sharing_view::Action),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -68,6 +70,7 @@ pub struct Settings {
     port: String,
     server: Option<http::Server>,
     mcp_feedback: Option<&'static str>,
+    pub sharing: collection_sharing_view::Sharing,
 }
 
 impl Settings {
@@ -82,6 +85,7 @@ impl Settings {
             port: mcp.port.to_string(),
             server: None,
             mcp_feedback: None,
+            sharing: collection_sharing_view::Sharing::open(db),
         };
         let task = if mcp.enabled {
             settings.apply_mcp(true, mcp.port, db, path)
@@ -99,6 +103,12 @@ impl Settings {
         path: &std::path::Path,
     ) -> Task<Action> {
         match action {
+            Action::CollectionSharing(action) => {
+                return self
+                    .sharing
+                    .update(action, db, path)
+                    .map(Action::CollectionSharing);
+            }
             Action::ChooseBackup(direction)
                 if db.is_some() && matches!(self.transfer, Transfer::Idle) =>
             {

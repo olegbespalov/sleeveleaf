@@ -17,6 +17,7 @@ enum values and IDs independent of the interface language.
 | HTTPS request | Request body | Successful response |
 | --- | --- | --- |
 | POST `/collection/v1/pair` | PairRequest | Paired |
+| GET `/collection/v1/source` | — | Source |
 | GET `/collection/v1/manifest` | — | Manifest |
 | GET `/collection/v1/snapshots/{snapshot_id}/{index}` | — | One JSON array of positions, gzip encoded |
 | POST `/collection/v1/edits` | One Edit | One EditReply |
@@ -40,9 +41,25 @@ before sending the secret and phone name. After desktop approval, issue a
 device ID, a per-device revocable bearer credential and a source.
 Keep credentials out of URLs, logs, discovery records, exports and backups.
 
+On the desktop, open **Settings → Android collection sharing**, select a
+private address and turn on sharing. **Pair a phone** shows a code valid
+for two minutes. The first matching request consumes the code and waits
+for approval within the same two minutes. If time runs out or the reply
+is lost, start again with a fresh code. Use **Revoke access** next to a
+paired phone to invalidate its credential.
+
+The desktop starts with sharing off. Turning it off or closing the app
+stops the listener and cancels pending pairing. The key and approved grants
+survive restarts and restores of the same desktop collection. The key lives
+in a private file beside the live database. The database holds credential
+hashes. Full collection backups carry neither.
+
 Send the credential as `Authorization: Bearer <credential>` on every
 collection request after pairing. Bind the credential to the collection.
 Scanner and collection credentials are never interchangeable.
+Use `GET /collection/v1/source` to validate a saved credential and read the
+current collection ID and generation before syncing. The reply uses the
+same message envelope as pairing.
 Try the last private address and discover `_sleeveleaf._tcp` on the LAN.
 Verify the same pin for discovered and manually supplied endpoints. Never
 follow redirects or send credentials to a peer selected by name or address
