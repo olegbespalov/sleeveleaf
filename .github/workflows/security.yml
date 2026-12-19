@@ -42,7 +42,8 @@ jobs:
             -o gitleaks.tar.gz
           echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz' | sha256sum --check
           tar -xzf gitleaks.tar.gz gitleaks
-          ./gitleaks git --redact --no-banner --log-opts=HEAD "$GITHUB_WORKSPACE"
+          ./gitleaks git --redact --no-banner --log-opts=HEAD \
+            --gitleaks-ignore-path "$GITHUB_WORKSPACE/.gitleaksignore" "$GITHUB_WORKSPACE"
 
   cargo-audit:
     name: Audit Rust dependencies

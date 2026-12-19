@@ -1,0 +1,2 @@
+# Synthetic credential used by the local pairing storage round-trip test.
+15a991eb10ebbf2935ce208253cb02920ab023cbec5850f3acf9a4f359d12115:android/app/src/androidTest/kotlin/io/sleeveleaf/collection/CollectionPairingDeviceTest.kt:generic-api-key:24
