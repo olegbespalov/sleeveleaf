@@ -19,6 +19,11 @@ import kotlinx.serialization.json.Json
 
 // Wire types for docs/collection-sync.md. Scanner credentials and payloads stay separate.
 internal const val MAX_CHUNK_BYTES = 1024 * 1024
+internal const val MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+internal const val MAX_SNAPSHOT_BYTES = 256L * 1024 * 1024
+internal const val MAX_SNAPSHOT_POSITIONS = 250_000
+private val snapshotIdPattern = Regex("[A-Za-z0-9_-]{1,128}")
+private val chunkDigestPattern = Regex("[0-9a-f]{64}")
 
 private object UuidSerializer : KSerializer<UUID> {
     override val descriptor = PrimitiveSerialDescriptor("UUID", PrimitiveKind.STRING)
@@ -104,13 +109,24 @@ internal data class Manifest(
     val chunks: List<Chunk>
 ) {
     fun validate() {
-        require(snapshotId.matches(Regex("[A-Za-z0-9_-]+")))
-        val digest = Regex("[0-9a-f]{64}")
+        require(snapshotId.matches(snapshotIdPattern))
+        require(positionCount in 0..MAX_SNAPSHOT_POSITIONS && chunks.size <= positionCount)
         for (chunk in chunks) {
-            require(chunk.bytes in 1..MAX_CHUNK_BYTES && chunk.positions > 0)
-            require(digest.matches(chunk.sha256))
+            require(chunk.bytes in 1..MAX_CHUNK_BYTES && chunk.positions in 1..chunk.bytes)
+            require(chunkDigestPattern.matches(chunk.sha256))
         }
         require(chunks.sumOf { it.positions.toLong() } == positionCount.toLong())
+        require(chunks.sumOf { it.bytes.toLong() } <= MAX_SNAPSHOT_BYTES)
+    }
+}
+
+internal fun decodeCollectionManifest(raw: ByteArray, expectedSource: Source): Manifest {
+    require(raw.size in 1..MAX_MANIFEST_BYTES)
+    val message = Json.decodeFromString<Message<Manifest>>(raw.decodeToString(throwOnInvalidSequence = true))
+    require(message.protocol == Protocol.V1)
+    return message.body.also {
+        require(it.source == expectedSource) { "Manifest source differs from the authenticated source" }
+        it.validate()
     }
 }
 
@@ -132,7 +148,13 @@ internal data class Chunk(val bytes: Int, val positions: Int, val sha256: String
         require(MessageDigest.getInstance("SHA-256").digest(raw).toHexString() == sha256)
         val rows = Json.decodeFromString<List<Position>>(raw.decodeToString(throwOnInvalidSequence = true))
         require(positions > 0 && rows.size == positions)
-        require(rows.all { it.quantity in 1..1_000_000 })
+        for (row in rows) {
+            require(row.quantity in 1..1_000_000)
+            require(row.key.printingId.isNotBlank() && row.key.language.isNotBlank())
+            require(row.revision.isNotBlank() && row.groupId.isNotBlank())
+            require(row.setSize == null || row.setSize >= 0)
+            require(row.setOwned == null || row.setOwned >= 0)
+        }
         return rows
     }
 }

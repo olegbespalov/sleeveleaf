@@ -1,0 +1,237 @@
+package io.sleeveleaf.collection
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
+import android.database.sqlite.SQLiteOpenHelper
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+
+private const val ACTIVE_SLOT = "(SELECT slot FROM confirmed_snapshot WHERE singleton = 1)"
+
+/** Reuse one database helper for the app's confirmed collection. */
+internal class CollectionSnapshotDatabase(context: Context, name: String = "confirmed-collection.db") :
+    SQLiteOpenHelper(context.applicationContext, name, null, 1) {
+    val installs = Mutex()
+    val changes = MutableStateFlow(0L)
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE confirmed_snapshot (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                slot INTEGER NOT NULL CHECK (slot IN (0, 1)),
+                collection_id TEXT NOT NULL,
+                generation TEXT NOT NULL,
+                snapshot_id TEXT NOT NULL,
+                synced_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE collection_position (
+                slot INTEGER NOT NULL,
+                printing_id TEXT NOT NULL,
+                language TEXT NOT NULL,
+                finish TEXT NOT NULL,
+                group_id TEXT NOT NULL,
+                set_code TEXT,
+                sort_name TEXT NOT NULL,
+                search_text TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY (slot, printing_id, language, finish)
+            ) WITHOUT ROWID
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX collection_variants ON collection_position(slot, group_id, language, finish)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        error("Unsupported collection database upgrade: $oldVersion to $newVersion")
+    }
+}
+
+internal class SqliteCollectionRepository(private val database: CollectionSnapshotDatabase) :
+    ConfirmedCollectionRepository {
+    override val confirmed: Flow<ConfirmedSnapshot?> = read { db ->
+        db.rawQuery(
+            "SELECT collection_id, generation, snapshot_id, synced_at FROM confirmed_snapshot",
+            null
+        ).use { cursor ->
+            if (cursor.moveToFirst()) {
+                ConfirmedSnapshot(
+                    Source(UUID.fromString(cursor.getString(0)), UUID.fromString(cursor.getString(1))),
+                    cursor.getString(2),
+                    cursor.getLong(3)
+                )
+            } else {
+                null
+            }
+        }
+    }
+
+    override fun gallery(query: GalleryQuery, offset: Int, limit: Int): Flow<List<GalleryRow>> {
+        require(offset >= 0 && limit > 0)
+        val filters = mutableListOf("slot = $ACTIVE_SLOT")
+        val args = mutableListOf<String>()
+        query.set?.let {
+            filters.add("set_code = ?")
+            args.add(it.lowercase())
+        }
+        query.language?.let {
+            filters.add("language = ?")
+            args.add(it)
+        }
+        if (query.foilsOnly) {
+            filters.add("finish IN ('FOIL', 'ETCHED')")
+        }
+        val search = query.search.trim().lowercase()
+        val matchingGroups = if (search.isEmpty()) {
+            ""
+        } else {
+            args.add(search)
+            "HAVING MAX(instr(search_text, ?)) > 0"
+        }
+        args.add(limit.toString())
+        args.add(offset.toString())
+        val sql = """
+            WITH page AS (
+                SELECT group_id, language, finish, MIN(sort_name) AS name
+                FROM collection_position
+                WHERE ${filters.joinToString(" AND ")}
+                GROUP BY group_id, language, finish
+                $matchingGroups
+                ORDER BY name, group_id, language, finish
+                LIMIT ? OFFSET ?
+            )
+            SELECT position.payload
+            FROM page JOIN collection_position AS position
+                ON position.slot = $ACTIVE_SLOT
+                AND position.group_id = page.group_id
+                AND position.language = page.language
+                AND position.finish = page.finish
+            ORDER BY page.name, page.group_id, page.language, page.finish, position.printing_id
+        """.trimIndent()
+        return read { db ->
+            db.positions(sql, args.toTypedArray()).groupBy(Position::variant).map { (variant, positions) ->
+                GalleryRow(variant, positions)
+            }
+        }
+    }
+
+    override fun details(variant: Variant): Flow<GalleryRow?> = read { db ->
+        val positions = db.positions(
+            """
+            SELECT payload FROM collection_position
+            WHERE slot = $ACTIVE_SLOT AND group_id = ? AND language = ? AND finish = ?
+            ORDER BY printing_id
+            """.trimIndent(),
+            arrayOf(variant.groupId, variant.language, variant.finish.name)
+        )
+        positions.takeIf { it.isNotEmpty() }?.let { GalleryRow(variant, it) }
+    }
+
+    override fun position(key: PositionKey): Flow<Position?> = read { db ->
+        db.positions(
+            """
+            SELECT payload FROM collection_position
+            WHERE slot = $ACTIVE_SLOT AND printing_id = ? AND language = ? AND finish = ?
+            """.trimIndent(),
+            arrayOf(key.printingId, key.language, key.finish.name)
+        ).singleOrNull()
+    }
+
+    override suspend fun install(expectedSource: Source, manifest: ByteArray, chunks: Flow<ByteArray>) {
+        withContext(Dispatchers.IO) {
+            val incoming = decodeCollectionManifest(manifest, expectedSource)
+            database.installs.withLock {
+                val db = database.writableDatabase
+                val inactiveSlot = db.rawQuery("SELECT 1 - slot FROM confirmed_snapshot", null).use {
+                    if (it.moveToFirst()) it.getInt(0) else 0
+                }
+                // Discard any rows staged by an interrupted transfer.
+                db.delete("collection_position", "slot = ?", arrayOf(inactiveSlot.toString()))
+                incoming.stage(chunks) { rows ->
+                    currentCoroutineContext().ensureActive()
+                    db.writeTransaction {
+                        for (row in rows) insertOrThrow("collection_position", null, row.values(inactiveSlot))
+                    }
+                }
+                currentCoroutineContext().ensureActive()
+                db.writeTransaction {
+                    val metadata = ContentValues().apply {
+                        put("singleton", 1)
+                        put("slot", inactiveSlot)
+                        put("collection_id", incoming.source.collectionId.toString())
+                        put("generation", incoming.source.generation.toString())
+                        put("snapshot_id", incoming.snapshotId)
+                        put("synced_at", System.currentTimeMillis())
+                    }
+                    insertWithOnConflict("confirmed_snapshot", null, metadata, SQLiteDatabase.CONFLICT_REPLACE)
+                        .also { check(it == 1L) }
+                    delete("collection_position", "slot = ?", arrayOf((1 - inactiveSlot).toString()))
+                }
+                database.changes.update { it + 1 }
+            }
+        }
+    }
+
+    private fun <T> read(query: (SQLiteDatabase) -> T): Flow<T> = database.changes.map {
+        withContext(Dispatchers.IO) { query(database.readableDatabase) }
+    }.distinctUntilChanged()
+}
+
+private inline fun SQLiteDatabase.writeTransaction(write: SQLiteDatabase.() -> Unit) {
+    beginTransactionNonExclusive()
+    var failure: Throwable? = null
+    try {
+        write()
+        setTransactionSuccessful()
+    } catch (error: Throwable) {
+        failure = error
+        throw error
+    } finally {
+        try {
+            endTransaction()
+        } catch (error: SQLiteException) {
+            // SQLite may have rolled back automatically on SQLITE_FULL.
+            val original = failure ?: throw error
+            original.addSuppressed(error)
+        }
+    }
+}
+
+private fun SQLiteDatabase.positions(sql: String, args: Array<String>): List<Position> =
+    rawQuery(sql, args).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(Json.decodeFromString<Position>(cursor.getString(0)))
+        }
+    }
+
+private fun Position.variant() = Variant(groupId, key.language, key.finish)
+
+private fun Position.values(slot: Int) = ContentValues().apply {
+    put("slot", slot)
+    put("printing_id", key.printingId)
+    put("language", key.language)
+    put("finish", key.finish.name)
+    put("group_id", groupId)
+    put("set_code", set?.lowercase())
+    put("sort_name", name.lowercase())
+    val searchFields = listOfNotNull(name, printedName, collectorNumber, location) + searchNames
+    put("search_text", searchFields.joinToString("\u001f").lowercase())
+    put("payload", Json.encodeToString(this@values))
+}

@@ -148,6 +148,37 @@ class CollectionProtocolTest {
         manifest.copy(positionCount = 0, chunks = emptyList()).validate()
     }
 
+    @Test fun snapshotLimitsAreCheckedBeforeReadingAnyChunks() {
+        assertThrows(IllegalArgumentException::class.java) {
+            decodeCollectionManifest(ByteArray(MAX_MANIFEST_BYTES + 1), manifest.source)
+        }
+        val fullChunk = manifest.chunks.first().copy(bytes = MAX_CHUNK_BYTES, positions = 1)
+        val excessiveChunks = List((MAX_SNAPSHOT_BYTES / MAX_CHUNK_BYTES).toInt() + 1) { fullChunk }
+        assertThrows(IllegalArgumentException::class.java) {
+            manifest.copy(chunks = excessiveChunks, positionCount = excessiveChunks.size).validate()
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            manifest.copy(positionCount = MAX_SNAPSHOT_POSITIONS + 1).validate()
+        }
+    }
+
+    @Test fun aValidChecksumCannotMakeBlankPositionIdsOrInvalidCountsAcceptable() {
+        val row = manifest.chunks.first().decode(bytes("chunk-0")).first()
+        val invalid = listOf(
+            row.copy(key = row.key.copy(printingId = "")),
+            row.copy(key = row.key.copy(language = " ")),
+            row.copy(groupId = ""),
+            row.copy(revision = ""),
+            row.copy(quantity = 0),
+            row.copy(setOwned = -1)
+        )
+        for (position in invalid) {
+            val raw = Json.encodeToString(listOf(position)).encodeToByteArray()
+            val chunk = Chunk(raw.size, 1, MessageDigest.getInstance("SHA-256").digest(raw).toHexString())
+            assertThrows(IllegalArgumentException::class.java) { chunk.decode(raw) }
+        }
+    }
+
     @Test fun retriesKeepTheReceiptAndConflictsPreserveTheCurrentValue() {
         val edits = fixture("edits").mapValues { (_, exchange) ->
             val edit = message<Edit>(exchange.jsonObject.getValue("request"))

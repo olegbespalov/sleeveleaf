@@ -1,0 +1,195 @@
+package io.sleeveleaf.collection
+
+import android.database.sqlite.SQLiteFullException
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.UUID
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class CollectionSnapshotDeviceTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val filename = "collection-test-${UUID.randomUUID()}.db"
+    private val manifest = fixture("manifest")
+    private val source = Json.decodeFromString<Message<Manifest>>(manifest.decodeToString()).body.source
+    private val chunks = listOf(fixture("chunk-0"), fixture("chunk-1"))
+
+    @Test fun pagedVariantsAndExactPositionsRemainAvailableAfterReopening() {
+        withDatabase { database, repository ->
+            repository.install(source, manifest, chunks.asFlow())
+            database.close()
+            CollectionSnapshotDatabase(context, filename).use { reopened ->
+                val offline = SqliteCollectionRepository(reopened)
+                assertEquals(source, offline.confirmed.first()?.source)
+                val all = offline.gallery(GalleryQuery(), 0, 20).first()
+                assertEquals(6, all.size)
+                assertEquals(7, all.sumOf { it.positions.size })
+                assertEquals(all.take(2), offline.gallery(GalleryQuery(), 0, 2).first())
+                assertEquals(all.drop(2), offline.gallery(GalleryQuery(), 2, 20).first())
+                val river = offline.gallery(GalleryQuery(search = "7A", set = "rvr"), 0, 20).first().single()
+                assertEquals("ancient greek", river.variant.language)
+                assertEquals(setOf("river-de", "river-en"), river.positions.map { it.key.printingId }.toSet())
+                assertTrue(river.positions.all { it.collectorNumber == "7a" && it.referenceArt })
+                assertTrue(
+                    river.positions.all { it.setSize == null && it.releaseYear == null && it.lastAddedAt == null }
+                )
+                assertEquals(river, offline.details(river.variant).first())
+                val exact = river.positions.first()
+                assertEquals(exact, offline.position(exact.key).first())
+                val manual = all.filter { row -> row.positions.all { it.set == null && it.collectorNumber == null } }
+                assertEquals(2, manual.size)
+                assertNotEquals(manual[0].variant, manual[1].variant)
+                assertTrue(manual.all { it.positions.size == 1 })
+
+                val combined = GalleryQuery(search = "PAPIERSEGEL", set = "GRD", language = "de", foilsOnly = true)
+                val foils = offline.gallery(combined, 0, 20).first()
+                assertEquals(setOf(Finish.FOIL, Finish.ETCHED), foils.map { it.variant.finish }.toSet())
+                assertEquals(
+                    Finish.ETCHED,
+                    offline.gallery(combined.copy(search = "binder c"), 0, 20).first().single().variant.finish
+                )
+            }
+        }
+    }
+
+    @Test fun interruptedAndCorruptTransfersLeaveLastSuccessfulSnapshotThenEmptyReplacesIt() {
+        withDatabase { database, repository ->
+            repository.install(source, manifest, chunks.asFlow())
+            val baseline = repository.confirmed.first()
+            val rows = repository.gallery(GalleryQuery(), 0, 20).first()
+            val original = rows.first().positions
+            val changed = listOf(original.first().copy(quantity = 3, location = "New location")) + original.drop(1)
+            val (update, raw) = snapshot("update", listOf(changed, rows.last().positions))
+            val interrupted = flow {
+                emit(raw.first())
+                assertEquals(baseline, repository.confirmed.first())
+                assertEquals(rows, repository.gallery(GalleryQuery(), 0, 20).first())
+                throw IOException("Transfer interrupted")
+            }
+            assertThrows(IOException::class.java) {
+                runBlocking { repository.install(source, update, interrupted) }
+            }
+            database.close()
+            CollectionSnapshotDatabase(context, filename).use { reopened ->
+                val offline = SqliteCollectionRepository(reopened)
+                assertEquals(baseline, offline.confirmed.first())
+                assertEquals(rows, offline.gallery(GalleryQuery(), 0, 20).first())
+                assertThrows(IllegalArgumentException::class.java) {
+                    runBlocking {
+                        val corrupt = raw.last().copyOf().apply { set(lastIndex, 0) }
+                        offline.install(source, update, flowOf(raw.first(), corrupt))
+                    }
+                }
+                assertEquals(baseline, offline.confirmed.first())
+                assertEquals(rows, offline.gallery(GalleryQuery(), 0, 20).first())
+
+                offline.install(source, update, raw.asFlow())
+                assertEquals("update", offline.confirmed.first()?.snapshotId)
+                val newRows = offline.gallery(GalleryQuery(search = "new location"), 0, 20).first()
+                assertEquals(changed, newRows.single().positions)
+
+                val (empty, _) = snapshot("empty", emptyList())
+                offline.install(source, empty, flowOf())
+                assertEquals("empty", offline.confirmed.first()?.snapshotId)
+                assertTrue(offline.gallery(GalleryQuery(), 0, 20).first().isEmpty())
+                assertNull(offline.details(rows.first().variant).first())
+                assertNull(offline.position(rows.first().positions.first().key).first())
+            }
+        }
+    }
+
+    @Test fun unsupportedFormatAndWrongSourceNeverReplaceTheConfirmedCollection() {
+        withDatabase { _, repository ->
+            repository.install(source, manifest, chunks.asFlow())
+            val baseline = repository.confirmed.first()
+            val future = manifest.decodeToString().replace("sleeveleaf.collection/1", "sleeveleaf.collection/2")
+            for ((expected, candidate) in listOf(
+                source to future.encodeToByteArray(),
+                source.copy(collectionId = UUID.randomUUID()) to manifest,
+                source.copy(generation = UUID.randomUUID()) to manifest
+            )) {
+                assertThrows(IllegalArgumentException::class.java) {
+                    runBlocking { repository.install(expected, candidate, flow { error("Read an untrusted chunk") }) }
+                }
+                assertEquals(baseline, repository.confirmed.first())
+            }
+        }
+    }
+
+    @Test fun sqliteOutOfSpaceDuringStagingLeavesThePreviousCollectionReadable() {
+        withDatabase { database, repository ->
+            repository.install(source, manifest, chunks.asFlow())
+            val baseline = repository.confirmed.first()
+            val rows = repository.gallery(GalleryQuery(), 0, 20).first()
+            val original = rows.first().positions.first()
+            val largeChunk = List(40) { index ->
+                original.copy(
+                    key = original.key.copy(printingId = "large-$index"),
+                    searchNames = listOf("Long searchable alias ".repeat(600))
+                )
+            }
+            val (update, raw) = snapshot("large", listOf(largeChunk))
+            val db = database.writableDatabase
+            val allocated = db.rawQuery("PRAGMA page_count", null).use {
+                check(it.moveToFirst())
+                it.getLong(0) * db.pageSize
+            }
+            assertEquals(allocated, db.setMaximumSize(allocated))
+            assertThrows(SQLiteFullException::class.java) {
+                runBlocking { repository.install(source, update, raw.asFlow()) }
+            }
+            assertEquals(baseline, repository.confirmed.first())
+            assertEquals(rows, repository.gallery(GalleryQuery(), 0, 20).first())
+            database.close()
+            CollectionSnapshotDatabase(context, filename).use { reopened ->
+                val offline = SqliteCollectionRepository(reopened)
+                assertEquals(baseline, offline.confirmed.first())
+                assertEquals(rows, offline.gallery(GalleryQuery(), 0, 20).first())
+            }
+        }
+    }
+
+    private fun fixture(name: String): ByteArray = instrumentation.context.assets.open("$name.json").use {
+        it.readBytes()
+    }
+
+    private fun snapshot(id: String, positions: List<List<Position>>): Pair<ByteArray, List<ByteArray>> {
+        val raw = positions.map { Json.encodeToString(it).encodeToByteArray() }
+        val manifest = Manifest(
+            source,
+            id,
+            positions.sumOf { it.size },
+            raw.zip(positions) { bytes, rows ->
+                Chunk(bytes.size, rows.size, MessageDigest.getInstance("SHA-256").digest(bytes).toHexString())
+            }
+        )
+        return Json.encodeToString(Message(Protocol.V1, manifest)).encodeToByteArray() to raw
+    }
+
+    private fun withDatabase(block: suspend (CollectionSnapshotDatabase, SqliteCollectionRepository) -> Unit) {
+        try {
+            runBlocking {
+                CollectionSnapshotDatabase(context, filename).use { database ->
+                    block(database, SqliteCollectionRepository(database))
+                }
+            }
+        } finally {
+            context.deleteDatabase(filename)
+        }
+    }
+}

@@ -19,14 +19,26 @@ internal data class ConfirmedSnapshot(val source: Source, val snapshotId: String
 
 internal data class PendingEdit(val edit: Edit, val original: Position?, val sent: Boolean, val outcome: Outcome?)
 
-/** Local reads include pending changes. No method opens a network connection. */
-internal interface CollectionRepository {
+/** Local reads of the last successful transfer. No method opens a network connection. */
+internal interface ConfirmedCollectionRepository {
     val confirmed: Flow<ConfirmedSnapshot?>
-    val pending: Flow<List<PendingEdit>>
 
     fun gallery(query: GalleryQuery, offset: Int, limit: Int): Flow<List<GalleryRow>>
 
     fun details(variant: Variant): Flow<GalleryRow?>
+
+    fun position(key: PositionKey): Flow<Position?>
+
+    /**
+     * The caller supplies the source observed through the authenticated /source route.
+     * Chunks are uncompressed and in manifest order.
+     */
+    suspend fun install(expectedSource: Source, manifest: ByteArray, chunks: Flow<ByteArray>)
+}
+
+/** Once edits are enabled, local reads include pending changes over the confirmed snapshot. */
+internal interface CollectionRepository : ConfirmedCollectionRepository {
+    val pending: Flow<List<PendingEdit>>
 
     suspend fun enqueue(edit: Edit)
 
@@ -39,9 +51,6 @@ internal interface CollectionRepository {
     suspend fun nextForDelivery(source: Source): Edit?
 
     suspend fun recordReply(source: Source, reply: EditReply)
-
-    /** Stage validated chunks in order. Only a complete snapshot can replace the last confirmed data. */
-    suspend fun install(manifest: Manifest, chunks: Flow<ByteArray>)
 }
 
 /** Call inside staging. Never publish staged rows unless this returns normally. */

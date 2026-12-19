@@ -84,6 +84,10 @@ Do not replay edits from another collection or a prior generation.
    before buffering the whole response. Hash the exact uncompressed bytes
    with SHA-256, including any final newline. Compare the lowercase hex
    digest, byte length and number of positions before accepting the chunk.
+   The Android importer accepts up to 4 MiB of manifest JSON, a snapshot ID
+   of up to 128 characters, 256 MiB of uncompressed chunks in total and
+   250,000 positions. The manifest source must match both IDs read from the
+   authenticated source endpoint.
 3. Stage the rows in private storage. Reject duplicate position keys both
    within a chunk and across chunks, even if quantities differ. Reject
    missing or extra chunks, bad digests, invalid counts and mixed snapshots.
@@ -156,14 +160,25 @@ revision. Fetch a fresh manifest after writes.
 
 ## Android repository
 
-[CollectionRepository](../android/app/src/main/kotlin/io/sleeveleaf/collection/CollectionRepository.kt)
-separates local reads and durable changes from network calls. Gallery pages
-and details include pending local edits. Pending removals remain reviewable
-even when hidden in the gallery. The delivery client freezes a request before
-sending it and records replies against the matching source and operation ID.
-Later changes must survive a reply for an earlier operation.
+[ConfirmedCollectionRepository](../android/app/src/main/kotlin/io/sleeveleaf/collection/CollectionRepository.kt)
+reads the last successfully imported snapshot from app-private SQLite. A
+transfer writes to an inactive slot. The final transaction switches the slot
+and records the last successful sync time, including for an empty snapshot.
+An interrupted transfer leaves the prior snapshot readable and discards its
+staged rows on the next import.
+
+Gallery queries page by group, language and finish. A case-insensitive
+substring can match a name, alias, collector number or location. A matching
+gallery row returns all of its exact positions, and details can look up
+either the group or a single inventory key.
+
+The planned edit repository overlays pending changes on these reads. Pending
+removals remain reviewable even when hidden in the gallery. The confirmed
+snapshot tables own neither pending edits nor scanner drafts.
 
 Run `cargo test --locked --test collection_sync` from the repository root
 and `./gradlew testDebugUnitTest --tests '*CollectionProtocolTest'` from
-`android/`. The fixture directory is a JVM test resource only. If a chunk
+`android/`. The shared fixtures are also available to the Android test APK.
+Run `./gradlew connectedDebugAndroidTest` on AgentPhone for the SQLite import
+and reopen scenarios, including an enforced SQLite space limit. If a chunk
 changes, refresh its byte count, SHA-256 and position count in the manifest.

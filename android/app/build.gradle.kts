@@ -19,6 +19,7 @@ android {
     }
     buildFeatures { compose = true }
     sourceSets["test"].resources.srcDir("../../fixtures/collection-sync")
+    sourceSets["androidTest"].assets.srcDir("../../fixtures/collection-sync")
     androidResources { generateLocaleConfig = true }
     // Keep every available translation installed for offline per-app language changes.
     bundle { language { enableSplit = false } }
