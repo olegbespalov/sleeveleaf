@@ -1103,11 +1103,17 @@ fn search(db: &Store, mut input: SearchCards) -> Result<Value> {
     let catalog = set_catalog(db, input.set.as_deref())?;
     let copies = db.copies()?;
     let overrides = db.faction_labels(&catalog.code)?;
-    let owned = album::owned_by_number(&catalog, copies.iter().filter(|e| filters.matches_copy(e)));
-    let matches = filters.cards(&catalog, &owned, &overrides);
+    let oracle = filters.oracle_matches(catalog.printings.iter());
+    let owned = album::owned_by_number(
+        &catalog,
+        copies
+            .iter()
+            .filter(|e| filters.matches_copy(e) && oracle.contains(&e.printing_id)),
+    );
+    let matches = filters.cards_with_oracle(&catalog, &owned, &overrides, &oracle);
     let factions = album::factions_by_number(&catalog, &overrides);
     let mut variants = HashMap::<&str, Vec<&Printing>>::new();
-    for printing in &catalog.printings {
+    for printing in catalog.printings.iter().filter(|p| oracle.contains(&p.id)) {
         variants.entry(&printing.number).or_default().push(printing);
     }
     let inventory = album::index_inventory(&copies, &filters);
@@ -1213,6 +1219,7 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
     }
     let empty = HashMap::new();
     let mut factions_by_set = HashMap::new();
+    let mut oracle_by_set = HashMap::new();
     let cards: Vec<_> = matches
         .iter()
         .skip(offset)
@@ -1223,12 +1230,16 @@ fn search_collection(db: &Store, input: SearchCards, mut filters: Filters) -> Re
             let factions = factions_by_set.entry(&catalog.code).or_insert_with(|| {
                 album::factions_by_number(catalog, overrides.get(&catalog.code).unwrap_or(&empty))
             });
+            let oracle = oracle_by_set
+                .entry(&catalog.code)
+                .or_insert_with(|| filters.oracle_matches(owned_printings.printings(catalog)));
             let mut result = search_row(
                 p,
                 catalog.printings.iter().filter(|v| {
                     v.number == p.number
                         && filters.matches_artist(v)
                         && filters.matches_release_year(v)
+                        && oracle.contains(&v.id)
                 }),
                 &inventory,
                 factions
@@ -3469,6 +3480,82 @@ mod tests {
                     .call("search_cards", json!({"set":"demo", "oracle_text":phrase}))
                     .await?;
                 assert_eq!(result["structuredContent"]["total"], expected, "{result}");
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn oracle_search_only_counts_copies_with_matching_card_identity() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let mut catalog = fixture::catalog();
+            let oracle_id = Uuid::new_v4();
+            catalog.printings[0].classification.oracle_id = Some(oracle_id);
+            catalog.printings[2].classification.oracle_id = Some(oracle_id);
+            catalog.printings[2].oracle_text = None;
+            // Even having the same canonical name and collector number cannot
+            // override a conflicting saved Oracle ID.
+            catalog.printings[1].classification.oracle_id = Some(Uuid::new_v4());
+            catalog.printings[1].oracle_text = None;
+            catalog.printings[3].oracle_text = None;
+            store.cache_full_set(catalog.clone())?;
+            let deck = store.create_deck("Travel")?;
+            let target = Some(DeckTarget::Existing(deck.id));
+            store.add_manual_cards_to(
+                Uuid::new_v4(),
+                &[ManualCard {
+                    name: "Paper Map".into(),
+                    set: Some(catalog.code.clone()),
+                    collector_number: Some("47a".into()),
+                    language: "de".into(),
+                    finish: ManualFinish::Foil,
+                    quantity: 3,
+                    ..ManualCard::default()
+                }],
+                target,
+            )?;
+            let add_localization = |store: &mut Store, id: &str, language: &str, quantity| {
+                store.apply_album_batch_to(
+                    &catalog,
+                    Batch {
+                        id: Uuid::new_v4(),
+                        set: catalog.code.clone(),
+                        entries: vec![Entry {
+                            printing_id: id.into(),
+                            language: language.into(),
+                            finish: "foil".into(),
+                            quantity,
+                        }],
+                    },
+                    target,
+                )
+            };
+            add_localization(&mut store, "ja-47a", "ja", 4)?;
+            let scopes = [
+                json!({"set":"demo", "scope":"owned"}),
+                json!({"collection":true}),
+                json!({"deck":"Travel"}),
+            ];
+            for mut args in scopes.clone() {
+                args["oracle_text"] = json!("synthetic oracle text");
+                let result = client.call("search_cards", args).await?;
+                assert_eq!(result["structuredContent"]["total"], 0, "{result}");
+            }
+            add_localization(&mut store, "de-47a", "de", 2)?;
+            for mut args in scopes {
+                args["oracle_text"] = json!("synthetic oracle text");
+                let result = client.call("search_cards", args).await?;
+                let found = &result["structuredContent"];
+                assert_eq!(found["total"], 1, "{result}");
+                let row = &found["cards"][0];
+                assert_eq!(row["owned_quantity"], 2, "{row}");
+                assert_eq!(
+                    row["owned_copies"].as_array().map(Vec::len),
+                    Some(1),
+                    "{row}"
+                );
+                assert_eq!(row["owned_copies"][0]["printing_id"], "de-47a", "{row}");
             }
             Ok(())
         })

@@ -13,6 +13,7 @@ mod desktop_shortcuts;
 mod gallery_title;
 #[cfg(target_os = "linux")]
 mod link_activation;
+mod oracle_input;
 mod oracle_text;
 mod quick_search_view;
 mod sets_view;
@@ -2894,11 +2895,11 @@ impl App {
                 .size(self.font.scale(FILTER_SIZE))
                 .padding(FILTER_PADDING)
                 .width(self.font.scale(205.0)),
-            text_input(&self.l.t("search-oracle-text"), &filters.oracle_text)
-                .on_input(Message::OracleText)
-                .size(self.font.scale(FILTER_SIZE))
-                .padding(FILTER_PADDING)
-                .width(self.font.scale(170.0))
+            oracle_input::view(
+                &self.l.t("search-oracle-text"),
+                &filters.oracle_text,
+                self.font
+            )
         ]
         .spacing(7)
         .align_y(Alignment::Center);

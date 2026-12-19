@@ -154,6 +154,17 @@ impl Filters {
         owned: &HashMap<String, u32>,
         overrides: &HashMap<String, String>,
     ) -> Vec<&'a Printing> {
+        let oracle = self.oracle_matches(catalog.printings.iter());
+        self.cards_with_oracle(catalog, owned, overrides, &oracle)
+    }
+
+    pub(crate) fn cards_with_oracle<'a>(
+        &self,
+        catalog: &'a Catalog,
+        owned: &HashMap<String, u32>,
+        overrides: &HashMap<String, String>,
+        oracle: &OracleMatches<'_>,
+    ) -> Vec<&'a Printing> {
         let query = normalize(&self.query);
         let matching = (!query.is_empty()).then(|| {
             catalog
@@ -168,7 +179,55 @@ impl Filters {
             owned,
             overrides,
             matching.as_ref(),
+            oracle,
         )
+    }
+
+    pub(crate) fn oracle_matches<'a>(
+        &self,
+        printings: impl Iterator<Item = &'a Printing> + Clone,
+    ) -> OracleMatches<'a> {
+        let phrase = normalize_oracle_phrase(&self.oracle_text);
+        if phrase.is_empty() {
+            return OracleMatches(None);
+        }
+
+        let mut matches = HashSet::new();
+        let mut references = HashMap::<_, Vec<_>>::new();
+        for printing in printings.clone() {
+            if printing
+                .oracle_text
+                .iter()
+                .flatten()
+                .any(|section| normalize_oracle_phrase(&section.text).contains(&phrase))
+            {
+                matches.insert(printing.id.as_str());
+                if !printing.is_manual() {
+                    references
+                        .entry(localization_key(printing))
+                        .or_default()
+                        .push(printing.classification.oracle_id);
+                }
+            }
+        }
+
+        // A missing localization can use saved English rules for the same
+        // catalog printing. A manual entry or conflicting Oracle ID cannot.
+        for printing in printings.filter(|p| !p.is_manual() && p.oracle_text.is_none()) {
+            if references
+                .get(&localization_key(printing))
+                .is_some_and(|ids| {
+                    ids.iter().any(|id| {
+                        id.is_none()
+                            || printing.classification.oracle_id.is_none()
+                            || *id == printing.classification.oracle_id
+                    })
+                })
+            {
+                matches.insert(printing.id.as_str());
+            }
+        }
+        OracleMatches(Some(matches))
     }
 
     fn cards_matching<'a, 'b>(
@@ -177,11 +236,11 @@ impl Filters {
         owned: &HashMap<String, u32>,
         overrides: &'b HashMap<String, String>,
         matching: Option<&HashSet<&str>>,
+        oracle: &OracleMatches<'_>,
     ) -> Vec<&'a Printing>
     where
         'a: 'b,
     {
-        let oracle_phrase = normalize_oracle_phrase(&self.oracle_text);
         let factions = (self.faction != FactionFilter::Any).then(|| {
             printing_factions(printings.clone().map(|p| -> &'b Printing { p }), overrides)
         });
@@ -216,17 +275,22 @@ impl Filters {
                     && faction_matches
                     && self.universe.accepts(p)
                     && self.matches_artist(p)
-                    && (oracle_phrase.is_empty()
-                        || p.oracle_text
-                            .as_deref()
-                            .unwrap_or_default()
-                            .iter()
-                            .any(|section| {
-                                normalize_oracle_phrase(&section.text).contains(&oracle_phrase)
-                            }))
+                    && oracle.contains(&p.id)
             }),
         )
     }
+}
+
+pub(crate) struct OracleMatches<'a>(Option<HashSet<&'a str>>);
+
+impl OracleMatches<'_> {
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        self.0.as_ref().is_none_or(|ids| ids.contains(id))
+    }
+}
+
+fn localization_key(printing: &Printing) -> (&str, &str, &str) {
+    (&printing.set, &printing.number, &printing.name)
 }
 
 fn normalize_oracle_phrase(text: &str) -> String {
@@ -577,13 +641,20 @@ fn finish_cards_indexed<'a>(
 ) -> Vec<FinishCard<'a>> {
     let mut quantities = HashMap::<String, u32>::new();
     let mut groups = HashMap::<&str, BTreeMap<(&str, &str), FinishCard<'_>>>::new();
+    let variants = printings
+        .iter()
+        .filter_map(|(i, _)| catalog.printings.get(*i));
+    let oracle = filters.oracle_matches(variants.clone());
     let rank =
         |p: &Printing, language: &str| (p.lang != language, p.image.is_none(), p.lang != "en");
     for &(printing_index, _) in printings {
         let Some(printing) = catalog.printings.get(printing_index) else {
             continue;
         };
-        let Some(copies) = inventory.get(printing.id.as_str()) else {
+        let Some(copies) = inventory
+            .get(printing.id.as_str())
+            .filter(|_| oracle.contains(&printing.id))
+        else {
             continue;
         };
         for copy in copies.iter().copied().filter(|copy| copy.quantity > 0) {
@@ -636,12 +707,11 @@ fn finish_cards_indexed<'a>(
     });
     filters
         .cards_matching(
-            printings
-                .iter()
-                .filter_map(|(i, _)| catalog.printings.get(*i)),
+            variants,
             &quantities,
             overrides,
             matching.as_ref().filter(|_| locations.is_none()),
+            &oracle,
         )
         .into_iter()
         .filter_map(|p| groups.remove(p.number.as_str()))
