@@ -40,7 +40,7 @@ import io.sleeveleaf.scanner.R
 import io.sleeveleaf.scanner.Shoot
 
 @Composable
-internal fun CollectionPairingApp(model: CollectionPairingModel, onBack: () -> Unit) {
+internal fun CollectionPairingApp(model: CollectionPairingModel) {
     val state by model.screen.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var camera by rememberSaveable { mutableStateOf(false) }
@@ -92,7 +92,6 @@ internal fun CollectionPairingApp(model: CollectionPairingModel, onBack: () -> U
         Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        TextButton(onClick = onBack) { Text(stringResource(R.string.collection_back_to_scanner)) }
         Text(stringResource(R.string.collection_sharing), style = MaterialTheme.typography.headlineLarge)
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (state.readable && !state.paired && !state.busy) {

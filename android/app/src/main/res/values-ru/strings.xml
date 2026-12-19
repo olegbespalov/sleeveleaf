@@ -80,7 +80,6 @@
         <item quantity="other">%d карты готовы</item>
     </plurals>
     <string name="collection_sharing">Подключение к коллекции</string>
-    <string name="collection_back_to_scanner">Назад к сканеру</string>
     <string name="collection_pair_help">В настройках Sleeveleaf на компьютере включите доступ к коллекции с Android и выберите «Подсоединить телефон».</string>
     <string name="collection_scan_code">Сканировать QR-код коллекции</string>
     <string name="collection_camera_help">Наведите камеру на код подключения к коллекции на компьютере.</string>
@@ -103,4 +102,9 @@
     <string name="collection_clear">Удалить сохранённое подключение</string>
     <string name="collection_clear_title">Удалить сохранённое подключение с телефона?</string>
     <string name="collection_clear_warning">Для повторного подключения понадобится новый код. Если остались неотправленные изменения, вернитесь к исходной коллекции перед удалением локальных данных.</string>
+    <string name="collection_tab">Коллекция</string>
+    <string name="scanner_tab">Сканер</string>
+    <string name="sync_tab">Синхронизация</string>
+    <string name="collection_first_sync">Синхронизируйте коллекцию с компьютером, чтобы просматривать карты офлайн.</string>
+    <string name="collection_open_sync">Открыть синхронизацию</string>
 </resources>

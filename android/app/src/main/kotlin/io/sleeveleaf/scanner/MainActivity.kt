@@ -42,8 +42,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -54,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +73,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.sleeveleaf.collection.CollectionPairingApp
 import io.sleeveleaf.collection.CollectionPairingModel
+import io.sleeveleaf.collection.CollectionScreen
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -90,14 +94,43 @@ class MainActivity : ComponentActivity() {
             }
             MaterialTheme(colorScheme = colors) {
                 Surface(Modifier.fillMaxSize()) {
-                    var showCollection by rememberSaveable { mutableStateOf(false) }
-                    BackHandler(enabled = showCollection) { showCollection = false }
-                    if (showCollection) {
-                        CollectionPairingApp(collectionPairing) { showCollection = false }
-                    } else {
-                        ScannerApp(model, { showCollection = true }) { UiLocalization.select(this, it) }
-                    }
+                    SleeveleafApp(model, collectionPairing) { UiLocalization.select(this, it) }
                 }
+            }
+        }
+    }
+}
+
+private enum class Section(val label: Int) {
+    Collection(R.string.collection_tab),
+    Scanner(R.string.scanner_tab),
+    Sync(R.string.sync_tab)
+}
+
+@Composable
+private fun SleeveleafApp(
+    scanner: ScannerModel,
+    collection: CollectionPairingModel,
+    onUiLanguage: (UiLanguage) -> Unit
+) {
+    var section by rememberSaveable { mutableStateOf(Section.Collection) }
+    val state = rememberSaveableStateHolder()
+    BackHandler(enabled = section != Section.Collection) { section = Section.Collection }
+    Column(Modifier.fillMaxSize().systemBarsPadding()) {
+        PrimaryTabRow(selectedTabIndex = section.ordinal) {
+            for (destination in Section.entries) {
+                Tab(
+                    selected = section == destination,
+                    onClick = { section = destination },
+                    text = { Text(stringResource(destination.label)) }
+                )
+            }
+        }
+        state.SaveableStateProvider(section.name) {
+            when (section) {
+                Section.Collection -> CollectionScreen { section = Section.Sync }
+                Section.Scanner -> ScannerApp(scanner, onUiLanguage)
+                Section.Sync -> CollectionPairingApp(collection)
             }
         }
     }
@@ -106,7 +139,7 @@ class MainActivity : ComponentActivity() {
 internal enum class Shoot { Card, Pair, CollectionPair }
 
 @Composable
-private fun ScannerApp(model: ScannerModel, onCollection: () -> Unit, onUiLanguage: (UiLanguage) -> Unit) {
+private fun ScannerApp(model: ScannerModel, onUiLanguage: (UiLanguage) -> Unit) {
     val s by model.screen.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var camera by rememberSaveable { mutableStateOf<Shoot?>(null) }
@@ -128,6 +161,9 @@ private fun ScannerApp(model: ScannerModel, onCollection: () -> Unit, onUiLangua
         }
     }
 
+    BackHandler(enabled = camera != null || s.review != null) {
+        if (camera != null) camera = null else model.dismissReview()
+    }
     val capture = camera
     if (capture != null) {
         CameraScreen(capture, onClose = { camera = null }, onError = {
@@ -195,7 +231,6 @@ private fun ScannerApp(model: ScannerModel, onCollection: () -> Unit, onUiLangua
         }
         Text(stringResource(R.string.tagline), style = MaterialTheme.typography.bodyMedium)
         InterfaceLanguageMenu(onUiLanguage)
-        OutlinedButton(onClick = onCollection) { Text(stringResource(R.string.collection_sharing)) }
         if (index == null) Text(stringResource(R.string.intro))
         if (index != null) {
             Text(

@@ -164,7 +164,7 @@ same submission returns the same acknowledgement without increasing counts.
 ## Android collection pairing
 
 Turn on **Settings → Android collection sharing** on the desktop and choose
-**Pair a phone**. On Android, open **Collection sharing**, scan the collection
+**Pair a phone**. On Android, open **Sync**, scan the collection
 QR, then approve the phone on the desktop. Android verifies the pinned desktop
 public key during TLS before sending the one-time pairing secret.
 

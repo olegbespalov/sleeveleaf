@@ -78,7 +78,6 @@
         <item quantity="other">%d Karten bereit</item>
     </plurals>
     <string name="collection_sharing">Sammlungsfreigabe</string>
-    <string name="collection_back_to_scanner">Zurück zum Scanner</string>
     <string name="collection_pair_help">Aktiviere in den Desktop-Einstellungen die Android-Sammlungsfreigabe und wähle „Smartphone koppeln“.</string>
     <string name="collection_scan_code">Sammlungs-QR-Code scannen</string>
     <string name="collection_camera_help">Richte die Kamera auf den Code für die Sammlungsfreigabe auf deinem Computer.</string>
@@ -101,4 +100,9 @@
     <string name="collection_clear">Gespeicherte Verbindung löschen</string>
     <string name="collection_clear_title">Gespeicherte Verbindung auf diesem Telefon löschen?</string>
     <string name="collection_clear_warning">Für die nächste Verbindung brauchst du einen neuen Code. Wenn Änderungen noch nicht gesendet wurden, verbinde dich vor dem Löschen lokaler Daten erneut mit der ursprünglichen Sammlung.</string>
+    <string name="collection_tab">Sammlung</string>
+    <string name="scanner_tab">Scanner</string>
+    <string name="sync_tab">Sync</string>
+    <string name="collection_first_sync">Synchronisiere deine Sammlung mit dem Computer, um deine Karten offline anzusehen.</string>
+    <string name="collection_open_sync">Sync öffnen</string>
 </resources>

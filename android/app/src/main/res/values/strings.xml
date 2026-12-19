@@ -81,7 +81,6 @@
         <item quantity="other">%d cards ready</item>
     </plurals>
     <string name="collection_sharing">Collection sharing</string>
-    <string name="collection_back_to_scanner">Back to scanner</string>
     <string name="collection_pair_help">In desktop Settings, turn on Android collection sharing and choose Pair a phone.</string>
     <string name="collection_scan_code">Scan collection QR code</string>
     <string name="collection_camera_help">Point the camera at the collection sharing code on your desktop.</string>
@@ -104,4 +103,9 @@
     <string name="collection_clear">Clear saved connection</string>
     <string name="collection_clear_title">Clear this phone’s saved connection?</string>
     <string name="collection_clear_warning">You will need a new code to reconnect. If you have unsent edits, reconnect to the original collection before clearing local data.</string>
+    <string name="collection_tab">Collection</string>
+    <string name="scanner_tab">Scanner</string>
+    <string name="sync_tab">Sync</string>
+    <string name="collection_first_sync">Sync with your desktop to browse your cards offline.</string>
+    <string name="collection_open_sync">Open Sync</string>
 </resources>
