@@ -1,0 +1,126 @@
+package io.sleeveleaf.collection
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.os.Build
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.zxing.ReaderException
+import io.sleeveleaf.scanner.R
+import io.sleeveleaf.scanner.readPairing
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal data class CollectionPairingScreen(
+    val busy: Boolean = false,
+    val readable: Boolean = false,
+    val paired: Boolean = false,
+    val notice: Int? = null
+)
+
+internal class CollectionPairingModel(app: Application) : AndroidViewModel(app) {
+    private val store = CollectionPairingStore(File(app.noBackupFilesDir, "collection-pairing"))
+    private val client = CollectionPairingClient()
+    private var pairing: SavedCollectionPairing? = null
+    private var readable = false
+    private val mutable = MutableStateFlow(CollectionPairingScreen())
+    val screen = mutable.asStateFlow()
+
+    init {
+        run {
+            pairing = withContext(Dispatchers.IO) { store.read() }
+            readable = true
+            null
+        }
+    }
+
+    fun notice(message: Int) {
+        mutable.value = mutable.value.copy(notice = message)
+    }
+
+    fun pair(raw: String) = pair { raw }
+
+    fun pair(bitmap: Bitmap) = pair {
+        try {
+            readPairing(bitmap)
+        } catch (_: ReaderException) {
+            throw CollectionPairingFailure(PairingProblem.INVALID_CODE)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun pair(decode: () -> String) {
+        if (!readable) return
+        run(R.string.collection_waiting_approval) {
+            val previous = pairing
+            val (saved, observed) = withContext(Dispatchers.IO) {
+                val name = Build.MODEL.trim().ifBlank { getApplication<Application>().getString(R.string.app_name) }
+                val approved = client.pair(decode(), name)
+                val saved = approved.renew(previous)
+                store.write(saved)
+                saved to approved.grant.source
+            }
+            pairing = saved
+            connectionNotice(saved, observed)
+        }
+    }
+
+    fun reconnect() {
+        val saved = pairing ?: return
+        run(R.string.collection_checking) {
+            val observed = withContext(Dispatchers.IO) { client.source(saved) }
+            connectionNotice(saved, observed)
+        }
+    }
+
+    fun clear() {
+        run {
+            withContext(Dispatchers.IO) { store.clear() }
+            pairing = null
+            readable = true
+            null
+        }
+    }
+
+    private fun connectionNotice(saved: SavedCollectionPairing, observed: Source): Int =
+        if (observed.generation == saved.grant.source.generation) {
+            R.string.collection_verified
+        } else {
+            R.string.collection_generation_changed
+        }
+
+    private fun run(waiting: Int? = null, block: suspend () -> Int?) {
+        if (mutable.value.busy) return
+        mutable.value = mutable.value.copy(busy = true, notice = waiting)
+        viewModelScope.launch {
+            val notice = try {
+                block()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: CollectionPairingFailure) {
+                error.problem.label()
+            } catch (_: Exception) {
+                R.string.collection_storage_error
+            }
+            mutable.value = CollectionPairingScreen(readable = readable, paired = pairing != null, notice = notice)
+        }
+    }
+}
+
+private fun PairingProblem.label(): Int = when (this) {
+    PairingProblem.INVALID_CODE -> R.string.collection_invalid_code
+    PairingProblem.CODE_EXPIRED -> R.string.collection_code_expired
+    PairingProblem.DENIED -> R.string.collection_denied
+    PairingProblem.REVOKED -> R.string.collection_revoked
+    PairingProblem.KEY_CHANGED -> R.string.collection_key_changed
+    PairingProblem.COLLECTION_CHANGED -> R.string.collection_identity_changed
+    PairingProblem.INCOMPATIBLE -> R.string.collection_incompatible
+    PairingProblem.UNREACHABLE -> R.string.collection_unreachable
+    PairingProblem.SECURE_CONNECTION_FAILED -> R.string.collection_secure_connection_failed
+}

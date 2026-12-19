@@ -80,4 +80,28 @@
         <item quantity="one">%d card ready</item>
         <item quantity="other">%d cards ready</item>
     </plurals>
+    <string name="collection_sharing">Collection sharing</string>
+    <string name="collection_back_to_scanner">Back to scanner</string>
+    <string name="collection_pair_help">In desktop Settings, turn on Android collection sharing and choose Pair a phone.</string>
+    <string name="collection_scan_code">Scan collection QR code</string>
+    <string name="collection_camera_help">Point the camera at the collection sharing code on your desktop.</string>
+    <string name="collection_waiting_approval">Confirm this phone on the desktop.</string>
+    <string name="collection_saved">Desktop pairing saved on this phone.</string>
+    <string name="collection_check_connection">Check connection</string>
+    <string name="collection_checking">Checking the saved desktop connection…</string>
+    <string name="collection_verified">Connected to your paired collection.</string>
+    <string name="collection_invalid_code">Use a QR code from Android collection sharing in desktop Settings.</string>
+    <string name="collection_code_expired">The pairing code expired or was already used. Request a new code on the desktop.</string>
+    <string name="collection_denied">The desktop refused this connection. Start pairing again and approve this phone on the desktop.</string>
+    <string name="collection_revoked">This phone’s access has been revoked. Pair again with the original desktop collection.</string>
+    <string name="collection_key_changed">The desktop key changed. Verify the computer and pair again with the original collection.</string>
+    <string name="collection_identity_changed">This is a different collection. Unsent changes belong to your original collection.</string>
+    <string name="collection_generation_changed">The desktop collection was restored. Review any unsent changes before syncing.</string>
+    <string name="collection_incompatible">This desktop response is incompatible. Check the Sleeveleaf version on the desktop.</string>
+    <string name="collection_unreachable">Could not reach the desktop. Check that sharing is on and both devices are on the same local network.</string>
+    <string name="collection_secure_connection_failed">Could not verify the desktop’s secure connection.</string>
+    <string name="collection_storage_error">Could not read or save the pairing on this phone.</string>
+    <string name="collection_clear">Clear saved connection</string>
+    <string name="collection_clear_title">Clear this phone’s saved connection?</string>
+    <string name="collection_clear_warning">You will need a new code to reconnect. If you have unsent edits, reconnect to the original collection before clearing local data.</string>
 </resources>

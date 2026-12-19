@@ -77,4 +77,28 @@
         <item quantity="one">%d Karte bereit</item>
         <item quantity="other">%d Karten bereit</item>
     </plurals>
+    <string name="collection_sharing">Sammlungsfreigabe</string>
+    <string name="collection_back_to_scanner">Zurück zum Scanner</string>
+    <string name="collection_pair_help">Aktiviere in den Desktop-Einstellungen die Android-Sammlungsfreigabe und wähle „Smartphone koppeln“.</string>
+    <string name="collection_scan_code">Sammlungs-QR-Code scannen</string>
+    <string name="collection_camera_help">Richte die Kamera auf den Code für die Sammlungsfreigabe auf deinem Computer.</string>
+    <string name="collection_waiting_approval">Bestätige dieses Telefon am Computer.</string>
+    <string name="collection_saved">Die Kopplung mit dem Computer ist auf diesem Telefon gespeichert.</string>
+    <string name="collection_check_connection">Verbindung prüfen</string>
+    <string name="collection_checking">Gespeicherte Verbindung zum Computer wird geprüft…</string>
+    <string name="collection_verified">Mit der gekoppelten Sammlung verbunden.</string>
+    <string name="collection_invalid_code">Verwende einen QR-Code aus der Android-Sammlungsfreigabe in den Desktop-Einstellungen.</string>
+    <string name="collection_code_expired">Der Kopplungscode ist abgelaufen oder wurde bereits verwendet. Erstelle am Computer einen neuen Code.</string>
+    <string name="collection_denied">Der Computer hat die Verbindung abgelehnt. Starte die Kopplung erneut und bestätige dieses Telefon am Computer.</string>
+    <string name="collection_revoked">Der Zugriff für dieses Telefon wurde widerrufen. Kopple es erneut mit der ursprünglichen Sammlung am Computer.</string>
+    <string name="collection_key_changed">Der Schlüssel des Computers hat sich geändert. Prüfe den Computer und kopple ihn erneut mit der ursprünglichen Sammlung.</string>
+    <string name="collection_identity_changed">Das ist eine andere Sammlung. Nicht gesendete Änderungen gehören zur ursprünglichen Sammlung.</string>
+    <string name="collection_generation_changed">Die Sammlung am Computer wurde wiederhergestellt. Prüfe vor dem Synchronisieren, ob Änderungen noch nicht gesendet wurden.</string>
+    <string name="collection_incompatible">Die Antwort des Computers ist inkompatibel. Prüfe die Sleeveleaf-Version am Computer.</string>
+    <string name="collection_unreachable">Der Computer ist nicht erreichbar. Prüfe, ob die Freigabe aktiv ist und beide Geräte im selben lokalen Netzwerk sind.</string>
+    <string name="collection_secure_connection_failed">Die sichere Verbindung zum Computer konnte nicht überprüft werden.</string>
+    <string name="collection_storage_error">Die Kopplung auf diesem Telefon konnte nicht gelesen oder gespeichert werden.</string>
+    <string name="collection_clear">Gespeicherte Verbindung löschen</string>
+    <string name="collection_clear_title">Gespeicherte Verbindung auf diesem Telefon löschen?</string>
+    <string name="collection_clear_warning">Für die nächste Verbindung brauchst du einen neuen Code. Wenn Änderungen noch nicht gesendet wurden, verbinde dich vor dem Löschen lokaler Daten erneut mit der ursprünglichen Sammlung.</string>
 </resources>

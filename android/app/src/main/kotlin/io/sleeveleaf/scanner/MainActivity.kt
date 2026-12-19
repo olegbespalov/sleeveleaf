@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -67,10 +68,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.sleeveleaf.collection.CollectionPairingApp
+import io.sleeveleaf.collection.CollectionPairingModel
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<ScannerModel>()
+    private val collectionPairing by viewModels<CollectionPairingModel>()
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(UiLocalization.localizedContext(newBase))
@@ -86,17 +90,23 @@ class MainActivity : ComponentActivity() {
             }
             MaterialTheme(colorScheme = colors) {
                 Surface(Modifier.fillMaxSize()) {
-                    ScannerApp(model) { UiLocalization.select(this, it) }
+                    var showCollection by rememberSaveable { mutableStateOf(false) }
+                    BackHandler(enabled = showCollection) { showCollection = false }
+                    if (showCollection) {
+                        CollectionPairingApp(collectionPairing) { showCollection = false }
+                    } else {
+                        ScannerApp(model, { showCollection = true }) { UiLocalization.select(this, it) }
+                    }
                 }
             }
         }
     }
 }
 
-private enum class Shoot { Card, Pair }
+internal enum class Shoot { Card, Pair, CollectionPair }
 
 @Composable
-private fun ScannerApp(model: ScannerModel, onUiLanguage: (UiLanguage) -> Unit) {
+private fun ScannerApp(model: ScannerModel, onCollection: () -> Unit, onUiLanguage: (UiLanguage) -> Unit) {
     val s by model.screen.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var camera by rememberSaveable { mutableStateOf<Shoot?>(null) }
@@ -185,6 +195,7 @@ private fun ScannerApp(model: ScannerModel, onUiLanguage: (UiLanguage) -> Unit) 
         }
         Text(stringResource(R.string.tagline), style = MaterialTheme.typography.bodyMedium)
         InterfaceLanguageMenu(onUiLanguage)
+        OutlinedButton(onClick = onCollection) { Text(stringResource(R.string.collection_sharing)) }
         if (index == null) Text(stringResource(R.string.intro))
         if (index != null) {
             Text(
@@ -400,7 +411,7 @@ private fun ReviewScreen(s: ScannerScreen, review: Review, index: SetIndex, mode
 }
 
 @Composable
-private fun CameraScreen(mode: Shoot, onClose: () -> Unit, onError: (Int) -> Unit, onCapture: (Bitmap) -> Unit) {
+internal fun CameraScreen(mode: Shoot, onClose: () -> Unit, onError: (Int) -> Unit, onCapture: (Bitmap) -> Unit) {
     val context = LocalContext.current
     val life = LocalLifecycleOwner.current
     val executor = remember(context) { ContextCompat.getMainExecutor(context) }
@@ -431,16 +442,25 @@ private fun CameraScreen(mode: Shoot, onClose: () -> Unit, onError: (Int) -> Uni
             provider?.unbind(preview, useCase)
         }
     }
-    val isPair = mode == Shoot.Pair
+    val title = when (mode) {
+        Shoot.Pair -> R.string.pair_title
+        Shoot.CollectionPair -> R.string.collection_scan_code
+        Shoot.Card -> R.string.scan
+    }
+    val help = when (mode) {
+        Shoot.Pair -> R.string.pair_help
+        Shoot.CollectionPair -> R.string.collection_camera_help
+        Shoot.Card -> R.string.scan_help
+    }
     Column(
         Modifier.fillMaxSize().systemBarsPadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(11.dp)
     ) {
         Text(
-            stringResource(if (isPair) R.string.pair_title else R.string.scan),
+            stringResource(title),
             style = MaterialTheme.typography.headlineMedium
         )
-        Text(stringResource(if (isPair) R.string.pair_help else R.string.scan_help))
+        Text(stringResource(help))
         AndroidView(
             factory = { view.apply { contentDescription = cameraDescription } },
             modifier = Modifier.weight(1f).fillMaxWidth()
@@ -465,7 +485,7 @@ private fun CameraScreen(mode: Shoot, onClose: () -> Unit, onError: (Int) -> Uni
                         }
                     }
                 )
-            }) { Text(stringResource(if (isPair) R.string.capture_pair else R.string.capture_card)) }
+            }) { Text(stringResource(if (mode == Shoot.Card) R.string.capture_card else R.string.capture_pair)) }
             TextButton(onClick = onClose, enabled = !busy) { Text(stringResource(R.string.cancel)) }
         }
     }

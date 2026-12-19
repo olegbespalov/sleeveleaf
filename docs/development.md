@@ -152,7 +152,7 @@ and `values-ru`. The interface language does not change card names, Oracle text,
 owned languages, or search and scanner matching. Data keys and network fields
 are not localized.
 
-## Android pairing
+## Android scanner pairing
 
 The receiver starts only on request, binds to the selected private IPv4
 interface, and stops when the receiving screen closes or after ten minutes.
@@ -160,6 +160,25 @@ The QR embeds the TLS certificate fingerprint and a temporary bearer token.
 Only a versioned catalog index and batch submission are exposed. A submitted
 batch is committed with its UUID in the same SQLite transaction. Repeating the
 same submission returns the same acknowledgement without increasing counts.
+
+## Android collection pairing
+
+Turn on **Settings → Android collection sharing** on the desktop and choose
+**Pair a phone**. On Android, open **Collection sharing**, scan the collection
+QR, then approve the phone on the desktop. Android verifies the pinned desktop
+public key during TLS before sending the one-time pairing secret.
+
+After restarting the desktop, turn on sharing again. On the phone, tap
+**Check connection** to verify the saved desktop at the same address. Android
+encrypts its per-device credential with Android Keystore and stores the
+pairing outside backups. A new desktop key or a revoked credential calls for
+another QR. Re-pairing preserves the original collection binding and does
+not move changes to a different collection. **Clear saved connection** asks
+for confirmation and removes the phone's collection pairing independently
+of the scanner draft.
+
+This screen verifies a connection. See the [collection plan](android-collection-plan.md)
+for address discovery, snapshot transfer, and offline edits.
 
 ## Local data and bundled assets
 

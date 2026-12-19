@@ -79,4 +79,28 @@
         <item quantity="many">%d карт готово</item>
         <item quantity="other">%d карты готовы</item>
     </plurals>
+    <string name="collection_sharing">Подключение к коллекции</string>
+    <string name="collection_back_to_scanner">Назад к сканеру</string>
+    <string name="collection_pair_help">В настройках Sleeveleaf на компьютере включите доступ к коллекции с Android и выберите «Подсоединить телефон».</string>
+    <string name="collection_scan_code">Сканировать QR-код коллекции</string>
+    <string name="collection_camera_help">Наведите камеру на код подключения к коллекции на компьютере.</string>
+    <string name="collection_waiting_approval">Подтвердите подключение телефона на компьютере.</string>
+    <string name="collection_saved">Подключение к компьютеру сохранено на телефоне.</string>
+    <string name="collection_check_connection">Проверить подключение</string>
+    <string name="collection_checking">Проверяем сохранённое подключение к компьютеру…</string>
+    <string name="collection_verified">Подключение к вашей коллекции подтверждено.</string>
+    <string name="collection_invalid_code">Используйте QR-код из настроек доступа к коллекции с Android на компьютере.</string>
+    <string name="collection_code_expired">Срок действия кода истёк или код уже использовали. Получите новый код на компьютере.</string>
+    <string name="collection_denied">Компьютер отклонил подключение. Начните подключение заново и подтвердите телефон на компьютере.</string>
+    <string name="collection_revoked">Доступ с этого телефона отозван. Подключитесь заново к исходной коллекции.</string>
+    <string name="collection_key_changed">Ключ компьютера изменился. Проверьте компьютер и подключитесь заново к исходной коллекции.</string>
+    <string name="collection_identity_changed">Это другая коллекция. Неотправленные изменения относятся к исходной коллекции.</string>
+    <string name="collection_generation_changed">Коллекция на компьютере восстановлена из копии. Проверьте неотправленные изменения перед синхронизацией.</string>
+    <string name="collection_incompatible">Ответ компьютера несовместим. Проверьте версию Sleeveleaf на компьютере.</string>
+    <string name="collection_unreachable">Не удалось связаться с компьютером. Проверьте, включён ли доступ и находятся ли оба устройства в одной локальной сети.</string>
+    <string name="collection_secure_connection_failed">Не удалось проверить защищённое подключение к компьютеру.</string>
+    <string name="collection_storage_error">Не удалось прочитать или сохранить подключение на телефоне.</string>
+    <string name="collection_clear">Удалить сохранённое подключение</string>
+    <string name="collection_clear_title">Удалить сохранённое подключение с телефона?</string>
+    <string name="collection_clear_warning">Для повторного подключения понадобится новый код. Если остались неотправленные изменения, вернитесь к исходной коллекции перед удалением локальных данных.</string>
 </resources>
