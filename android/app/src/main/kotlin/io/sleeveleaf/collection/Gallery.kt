@@ -47,6 +47,7 @@ internal data class GalleryQuery(
     }
 }
 
+@Serializable
 internal data class OwnedSet(
     val code: String,
     val name: String,
@@ -77,6 +78,7 @@ internal fun List<OwnedSet>.browse(search: String, universe: String?, order: Set
     }.sortedWith(sort.then(byName))
 }
 
+@Serializable
 internal data class GalleryOptions(
     val albums: List<OwnedSet>,
     val unique: Int,
@@ -84,10 +86,10 @@ internal data class GalleryOptions(
     val foils: Long,
     val counts: Map<Facet, Map<String, Long>>,
     val choices: Map<Facet, Set<String>>,
-    val properties: Map<String?, PropertyChoices> = emptyMap(),
+    val properties: Map<String, PropertyChoices> = emptyMap(),
     val estimate: Estimate? = null
 ) {
-    fun propertiesFor(type: String?) = properties[type] ?: PropertyChoices()
+    fun propertiesFor(type: String?) = properties[type.orEmpty()] ?: PropertyChoices()
 
     val sets get() = albums.map { it.code }
     val languages get() = choices[Facet.LANGUAGE].orEmpty().toList()
@@ -132,6 +134,34 @@ internal fun Position.facets(): Map<Facet, Set<String>> {
     )
 }
 
+// Only data used by the summary and filter menus. Rules, aliases, and artwork stay out of this index.
+@Serializable
+internal data class SummaryRow(
+    val groupId: String,
+    val quantity: Int,
+    val foil: Boolean,
+    val set: String?,
+    val collectorNumber: String?,
+    val setName: String?,
+    val setSize: Int?,
+    val setOwned: Int?,
+    val year: Int?,
+    val eligible: Boolean?,
+    val facets: Map<Facet, Set<String>>,
+    val properties: Map<String, PropertyChoices>,
+    val quote: Quote?
+)
+
+internal fun Position.summaryRow(): SummaryRow {
+    val labels = facets()
+    val properties = mutableMapOf<String, PropertyChoices>()
+    properties.include(this, labels.getValue(Facet.TYPE))
+    return SummaryRow(
+        groupId, quantity, key.finish != Finish.NONFOIL, set?.lowercase(), collectorNumber, setName, setSize,
+        setOwned, gallery?.setYear, gallery?.countsForProgress, labels, properties, details?.quote
+    )
+}
+
 private class AlbumBuilder(val code: String) {
     private val estimate = EstimateBuilder()
     var name: String? = null
@@ -144,21 +174,21 @@ private class AlbumBuilder(val code: String) {
     private var savedOwned: Int? = null
     val universes = mutableSetOf<String>()
 
-    fun add(position: Position, worlds: Set<String>) {
+    fun add(position: SummaryRow, worlds: Set<String>) {
         estimate.add(position)
         name = name ?: position.setName
-        year = year ?: position.gallery?.setYear
+        year = year ?: position.year
         size = size ?: position.setSize?.takeIf { it > 0 }
         val number = position.collectorNumber
         if (number == null) {
             unnumbered.add(position.groupId)
         } else {
             numbers.add(number)
-            if (position.gallery?.countsForProgress == true) eligible.add(number)
+            if (position.eligible == true) eligible.add(number)
         }
         // Older snapshots report the numerator, but no eligibility per number.
         // Pending copies reuse eligibility only for an exact number in the snapshot.
-        if (position.gallery == null && position.setSize != null) {
+        if (position.eligible == null && position.setSize != null) {
             legacy = true
             savedOwned = savedOwned ?: position.setOwned
         }
@@ -181,25 +211,37 @@ private class AlbumBuilder(val code: String) {
     }
 }
 
-// Consume the cursor once. Retain only distinct keys and totals, never the entire snapshot.
 internal fun Sequence<Position>.summarize(): GalleryOptions {
-    val unique = mutableSetOf<Pair<String?, String>>()
-    val albums = sortedMapOf<String, AlbumBuilder>()
-    val choices = mutableMapOf<Facet, MutableSet<String>>()
-    val counts = mutableMapOf<Facet, MutableMap<String, Long>>()
-    val properties = mutableMapOf<String?, PropertyChoices>()
-    val estimate = EstimateBuilder()
-    var copies = 0L
-    var foils = 0L
-    for (p in this) {
-        properties.include(p)
+    val builder = SummaryBuilder()
+    for (row in this) builder.add(row.summaryRow())
+    return builder.build()
+}
+
+internal class SummaryBuilder {
+    private val unique = mutableSetOf<Pair<String?, String>>()
+    private val albums = sortedMapOf<String, AlbumBuilder>()
+    private val choices = mutableMapOf<Facet, MutableSet<String>>()
+    private val counts = mutableMapOf<Facet, MutableMap<String, Long>>()
+    private val properties = mutableMapOf<String, PropertyChoices>()
+    private val estimate = EstimateBuilder()
+    private var copies = 0L
+    private var foils = 0L
+
+    fun add(p: SummaryRow) {
+        for ((key, group) in p.properties) {
+            val options = properties.getOrPut(key) { PropertyChoices() }
+            options.subtypes.addAll(group.subtypes)
+            options.keywords.addAll(group.keywords)
+            options.combat = options.combat || group.combat
+            options.mana = options.mana || group.mana
+        }
         estimate.add(p)
-        val code = p.set?.lowercase()
+        val code = p.set
         val number = p.collectorNumber
         unique.add(if (code != null && number != null) code to number else null to p.groupId)
         copies += p.quantity
-        if (p.key.finish != Finish.NONFOIL) foils += p.quantity
-        val facets = p.facets()
+        if (p.foil) foils += p.quantity
+        val facets = p.facets
         if (code != null) albums.getOrPut(code) { AlbumBuilder(code) }.add(p, facets.getValue(Facet.UNIVERSE))
         for ((facet, labels) in facets) {
             choices.getOrPut(facet) { sortedSetOf() }.addAll(labels)
@@ -212,7 +254,8 @@ internal fun Sequence<Position>.summarize(): GalleryOptions {
             }
         }
     }
-    return GalleryOptions(
+
+    fun build() = GalleryOptions(
         albums.values.map {
             it.build()
         },

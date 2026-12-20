@@ -9,9 +9,28 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GalleryTest {
+    @Test fun summaryRoundTripPreservesLargePricesAndFaceSpecificChoices() {
+        val face = Face(types = listOf("creature"), subtypes = listOf("Kite"), toughness = "*")
+        val item = cards.first().copy(
+            quantity = 2,
+            gallery = checkNotNull(cards.first().gallery).copy(types = listOf("creature")),
+            details = CardDetails(
+                faces = listOf(face),
+                quote = Quote(Long.MAX_VALUE, "2026-01-01", "cardmarket", "EUR")
+            )
+        )
+        val options = sequenceOf(item).summarize()
+        val saved = Json.decodeFromString<GalleryOptions>(Json.encodeToString(options))
+        assertEquals(options, saved)
+        assertEquals(setOf("Kite"), saved.propertiesFor(null).subtypes)
+        assertTrue(saved.propertiesFor("creature").combat)
+        assertEquals(Long.MAX_VALUE.toBigInteger() * 2.toBigInteger(), saved.estimate?.cents)
+    }
+
     private val cards = listOf("chunk-0", "chunk-1").flatMap { name ->
         val raw = checkNotNull(javaClass.getResourceAsStream("/$name.json")).use { it.readBytes() }
         Json.decodeFromString<List<Position>>(raw.decodeToString())

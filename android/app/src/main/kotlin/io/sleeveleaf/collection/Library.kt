@@ -1,8 +1,13 @@
 package io.sleeveleaf.collection
 
 import java.math.BigInteger
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 @Serializable
 internal data class Library(val decks: Map<String, String>, val market: String, val history: List<Chunk>)
@@ -40,7 +45,19 @@ internal data class Face(
 @Serializable
 internal data class Quote(val cents: Long, val date: String, val market: String, val currency: String)
 
-internal data class Estimate(val quote: Quote, val cents: BigInteger, val priced: Long, val total: Long)
+private object CentsSerializer : KSerializer<BigInteger> {
+    override val descriptor = PrimitiveSerialDescriptor("TotalCents", PrimitiveKind.STRING)
+    override fun deserialize(decoder: Decoder) = decoder.decodeString().toBigInteger()
+    override fun serialize(encoder: Encoder, value: BigInteger) = encoder.encodeString(value.toString())
+}
+
+@Serializable
+internal data class Estimate(
+    val quote: Quote,
+    @Serializable(with = CentsSerializer::class) val cents: BigInteger,
+    val priced: Long,
+    val total: Long
+)
 
 internal class EstimateBuilder {
     private var total = 0L
@@ -48,9 +65,9 @@ internal class EstimateBuilder {
     private var cents = BigInteger.ZERO
     private var basis: Quote? = null
 
-    fun add(position: Position) {
+    fun add(position: SummaryRow) {
         total += position.quantity
-        val quote = position.details?.quote ?: return
+        val quote = position.quote ?: return
         val previous = basis
         require(previous == null || previous.market == quote.market && previous.currency == quote.currency)
         basis = quote

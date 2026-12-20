@@ -107,6 +107,23 @@ class CollectionEditsDeviceTest {
         assertEquals(summary.copies + 2, repository.galleryOptions.first().copies)
     }
 
+    @Test fun savedSummaryTracksRemovalCancellationAndUpgradeAcrossRestarts() = runBlocking {
+        desktop.publish(cards)
+        sync()
+        reopen()
+        val expected = cards.asSequence().summarize()
+        assertEquals(expected, repository.galleryOptions.first())
+        val remove = edit(foil.changeTo(0))
+        repository.enqueue(remove)
+        db.writableDatabase.version = 11
+        reopen()
+        val visible = cards.filterNot { it.key == foil.key }.asSequence().summarize()
+        assertEquals(visible, repository.galleryOptions.first())
+        repository.cancelUnsent(remove.operationId)
+        reopen()
+        assertEquals(expected, repository.galleryOptions.first())
+    }
+
     @Test fun upgradingSearchRestoresLocalizedNamesAndUnsentCards() = runBlocking {
         desktop.publish(cards)
         sync()

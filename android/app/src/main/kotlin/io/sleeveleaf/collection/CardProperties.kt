@@ -77,6 +77,7 @@ internal data class Properties(
     }
 }
 
+@Serializable
 internal data class PropertyChoices(
     val subtypes: MutableSet<String> = sortedSetOf(),
     val keywords: MutableSet<String> = sortedSetOf(),
@@ -86,14 +87,14 @@ internal data class PropertyChoices(
 
 private fun Face.labels() = if ("instant" in types || "sorcery" in types) types + "spells" else types
 
-internal fun MutableMap<String?, PropertyChoices>.include(position: Position) {
+internal fun MutableMap<String, PropertyChoices>.include(position: Position, types: Set<String>) {
     val details = position.details ?: return
-    for (type in position.facets().getValue(Facet.TYPE) + null) {
+    for (type in types + "") {
         val choices = getOrPut(type) { PropertyChoices() }
         choices.keywords.addAll(details.keywords)
         if (details.mana != null) choices.mana = true
         for (face in details.faces) {
-            if (type != null && type !in face.labels()) continue
+            if (type.isNotEmpty() && type !in face.labels()) continue
             choices.subtypes.addAll(face.subtypes)
             if (type != "land" && (face.power != null || face.toughness != null)) choices.combat = true
         }

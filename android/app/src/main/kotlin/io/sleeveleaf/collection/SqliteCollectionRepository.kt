@@ -30,7 +30,7 @@ internal const val ACTIVE_SLOT = "(SELECT slot FROM confirmed_snapshot WHERE sin
 
 /** Reuse one database helper for the app's confirmed collection. */
 internal class CollectionSnapshotDatabase(context: Context, name: String = "confirmed-collection.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 11) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 12) {
     val installs = Mutex()
     val changes = MutableStateFlow(0L)
     val syncTimes = MutableStateFlow(0L)
@@ -79,7 +79,7 @@ internal class CollectionSnapshotDatabase(context: Context, name: String = "conf
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..10 && newVersion == 11) {
+        check(oldVersion in 1..11 && newVersion == 12) {
             "Unsupported collection database upgrade: $oldVersion to $newVersion"
         }
         db.addGalleryColumns()
@@ -361,6 +361,7 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
                 }
                 // Discard any rows staged by an interrupted transfer.
                 db.clearSlot(inactiveSlot)
+                val summary = SummaryBuilder()
                 incoming.stage(chunks, history = { records ->
                     db.writeTransaction {
                         for (record in records) {
@@ -374,7 +375,9 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
                     currentCoroutineContext().ensureActive()
                     db.writeTransaction {
                         for (row in rows) {
-                            insertOrThrow("collection_position", null, row.values(inactiveSlot))
+                            val entry = row.summaryRow()
+                            summary.add(entry)
+                            insertOrThrow("collection_position", null, row.values(inactiveSlot, entry))
                             indexFaces(inactiveSlot, row)
                         }
                     }
@@ -394,6 +397,7 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
                     for ((id, name) in incoming.library?.decks.orEmpty()) {
                         execSQL("INSERT INTO collection_deck VALUES (?, ?, ?)", arrayOf<Any>(inactiveSlot, id, name))
                     }
+                    saveSummary(inactiveSlot, summary)
                     reconcile(incoming.source)
                     clearSlot(1 - inactiveSlot)
                 }
@@ -472,16 +476,38 @@ private fun SQLiteDatabase.positions(sql: String, args: Array<String>): List<Pos
 internal fun Position.variant() = Variant(groupId, key.language, key.finish)
 
 private fun SQLiteDatabase.summarize(code: String?, deck: String? = null): GalleryOptions {
+    if (code == null && deck == null) {
+        // A pending removal can mask a position without adding an overlay row.
+        withRows(
+            """
+            SELECT payload FROM gallery_summary WHERE slot = $ACTIVE_SLOT AND NOT EXISTS (
+                SELECT 1 FROM collection_edit
+                WHERE collection_id = (SELECT collection_id FROM confirmed_snapshot) AND masks = 1
+            )
+            """.trimIndent(),
+            null
+        ) { rows ->
+            if (rows.moveToFirst()) return Json.decodeFromString<GalleryOptions>(rows.getString(0))
+        }
+    }
     val where = when {
         deck != null -> " WHERE instr(deck_ids, ?) > 0"
         code != null -> " WHERE set_code = ?"
         else -> ""
     }
     val parameter = deck?.let(::deckKey) ?: code
-    return withRows("SELECT payload FROM visible_position$where", parameter?.let { arrayOf(it) }) { cursor ->
-        sequence {
-            while (cursor.moveToNext()) yield(Json.decodeFromString<Position>(cursor.getString(0)))
-        }.summarize()
+    return withRows("SELECT summary FROM visible_position$where", parameter?.let { arrayOf(it) }) { cursor ->
+        val builder = SummaryBuilder()
+        while (cursor.moveToNext()) builder.add(Json.decodeFromString<SummaryRow>(cursor.getString(0)))
+        builder.build()
+    }
+}
+
+private fun SQLiteDatabase.saveSummary(slot: Int, builder: SummaryBuilder) {
+    val bytes = Json.encodeToString(builder.build()).encodeToByteArray()
+    // Keep individual cursor rows small even if every card has different filter labels.
+    if (bytes.size <= MAX_CHUNK_BYTES) {
+        execSQL("INSERT OR REPLACE INTO gallery_summary VALUES (?, ?)", arrayOf<Any>(slot, bytes.decodeToString()))
     }
 }
 
@@ -499,13 +525,17 @@ private fun SQLiteDatabase.addGalleryColumns() {
         "facets TEXT",
         "unit_cents INTEGER",
         "deck_ids TEXT",
-        "navigation TEXT"
+        "navigation TEXT",
+        "summary TEXT"
     )) {
         if (column.substringBefore(' ') !in columns) execSQL("ALTER TABLE collection_position ADD COLUMN $column")
     }
 }
 
 private fun SQLiteDatabase.rebuildGalleryIndex() {
+    val summary = SummaryBuilder()
+    var slot: Int? = null
+    delete("gallery_summary", null, null)
     var after: Array<String>? = null
     while (true) {
         val boundary = if (after == null) "" else "AND (slot, printing_id, language, finish) > (?, ?, ?, ?)"
@@ -524,11 +554,14 @@ private fun SQLiteDatabase.rebuildGalleryIndex() {
                 while (cursor.moveToNext()) {
                     val position = Json.decodeFromString<Position>(cursor.getString(4))
                     val rowKey = Array(4) { cursor.getString(it) }
-                    add(rowKey to position.indexValues())
+                    slot = cursor.getInt(0)
+                    val entry = position.summaryRow()
+                    summary.add(entry)
+                    add(rowKey to position.indexValues(entry))
                 }
             }
         }
-        if (page.isEmpty()) return
+        if (page.isEmpty()) break
         for ((key, values) in page) {
             update(
                 "collection_position",
@@ -539,6 +572,7 @@ private fun SQLiteDatabase.rebuildGalleryIndex() {
         }
         after = page.last().first
     }
+    slot?.let { saveSummary(it, summary) }
 }
 
 private fun foldSearchText(value: String): String = UCharacter.foldCase(value, UCharacter.FOLD_CASE_DEFAULT)
@@ -554,7 +588,8 @@ internal fun String.collectorSortKey(): String {
     return (if (prefix == null) "0" else "1$prefix") + drop(digits.length)
 }
 
-private fun Position.indexValues() = ContentValues().apply {
+private fun Position.indexValues(summary: SummaryRow) = ContentValues().apply {
+    put("summary", Json.encodeToString(summary))
     // MIN selects the same first position as the detail view, even on SQLite before window functions.
     val priority = when {
         referenceArt -> 2
@@ -574,14 +609,14 @@ private fun Position.indexValues() = ContentValues().apply {
     put(
         "facets",
         buildString {
-            for ((facet, labels) in facets()) {
+            for ((facet, labels) in summary.facets) {
                 for (label in labels) append(facetKey(facet, label))
             }
         }
     )
 }
 
-internal fun Position.values(slot: Int) = indexValues().apply {
+internal fun Position.values(slot: Int, summary: SummaryRow = summaryRow()) = indexValues(summary).apply {
     put("slot", slot)
     put("printing_id", key.printingId)
     put("language", key.language)
@@ -593,13 +628,20 @@ internal fun Position.values(slot: Int) = indexValues().apply {
 
 private fun deckKey(id: String) = "|$id|"
 
-private val snapshotTables = listOf("collection_position", "collection_deck", "collection_activity", "card_face")
+private val snapshotTables = listOf(
+    "collection_position",
+    "collection_deck",
+    "collection_activity",
+    "card_face",
+    "gallery_summary"
+)
 
 private fun SQLiteDatabase.clearSlot(slot: Int) {
     for (table in snapshotTables) delete(table, "slot = ?", arrayOf(slot.toString()))
 }
 
 private fun SQLiteDatabase.createLibrary() {
+    execSQL("CREATE TABLE IF NOT EXISTS gallery_summary(slot INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
     execSQL("CREATE TABLE IF NOT EXISTS collection_deck(slot INTEGER, id TEXT, name TEXT, PRIMARY KEY(slot, id))")
     execSQL(
         "CREATE TABLE IF NOT EXISTS collection_activity(slot INTEGER, id INTEGER, payload TEXT, PRIMARY KEY(slot, id))"
