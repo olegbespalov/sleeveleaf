@@ -408,13 +408,14 @@ internal fun TextPicker(
     title: String,
     selected: String,
     choices: List<Pair<String, String>>,
+    enabled: Boolean = true,
     onPick: (String) -> Unit
 ) {
     var open by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.labelMedium)
         Box {
-            OutlinedButton(onClick = { open = true }) {
+            OutlinedButton(onClick = { open = true }, enabled = enabled) {
                 Text(choices.firstOrNull { it.first == selected }?.second ?: selected)
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {

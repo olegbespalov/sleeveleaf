@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -31,6 +32,7 @@ import io.sleeveleaf.scanner.R
 import java.security.MessageDigest
 import java.text.NumberFormat
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.first
@@ -81,6 +83,38 @@ class CollectionEditorUiTest {
 
     private fun waitFor(text: String) {
         compose.waitUntil(10_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun manualEntrySurvivesFailedSaveAndRetriesOnce() {
+        val gate = CompletableDeferred<Unit>()
+        var attempts = 0
+        val delayed = object : CollectionRepository by repository {
+            override suspend fun enqueue(edit: Edit) {
+                if (++attempts == 1) {
+                    gate.await()
+                    error("Storage unavailable")
+                }
+                repository.enqueue(edit)
+            }
+        }
+        compose.runOnUiThread {
+            val model = CollectionPairingModel(compose.activity.application, delayed)
+            compose.activity.setContent { MaterialTheme { CollectionScreen(model) {} } }
+        }
+        waitFor(label(R.string.manual_add))
+        compose.onNodeWithText(label(R.string.manual_add)).performClick()
+        compose.onNodeWithText(label(R.string.edit_name)).performTextInput("Paper Bell")
+        compose.onNodeWithText(label(R.string.edit_language)).performTextInput("de")
+        val save = compose.onNodeWithText(label(R.string.edit_save))
+        save.performClick()
+        save.assertIsNotEnabled()
+        gate.complete(Unit)
+        waitFor(label(R.string.edit_failed))
+        compose.onNodeWithText("Paper Bell").assertExists()
+        save.performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+        assertEquals(1, runBlocking { repository.pending.first().size })
+        assertEquals(2, attempts)
     }
 
     @Test fun scannerReviewShowsOfflineCountsAndLocationsForOnlyTheSelectedNumber() {

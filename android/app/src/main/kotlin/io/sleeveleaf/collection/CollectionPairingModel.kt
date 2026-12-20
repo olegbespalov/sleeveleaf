@@ -12,6 +12,7 @@ import io.sleeveleaf.scanner.R
 import io.sleeveleaf.scanner.UiLocalization
 import io.sleeveleaf.scanner.readPairing
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,6 +24,8 @@ import kotlinx.coroutines.withContext
 
 internal fun editFailureMessage(context: Context): String =
     UiLocalization.localizedContext(context).getString(R.string.edit_failed)
+
+internal enum class ManualSave { SAVING, FAILED, SAVED }
 
 internal data class CollectionPairingScreen(
     val busy: Boolean = false,
@@ -80,6 +83,25 @@ internal class CollectionPairingModel(app: Application, val repository: Collecti
             }
             pairing = saved
             connectionNotice(saved, observed)
+        }
+    }
+
+    private val manual = MutableStateFlow<Pair<UUID, ManualSave>?>(null)
+    val manualSave = manual.asStateFlow()
+
+    fun addManual(id: UUID, source: Source, card: ManualCard) {
+        if (manual.value?.second == ManualSave.SAVING || manual.value == (id to ManualSave.SAVED)) return
+        manual.value = id to ManualSave.SAVING
+        viewModelScope.launch {
+            val result = try {
+                repository.enqueue(Edit(source, id, Change.Add(card)))
+                ManualSave.SAVED
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                ManualSave.FAILED
+            }
+            manual.value = id to result
         }
     }
 

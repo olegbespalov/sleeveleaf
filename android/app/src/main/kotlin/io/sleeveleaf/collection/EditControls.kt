@@ -17,6 +17,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +31,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.sleeveleaf.scanner.R
 import io.sleeveleaf.scanner.TextPicker
 import io.sleeveleaf.scanner.finishLabel
@@ -51,16 +53,17 @@ internal fun EditToolbar(model: CollectionPairingModel, source: Source, openSync
     }
     if (pending?.isFailure == true) Text(stringResource(R.string.collection_data_error))
     if (adding) {
-        ManualDialog({ adding = false }) { card ->
-            val edit = Edit(source, UUID.randomUUID(), Change.Add(card))
-            model.edit { enqueue(edit) }
-            adding = false
-        }
+        val id = rememberSaveable(source) { UUID.randomUUID() }
+        val state by model.manualSave.collectAsStateWithLifecycle()
+        val status = state?.takeIf { it.first == id }?.second
+        LaunchedEffect(status) { if (status == ManualSave.SAVED) adding = false }
+        ManualDialog(status, { adding = false }) { card -> model.addManual(id, source, card) }
     }
 }
 
 @Composable
-private fun ManualDialog(dismiss: () -> Unit, save: (ManualCard) -> Unit) {
+private fun ManualDialog(status: ManualSave?, dismiss: () -> Unit, save: (ManualCard) -> Unit) {
+    val editable = status == null || status == ManualSave.FAILED
     var name by rememberSaveable { mutableStateOf("") }
     var set by rememberSaveable { mutableStateOf("") }
     var number by rememberSaveable { mutableStateOf("") }
@@ -76,39 +79,47 @@ private fun ManualDialog(dismiss: () -> Unit, save: (ManualCard) -> Unit) {
         collectorNumber = number.trim().trimStart('#').ifEmpty { null }
     )
     AlertDialog(
-        onDismissRequest = dismiss,
+        onDismissRequest = { if (editable) dismiss() },
         title = { Text(stringResource(R.string.manual_add)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Field(R.string.edit_name, name) { name = it }
-                Field(R.string.edit_set, set) { set = it }
-                Field(R.string.edit_number, number) { number = it }
-                Field(R.string.edit_language, language) { language = it }
+                Field(R.string.edit_name, name, editable) { name = it }
+                Field(R.string.edit_set, set, editable) { set = it }
+                Field(R.string.edit_number, number, editable) { number = it }
+                Field(R.string.edit_language, language, editable) { language = it }
                 val choices = Finish.entries.map { it.name to finishLabel(it.name.lowercase()) }
-                TextPicker(stringResource(R.string.finish), finish.name, choices) { finish = Finish.valueOf(it) }
-                QuantityField(count, Modifier.fillMaxWidth()) { count = it }
+                TextPicker(stringResource(R.string.finish), finish.name, choices, editable) {
+                    finish = Finish.valueOf(it)
+                }
+                QuantityField(count, Modifier.fillMaxWidth(), editable) { count = it }
+                if (status == ManualSave.FAILED) Text(stringResource(R.string.edit_failed))
             }
         },
         confirmButton = {
-            Button(onClick = { save(card) }, enabled = card.valid()) { Text(stringResource(R.string.edit_save)) }
+            Button(onClick = { save(card) }, enabled = editable && card.valid()) {
+                Text(stringResource(R.string.edit_save))
+            }
         },
-        dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.cancel)) } }
+        dismissButton = {
+            TextButton(onClick = dismiss, enabled = editable) { Text(stringResource(R.string.cancel)) }
+        }
     )
 }
 
 @Composable
-private fun Field(label: Int, value: String, update: (String) -> Unit) {
-    OutlinedTextField(value, update, Modifier.fillMaxWidth(), singleLine = true, label = {
+private fun Field(label: Int, value: String, enabled: Boolean, update: (String) -> Unit) {
+    OutlinedTextField(value, update, Modifier.fillMaxWidth(), enabled = enabled, singleLine = true, label = {
         Text(stringResource(label))
     })
 }
 
 @Composable
-private fun QuantityField(count: String, modifier: Modifier, update: (String) -> Unit) {
+private fun QuantityField(count: String, modifier: Modifier, enabled: Boolean = true, update: (String) -> Unit) {
     OutlinedTextField(
         count,
         { if (it.length <= 7 && it.all(Char::isDigit)) update(it) },
         modifier,
+        enabled = enabled,
         label = { Text(stringResource(R.string.edit_quantity)) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
