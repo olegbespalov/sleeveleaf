@@ -222,7 +222,11 @@ file to 512 KiB and each dimension to 360 pixels, checks the digest and
 decodes the JPEG before linking it. Cache files are keyed by content. Links
 are scoped to the collection and restore generation. Sync checks for missing
 previews even when the inventory snapshot is unchanged. Interrupted transfers
-keep completed images. The scanner, confirmed data and edit queue never
+keep completed images. Android caps JPEGs and links at 256 MiB, removes
+unowned links and unused files, and evicts least recently used images first.
+Each shared JPEG counts once. Within a session, unchanged size and modification
+time allow reuse after verification. Viewing an image still verifies its bytes.
+The scanner, confirmed data and edit queue never
 depend on the preview cache.
 
 ## Submit one change

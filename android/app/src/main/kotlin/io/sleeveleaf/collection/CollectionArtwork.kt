@@ -33,6 +33,7 @@ import io.sleeveleaf.scanner.R
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -80,7 +81,10 @@ private fun decodePreview(bytes: ByteArray): Bitmap? {
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 }
 
-internal class CollectionArtwork(private val root: File) {
+internal class CollectionArtwork(private val root: File, private val budget: Long = 256L * 1024 * 1024) {
+    private data class Stamp(val length: Long, val modified: Long)
+    private fun File.stamp() = Stamp(length(), lastModified())
+    private val verified = ConcurrentHashMap<String, Stamp>()
     private val writes = Mutex()
     private val changes = MutableStateFlow(0L)
 
@@ -104,6 +108,64 @@ internal class CollectionArtwork(private val root: File) {
         }
     }
 
+    private fun reusable(hash: String): Boolean {
+        val stamp = image(hash).stamp()
+        if (stamp.length !in 1..IMAGE_LIMIT.toLong()) return false
+        if (verified[hash] == stamp) return true
+        if (cached(hash) == null) return false
+        verified[hash] = stamp
+        return true
+    }
+
+    // Drop obsolete links first. Shared images are charged and evicted once,
+    // together with all links pointing to them. Never touch the scanner outbox.
+    private fun trim(source: Source, ids: Set<String>): Long {
+        val current = link(source, "").absoluteFile
+        val links = mutableMapOf<String, MutableList<File>>()
+        val files = mutableListOf<File>()
+        var removed = false
+        for (file in root.walkBottomUp()) {
+            when {
+                file.isDirectory -> if (file != root) file.delete()
+                file.parentFile == root && file.extension == "jpg" -> files.add(file)
+                else -> {
+                    val hash = if (file.absoluteFile.parentFile == current && file.name in ids) {
+                        lookup(source, file.name)
+                    } else {
+                        null
+                    }
+                    if (hash == null) {
+                        removed = file.delete() || removed
+                    } else {
+                        links.getOrPut(hash) { mutableListOf() }.add(file)
+                    }
+                }
+            }
+        }
+        var used = files.sumOf { it.length() } + links.values.sumOf { it.size * 64L }
+        // Orphans go first even when a recently removed printing was viewed last.
+        val (orphans, active) = files.partition { it.nameWithoutExtension !in links }
+        val candidates = if (used > budget) {
+            orphans + active.map { it to it.lastModified() }.sortedBy { it.second }.map { it.first }
+        } else {
+            orphans
+        }
+        for (file in candidates) {
+            val hash = file.nameWithoutExtension
+            val references = links[hash].orEmpty()
+            if (references.isNotEmpty() && used <= budget) continue
+            val size = file.length()
+            if (file.delete()) {
+                removed = true
+                verified.remove(hash)
+                used -= size
+                for (ref in references) if (ref.delete()) used -= 64
+            }
+        }
+        if (removed) changes.update { it + 1 }
+        return used
+    }
+
     private fun lookup(source: Source, id: String): String? {
         if (!safeId.matches(id)) return null
         return try {
@@ -114,11 +176,24 @@ internal class CollectionArtwork(private val root: File) {
     }
 
     fun observe(source: Source, id: String) = changes.map { lookup(source, id) }
-        .distinctUntilChanged().map { hash -> hash?.let { cached(it)?.let(::decodePreview) } }
+        .distinctUntilChanged().map { hash ->
+            if (hash == null) return@map null
+            val file = image(hash)
+            val bytes = cached(hash)
+            if (bytes == null) {
+                verified.remove(hash)
+                return@map null
+            }
+            val now = System.currentTimeMillis()
+            if (now - file.lastModified() > 60_000) file.setLastModified(now)
+            verified[hash] = file.stamp()
+            decodePreview(bytes)
+        }
 
     suspend fun clear() = withContext(Dispatchers.IO) {
         writes.withLock {
             if (root.exists() && !root.deleteRecursively()) throw IOException("Preview cache")
+            verified.clear()
             changes.update { it + 1 }
         }
     }
@@ -131,7 +206,11 @@ internal class CollectionArtwork(private val root: File) {
     ) {
         require(peer.grant.source.collectionId == source.collectionId)
         val token = peer.grant.credential
-        for (ids in printings.filter(safeId::matches).chunked(40)) {
+        val owned = printings.filter(safeId::matches).toSet()
+        var used = writes.withLock { trim(source, owned) }
+        var full = false
+        var replaced = false
+        for (ids in owned.chunked(40)) {
             currentCoroutineContext().ensureActive()
             val index = transport.request(
                 "/collection/v1/previews",
@@ -144,7 +223,9 @@ internal class CollectionArtwork(private val root: File) {
                 currentCoroutineContext().ensureActive()
                 val hash = index.hashes[id]?.takeIf(digest::matches) ?: continue
                 try {
-                    val bytes = if (cached(hash) == null) {
+                    val previous = lookup(source, id)
+                    val bytes = if (!reusable(hash)) {
+                        if (previous == null && (full || used >= budget)) continue
                         val raw = transport.download("/collection/v1/previews/$id/$hash", token) {
                             it.readBounded(IMAGE_LIMIT)
                         }
@@ -153,13 +234,24 @@ internal class CollectionArtwork(private val root: File) {
                         preview.recycle()
                         raw
                     } else {
-                        if (lookup(source, id) == hash) continue
+                        if (previous == hash) continue
                         null
                     }
                     writes.withLock {
                         currentCoroutineContext().ensureActive()
-                        if (bytes != null) image(hash).replace(bytes)
+                        if (bytes != null) {
+                            val file = image(hash)
+                            used += bytes.size - file.length()
+                            file.replace(bytes)
+                            verified[hash] = file.stamp()
+                        }
                         link(source, id).replace(hash.encodeToByteArray())
+                        if (previous == null) used += 64
+                        if (previous != null && previous != hash) replaced = true
+                        if (used > budget) {
+                            full = true
+                            used = trim(source, owned)
+                        }
                         changes.update { it + 1 }
                     }
                 } catch (failure: CollectionPairingFailure) {
@@ -171,6 +263,7 @@ internal class CollectionArtwork(private val root: File) {
                 }
             }
         }
+        if (replaced) writes.withLock { trim(source, owned) }
     }
 }
 

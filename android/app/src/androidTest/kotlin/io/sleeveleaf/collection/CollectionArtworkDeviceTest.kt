@@ -74,6 +74,46 @@ class CollectionArtworkDeviceTest {
         assertNull(reopened.observe(source, "a").first())
     }
 
+    @Test fun refreshRetiresUnownedLinksAndRepairsChangedContent() = runBlocking {
+        val cache = CollectionArtwork(root)
+        val data = jpeg(Color.BLUE)
+        val transport = Previews(source, mapOf("a" to data, "b" to data))
+        cache.refresh(peer, transport, source, listOf("a", "b"))
+        cache.refresh(peer, transport, source, listOf("b"))
+        assertNull(cache.observe(source, "a").first())
+        assertNotNull(cache.observe(source, "b").first())
+        assertEquals(listOf("a"), transport.requests)
+        val jpeg = root.listFiles().orEmpty().single { it.extension == "jpg" }
+        jpeg.writeBytes(ByteArray(data.size))
+        assertTrue(jpeg.setLastModified(1000000))
+        cache.refresh(peer, transport, source, listOf("b"))
+        assertEquals(listOf("a", "b"), transport.requests)
+        assertNotNull(cache.observe(source, "b").first())
+        cache.refresh(peer, transport, source, emptyList())
+        assertEquals(0L, cache.sizeBytes.first())
+    }
+
+    @Test fun budgetKeepsRecentlyViewedSharedFilesAndEvictsOlderPreviews() = runBlocking {
+        val recent = jpeg(Color.BLUE)
+        val old = jpeg(Color.GREEN)
+        val transport = Previews(source, mapOf("a" to old, "b" to recent, "c" to recent))
+        val ids = transport.images.keys.toList()
+        val cache = CollectionArtwork(root)
+        cache.refresh(peer, transport, source, ids)
+        root.listFiles().orEmpty().filter { it.extension == "jpg" }.forEach {
+            assertTrue(it.setLastModified(1000000))
+        }
+        assertNotNull(cache.observe(source, "c").first())
+        val budget = recent.size + 128L
+        val reopened = CollectionArtwork(root, budget)
+        reopened.refresh(peer, transport, source, ids)
+        assertEquals(budget, reopened.sizeBytes.first())
+        assertNull(reopened.observe(source, "a").first())
+        assertNotNull(reopened.observe(source, "b").first())
+        assertNotNull(reopened.observe(source, "c").first())
+        assertEquals(listOf("a", "b"), transport.requests)
+    }
+
     @Test fun cacheUsageCountsSharedPreviewsOnceAndResetsAfterClear() = runBlocking {
         val cache = CollectionArtwork(root)
         assertEquals(0L, cache.sizeBytes.first())
