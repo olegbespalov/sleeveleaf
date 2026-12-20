@@ -12,9 +12,12 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -84,6 +87,21 @@ internal class CollectionSnapshotDatabase(context: Context, name: String = "conf
         }
         db.rebuildEditOverlay()
     }
+}
+
+// Share one successful result across screens, without keeping a collector running.
+// A writer can commit while a cursor is being read. Skip that result and let
+// StateFlow deliver the latest revision instead of publishing a stale summary.
+internal fun <T> StateFlow<Long>.cachedRead(query: () -> T): Flow<T> {
+    val lock = Mutex()
+    var last: Pair<Long, T>? = null
+    return transform { revision ->
+        val result = lock.withLock {
+            if (value != revision) return@withLock null
+            last?.takeIf { it.first == revision } ?: (revision to query()).also { last = it }
+        }
+        if (result != null && value == revision) emit(result.second)
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
 }
 
 internal class SqliteCollectionRepository(private val database: CollectionSnapshotDatabase) : CollectionRepository {
@@ -168,7 +186,8 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         }
     }
 
-    override val navigation = read { db ->
+    override val navigation = database.changes.cachedRead {
+        val db = database.readableDatabase
         db.rawQuery("SELECT payload FROM visible_position ORDER BY display_key, language, finish", null).use { cursor ->
             buildMap<Variant, NavCard> {
                 while (cursor.moveToNext()) {
@@ -195,7 +214,7 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
 
     override fun deckOptions(deck: String) = read { it.summarize(null, deck) }
 
-    override val galleryOptions = read { it.summarize(null) }
+    override val galleryOptions = database.changes.cachedRead { database.readableDatabase.summarize(null) }
 
     override fun albumOptions(code: String) = read { it.summarize(code) }
 
