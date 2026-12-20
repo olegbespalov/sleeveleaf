@@ -1,6 +1,6 @@
 # MCP tool reference
 
-[Connect a client and try a request](mcp.md)
+[Connect a client](mcp.md) · [Search cards](#search_cards) · [Card tools](#card-tools) · [Storage](#storage-tools) · [Decks](#deck-tools)
 
 Both transports offer the same tools. Stdio (`--mcp`) works independently
 of the **Enable local HTTP server** switch. HTTP binds to `127.0.0.1`,
@@ -24,6 +24,114 @@ The `initialize` response includes workflow guidance for agent runners.
 - Missing cards from a set. Load the full set in Sleeveleaf, then call
   `search_cards` with `{"set":"dsk","scope":"missing"}`. A partial set
   only returns cards Sleeveleaf has saved in its catalog.
+
+## `search_cards`
+
+Choose the scope first. **Omitting both `collection` and `deck` searches a
+cached set**, which may include cards you don't own.
+
+| Search | Example arguments | One result per |
+| --- | --- | --- |
+| Owned cards across sets | `{"collection":true}` | Set, collector number, language, and finish |
+| Owned cards in a set | `{"collection":true,"set":"dsk"}` | Owned language and finish of each number |
+| Named deck | `{"deck":"Travel deck"}` | Owned variant linked to that deck |
+| Cached checklist | `{"set":"dsk","scope":"all"}` | Collector number |
+
+A deck name is case-insensitive and implies `collection: true`. In either
+owned mode, use `set` to narrow results or `set: ""` for cards with no set
+code. Neither mode accepts `scope: "missing"`.
+
+For a checklist, choose `scope` from `all`, `owned`, or `missing`. Without
+a set code, Sleeveleaf uses the original set or the first cached set.
+A partial catalog covers saved printings only. For example,
+`{"set":"dsk","scope":"missing","color":"blue","card_type":"instant_or_sorcery"}`
+lists missing blue instants or sorceries in that catalog.
+
+### Shared filters
+
+- `query` matches a collector number, English name, or saved printed name.
+  `oracle_text` searches cached English rules offline, one face at a time,
+  ignoring case and differences in whitespace. Use both to combine them.
+  For example, `{"collection":true,"oracle_text":"draw a card","language":"de","foils_only":true}`
+  finds German foils with that phrase in their English rules.
+- `language` matches an actual owned language code or custom label,
+  case-insensitively. `foils_only: true` includes only owned Foil and Etched
+  copies. Both restrict quantities to the matching copies and return no
+  matches with `scope: "missing"`. Catalog options can still include other
+  languages.
+- Combine `card_type`, `color`, and `rarity`. A single color also matches
+  multicolor cards of that color. Use `tokens_only: true` instead of `rarity`
+  for catalog-confirmed tokens. Ordinary rarity filters exclude tokens.
+- `faction` and `artist` require exact, case-insensitive names. Faction
+  includes local overrides. Use `no_faction: true` instead of a faction
+  name to find unassigned cards. Artist includes face-specific credits.
+- `universe` accepts `magic`, `crossovers`, `unknown`, or a franchise key
+  such as `teenage_mutant_ninja_turtles`, `star_trek`, or `middle_earth`.
+  Omit it or use `any` for all printings. Use the same filter with
+  `list_sets` to find matching sets first.
+
+### Card properties
+
+Pass a `properties` object. The following search finds owned cards with
+Flying, mana value up to 3, and power of at least 2.
+
+```json
+{
+  "collection": true,
+  "properties": {
+    "keyword": "Flying",
+    "mana_value": {"max": 3},
+    "power": {"min": 2}
+  }
+}
+```
+
+`subtype` and `keyword` match exact names case-insensitively.
+`mana_value`, `power`, and `toughness` accept inclusive ranges with `min`,
+`max`, or both. Power and toughness also accept `"variable"` for printed
+expressions such as `1+*`. Unknown values never satisfy a filter. Type,
+subtype, power, and toughness must match the same face. Mana value and
+keyword use the saved card-level values.
+
+### Collection and deck options
+
+- `storage_location` matches a case-insensitive substring such as
+  `"blue binder"`. `release_year` takes an exact integer printing year.
+- `sort` accepts `default` (newest additions first), `name` (display name),
+  `quantity_asc`, `quantity_desc`, `year_asc`, `year_desc`, `price_asc`, or
+  `price_desc`. Quantity counts only that language and finish. Year uses
+  the printing's release year. Price uses the saved unit quote for that
+  finish and selected source, without refreshing. Unknown years and missing
+  quotes come last in either direction. Price ties keep the default order.
+- `fuzzy: true` uses offline quick search. It tolerates a minor typo per
+  word in English or saved printed names. Exact names, numbers, and set
+  code/number pairs outrank partial and approximate names. Relevance comes
+  first, with `sort` breaking ties. Try
+  `{"collection":true,"fuzzy":true,"query":"paepr lantern"}`.
+
+### Results and pagination
+
+Filters and sorting apply before pagination. The response includes `cards`,
+`total`, and `next_offset`. Pass a non-null `next_offset` as `offset` for
+the next page. The default `limit` is 20 and the maximum is 100. Results
+omit artwork, prices, and Oracle text.
+
+- Each row includes `owned_quantity`, `owned_copies`, catalog `printings`,
+  `is_token` (null if unknown), `universe` (`magic`, `crossover`, or
+  `unknown`), and a `franchise` key or null. Unknown collector numbers
+  are null. See [printing metadata](#printing-metadata).
+- In collection and deck results, quantities, copies, and `last_added_at`
+  (UTC Unix milliseconds or null) describe the row's `language` and
+  `finish`. `printing_id` and `display_name` identify the displayed printing.
+  `release_year` and `storage_location` are null when unknown. `printings`
+  lists options for the finish, including unowned languages. An artist
+  filter limits the row to printings credited to that artist.
+- Use `card_url` on an owned variant to open the exact language and finish.
+  It's null without a set code or collector number. The legacy `card_urls`
+  map links by owned finish only and is empty for unowned cards or missing
+  identifiers. `set_url` opens the saved album. It appears on each owned
+  variant or at the top level for checklist searches and is null without
+  a set code.
 
 ## Card tools
 
@@ -86,87 +194,6 @@ The `initialize` response includes workflow guidance for agent runners.
   totals `positions` (rows) and `copies`. Retry with the identical text and
   batch ID to avoid adding copies twice. The tool does not read client file
   paths or change settings.
-- **`search_cards`** returns one row per collector number, available printings,
-  their languages and finishes, and the matching owned copies. Pass a cached
-  `set` (otherwise the original set or first cached set is used). In a
-  partially cached set, results cover saved printings only. Combine `query` (collector number, English name,
-  or printed name), `scope` (`all`, `owned`, `missing`), `rarity`,
-  `card_type`, `color`, and `faction` (exact name, case-insensitive) or
-  `no_faction`, and `artist` (exact credited name, case-insensitive, including
-  face-specific credits). Pass `language` as a language code or custom label
-  to return only copies actually owned in that language, case-insensitively.
-  Use `tokens_only: true` instead of `rarity` to find catalog-confirmed
-  tokens. Ordinary rarity filters exclude tokens. Rows include `is_token`
-  (`null` if not known).
-  Quantities and addition times then reflect only those copies. Catalog printing
-  options remain available, and `scope: "missing"` has no matches with a language.
-  Use `foils_only: true` to include only owned Foil and Etched copies, even
-  when the same card also has nonfoil copies. It combines with other filters,
-  including `language`, and returns no matches with `scope: "missing"`.
-  For example, `{"collection":true,"language":"de","foils_only":true}`
-  finds your German foils across sets. For collection and deck results,
-  `storage_location` is the variant's saved text or null. Pass
-  `storage_location: "blue binder"` to filter by a case-insensitive
-  substring before pagination. Combine it with other filters.
-  Use the optional `properties` object to add an exact, case-insensitive
-  `subtype` or `keyword`, such as `"Time Lord"` or `"Flying"`.
-  `mana_value`, `power` and `toughness` accept an inclusive range object
-  with `min`, `max`, or both. Power and toughness also accept
-  `"variable"` for a printed expression such as `"1+*"`. Unknown values
-  never satisfy a filter. The type, subtype, power and toughness must match the
-  same face. Mana value and keyword use the saved card-level values.
-  For example, `{"collection":true,"properties":{"keyword":"Flying","mana_value":{"max":3},"power":{"min":2}}}`
-  finds owned cards matching all three properties. The same filters work
-  for decks and cached-set searches.
-  Pass `universe: "magic"` for known Magic worlds, `"crossovers"` for
-  known crossovers, `"unknown"` for unclassified printings, or a franchise
-  key such as `"teenage_mutant_ninja_turtles"`, `"star_trek"`, or
-  `"middle_earth"`. Omit it or use `"any"` to include all printings.
-  To pick a matching set first, call `list_sets` with that universe.
-  The same offline rules apply to the collection, decks, and cached-set
-  searches. Each row returns `universe` (`"magic"`, `"crossover"`, or
-  `"unknown"`) and its `franchise` key, or `null`.
-  Use `next_offset` as `offset` to fetch the next page. The
-  default page size is 20 and the maximum is 100. Results omit art, prices,
-  and Oracle text.
-  Use `set: ""` to search manual cards with no set code. Unknown collector
-  numbers are returned as `null`.
-  `set_url` links to the saved set album (on the response for set search and
-  on each row for collection and deck search). It is `null` without a set
-  code. Each row's `card_urls` maps its matching owned finishes to legacy
-  local details links. The map is empty for unowned cards or cards without
-  a set code or collector number. Use the exact `card_url` when available.
-  For example, `{"scope":"missing","color":"blue","card_type":"instant_or_sorcery"}`
-  lists missing blue instants or sorceries.
-  Use `collection: true` to search only owned cards across all sets, newest
-  additions first. Pass `set` to narrow the results or omit it to search all
-  sets. All regular filters and pagination also work in collection mode,
-  except `scope: "missing"`. Collection and deck results have one row per
-  set, collector number, actual owned `language`, and `finish`.
-  `owned_quantity`, `owned_copies`, and `last_added_at` (UTC Unix
-  milliseconds, or `null` if unknown) describe that variant. `printing_id`
-  and `display_name` identify the printing used for display. `release_year`
-  is that printing's saved release year or `null`. `printings`
-  lists catalog options for the finish, which can include unowned languages.
-  `card_url` opens the exact language and finish, or is `null` when the set
-  code or collector number is unknown. With an artist filter, only printings
-  credited to that artist contribute to the row.
-  Pass `release_year` as an integer to include only owned copies with that
-  saved printing year. Use it with `collection: true` or `deck`.
-  Collection and deck searches accept `name`, `price_asc`, `price_desc`,
-  `quantity_asc`, `quantity_desc`, `year_asc`, `year_desc`, or `default`
-  (newest additions) as `sort`. Name sorts by the gallery's display name.
-  Quantity sorts by copies of the row's language and finish. Year sorts by
-  the printing's release year, with unknown years last.
-  Price sorting uses the selected source's saved per-copy quote for that row's finish,
-  without a refresh. Unquoted rows come last in either direction and ties
-  keep their default order. Sorting runs before pagination.
-  Add `fuzzy: true` to a collection or deck search to use the offline desktop
-  quick-search ranking. It tolerates a minor typo per word in English or cached printed
-  names, and prioritizes exact names, collector numbers, and set-code/number
-  pairs over partial and approximate names. Relevance comes first, with
-  `sort` breaking ties. Filters, finish rows and pagination still apply.
-  For example, `{"collection":true,"fuzzy":true,"query":"paepr lantern"}`.
 - **`list_related_cards`** takes the `set`, `collector_number`, and owned
   `finish` from a search result, plus an optional actual owned `language`.
   The `variants` array lists other owned language/finish pairs for that same
@@ -242,7 +269,8 @@ The `initialize` response includes workflow guidance for agent runners.
   `"reconcile"`, adds only the difference when the observed quantity is
   greater than the owned quantity. Repeated rows of the same variant are
   summed, and explicit additions are counted after reconciliation.
-- Use `preview: true` without a batch ID to review `copies_to_add`,
+
+  Use `preview: true` without a batch ID to review `copies_to_add`,
   previous locations, and projected quantities. Save returns `organized`,
   the total `copies_added`, and a `positions` array with per-variant
   `storage_location`, `copies_added`, `owned_quantity`, and `card_url`

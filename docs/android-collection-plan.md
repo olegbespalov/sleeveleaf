@@ -1,7 +1,7 @@
 # Sleeveleaf on Android · Offline collection and two-way LAN sync
 
-The [Android app](../README.md#edit-your-collection-on-android) supports
-offline browsing and editing alongside the one-set scanner.
+This development plan covers offline browsing and editing alongside the
+one-set scanner. For setup and everyday use, see the [Android guide](android.md).
 See the [collection sync contract](collection-sync.md) for wire formats and shared fixtures.
 
 ## What the first version should do
@@ -10,7 +10,7 @@ At home, sync the collection over the local network. Away from the computer,
 open Sleeveleaf in airplane mode, search for a card by its printed name, and
 see how many copies you own in each language and finish. Check which binder
 holds the card. Open its details, then return to the same place in the results.
-Change a quantity or remove a variant on the phone. Back home, tap **Sync**.
+Change a quantity or remove a variant on the phone. Back home, open **Sync** and tap **Sync now**.
 Both devices show the changes made on either side. If both devices changed
 the same position, review the conflicting values before replacing either.
 

@@ -8,7 +8,12 @@ Use a recent stable Rust toolchain and a working C toolchain for bundled
 SQLite. Use an MSVC Rust toolchain on Windows and Xcode Command Line Tools on
 macOS. Linux needs a working Wayland or X11 desktop.
 
+Clone the repository and open its directory. If you already have a copy,
+run the last command from the directory containing `Cargo.toml`.
+
 ```sh
+git clone https://github.com/olegbespalov/sleeveleaf.git
+cd sleeveleaf
 cargo run --locked
 ```
 
@@ -21,7 +26,7 @@ prefers newer cached details, and leaves inventory and receipts unchanged.
 ## Android setup
 
 Use JDK 21, Android SDK Platform 36, and Build Tools 36.0.0. Use the Gradle
-wrapper checked into `android/`.
+wrapper checked into `android/`. Start from the repository root.
 
 ```sh
 cd android
@@ -29,8 +34,8 @@ cd android
 ```
 
 The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`
-relative to the repository root. See [collection pairing and recovery](../README.md#edit-your-collection-on-android)
-and [scanning a set](../README.md#scan-cards-with-android).
+relative to the repository root. See [collection pairing and recovery](android.md#pair-your-phone)
+and [scanning a set](android.md#scan-a-stack-from-one-set).
 
 ### Android dependency checksums
 
@@ -301,8 +306,9 @@ not move changes to a different collection. **Clear saved connection** asks
 for confirmation and removes the phone's collection pairing independently
 of the scanner draft.
 
-See the [collection plan](android-collection-plan.md) for address discovery
-and offline edits.
+See the [sync protocol](collection-sync.md) for address discovery and
+offline edits, or the [Android guide](android.md#sync-changes-with-your-computer)
+for steps to resolve conflicts and reconnect.
 
 ## Local data and bundled assets
 

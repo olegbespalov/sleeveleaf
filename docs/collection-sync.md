@@ -1,6 +1,9 @@
 # Android collection sync v1
 
-This is the wire contract for [P1](https://github.com/olegbespalov/sleeveleaf/issues/10).
+For pairing, syncing, and troubleshooting, see the [Android guide](android.md).
+
+This document defines the [wire protocol](https://github.com/olegbespalov/sleeveleaf/issues/10)
+between the desktop and Android apps.
 The [implementation plan](android-collection-plan.md) tracks the server,
 local database, network client and screens separately. One pairing covers collection sync and
 [scanner sessions](#scanner-sessions). Each has its own outbox.

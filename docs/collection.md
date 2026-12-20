@@ -1,22 +1,31 @@
 # Collection guide
 
-[Back to the README](../README.md)
+[Back to the README](../README.md) · [Android guide](android.md) · [Connect an agent](mcp.md)
+
+Start with [your first card](../README.md#add-your-first-card). After that,
+use **Collection → Add cards** to look up another card by name. Choose
+**Change printing** to pick another edition or language. Use the **Foil**
+switch for printings available in nonfoil and foil. If Etched is available,
+choose a finish from the list.
+
+- [Find a card](#find-the-copies-you-own) or [record its location](#track-where-a-card-is-stored)
+- [Review or undo an addition](#review-or-undo-a-recent-addition)
+- [Check set completion](#check-set-completion) or [work with decks](#work-with-decks-and-card-details)
+- [Back up the collection](#back-up-or-restore-your-collection) or [transfer inventory as CSV](#transfer-your-inventory-as-csv)
+- [Turn on prices](#how-price-estimates-work)
 
 ## Add a stack from one set
 
-If you don't own any cards from the set yet, add one from **Collection**.
-In **Sets**, filter your albums by set name or code, then click the set.
-Sleeveleaf downloads the set’s card list in the background once you own a card
-from it. The list is saved for offline use and does not add any copies. Once
-the list is ready, choose **Add cards**, set the language and finish, and enter
-collector numbers or printed titles. Review your entries before choosing **Save batch**. You can
-use a custom language label if the catalog doesn't have your printing in that
-language.
+1. Open **Sets** and search by name or code. If the set isn't there,
+   add one card from it in **Collection**. Sleeveleaf downloads the set's
+   card list in the background and saves it for offline use.
+2. Open the album. Once the list is ready, click **Add cards**, choose
+   the language and finish, and enter collector numbers or printed titles.
+   You can use a custom language label if the catalog lacks that language.
+3. Review the entries and click **Save batch**.
 
-For a single card, search by name from **Collection**. Select **Change
-printing** to pick another language or printing. The review screen uses a
-**Foil** switch when the printing has both nonfoil and foil, and an explicit
-finish choice when Etched is available.
+Only cards you add appear in the album. You can also
+[scan the stack with Android](android.md#scan-a-stack-from-one-set).
 
 ## Track where a card is stored
 
@@ -33,26 +42,40 @@ photos of your binder pages, [ask a connected agent to organize them](mcp.md#org
 
 Open **Activity** to see recent batches with their local time and source,
 including desktop entry, CSV imports, Android scans, and MCP additions.
-Open a batch to see which printings, languages, and finishes it added, and
-how many copies of each. Activity shows the estimated value of each batch
-and each position. For multiple copies of a position, it also shows the
-price per copy. Estimates use the latest saved prices for the selected source
-and count the copies recorded in the batch, including any you later removed.
+Open a batch to see the cards, languages, finishes, and quantities you
+added. The badges break down the original counts by type, rarity, color,
+language, and foil status. Hover over a badge for its label.
+
+Activity estimates the value of the batch and of each entry. For multiple
+copies it also shows the unit price. Estimates use the latest saved prices
+for the selected market and the original quantities, even if you later
+removed some copies.
 If prices are missing, the batch total shows how many copies it covers.
 History starts when you upgrade to a version with Activity.
 
 Open the latest active batch and choose **Preview undo** to see how many
 copies will remain. **Undo this batch** removes the added copies and any
 deck links that batch created. If another batch has been added or one of the
-affected positions has since had its quantity or deck links edited, Sleeveleaf
+affected entries has since had its quantity or deck links edited, Sleeveleaf
 leaves the entire batch in place. Undone batches remain visible in Activity.
 
 ## Find the copies you own
 
-Choose **Any set** to narrow the collection to one set or to cards with no set
-recorded. You can search by collector number, English name, or a saved
-printed name, and combine that search with the gallery filters. The language
-filter uses the language of your actual copies, including custom labels.
+Press **Ctrl+K** on Windows or Linux, or **⌘K** on macOS, to search
+owned cards, sets, decks, and app sections offline. Try a name or a set
+code followed by a collector number. Quick search tolerates minor typos.
+Use the arrow keys to select a result, **Enter** to open it, or **Esc**
+to close the search.
+
+### Filter the gallery
+
+Search by collector number, English name, or a saved printed name.
+In **Collection** you can also search by storage location. Open **Any set**
+to pick a set or **No set recorded**. The language filter uses the language
+of your copies, including custom labels.
+
+Click the Sleeveleaf logo to return to the top of **Collection** with
+the search and filters cleared. Your sort order stays the same.
 
 Enter a phrase such as `draw a card` in **English rules text** in the collection,
 a set album, or a deck. It works offline and combines with the name search and
@@ -63,10 +86,13 @@ are skipped while the field is filled in.
 In **Collection**, open **Any year** to pick a printing release year from
 your collection. Cards without a saved printing year only appear with
 **Any year** selected.
+
 The type filter checks both faces, and a single-color filter can include a
 multicolor card with that color. It uses card colors, not Commander color
 identity. Choose **Tokens** in the rarity filter to find physical tokens.
 They’re marked with a **T**.
+
+### Filter by card properties
 
 Open **Card properties** to combine a subtype or keyword with ranges for
 mana value, printed power, or printed toughness. The subtype and keyword
@@ -80,19 +106,16 @@ subtype, power, and toughness must match the same face. Mana value and keywords 
 the saved card-level data. These filters work offline and combine with the
 rest of the gallery toolbar.
 
-The collection, set albums, and decks show more cards as you scroll. The **Sets**
-list works the same way. Turn off **Infinite scroll** in **Settings → Appearance**
-to use **Load more** instead.
+### Filter by universe
 
 Open **All universes** in the collection or a deck to show **Magic worlds
 only**, **All crossovers**, or a known franchise represented in that view.
 The set menu then shows only sets with matching owned printings in that
 view. If your selected set no longer matches, the set menu returns to
 **Any set** without clearing your other filters.
-For example, the Teenage Mutant Ninja Turtles and Star Trek menus each group
-their main set with their companion releases. A card’s universe follows its
-printing, not its name. For example, an Ikoria card and its Godzilla variant
-can appear in different groups.
+
+A card's universe follows its printing. An Ikoria card and its Godzilla
+variant can appear in different groups.
 
 The filter works offline with built-in rules for known sets and selected
 printings in mixed sets. **Unknown universe** covers cards without enough
@@ -105,6 +128,12 @@ search and sort order. A set appears if at least one of your printings in it
 matches. A mixed set can appear under multiple universes, but its album,
 completion and saved value still reflect the whole set and your copies in it.
 
+### Sort and browse cards
+
+The collection, set albums, and decks show more cards as you scroll. The **Sets**
+list works the same way. Turn off **Infinite scroll** in **Settings → Appearance**
+to use **Load more** instead.
+
 Each gallery shows a separate tile for every language and finish you own
 of a card. The number beside the artwork counts copies of that version.
 Sort by name, matching copy count, or saved per-copy price.
@@ -116,31 +145,47 @@ defaults to newest additions first, including newly added copies of an
 existing card. Undated entries come after dated ones. Set albums default to
 collector-number order.
 
-Summaries count all cards and copies in the view before filters, including
-Etched in the foil total. A unique card is counted once per set and collector
-number, regardless of language or finish. The breakdowns use your actual
-copies, including their language. Hover over a badge to see what it means.
-Click the foil count to show only Foil and Etched copies. Click again to
-clear that filter. The foil count, breakdown badges, and languages keep your
-other filters in place. A highlighted shortcut is active, and badges for
-unknown values are informational. A badge in the deck list
-opens that deck with the corresponding filter already selected. The color
-shortcuts use the same matching rules as the color menu, so a single color can
-also show multicolor cards.
-Tokens have their own rarity bucket and still count toward their card types.
-Multi-type cards count toward each type. Multicolor cards count only under
-Multicolor, and unknown color is separate from colorless.
+### Read the summary
 
-The set list can sort by name, the set's own release year in either direction,
-completion, or saved total value, with unknown values last.
-Value sorting uses the estimate shown for the copies
-you own, including partial estimates, without fetching new prices.
-Completion counts distinct paper collector numbers you own.
-Sleeveleaf shows only the owned count until it knows the full set size, then
-shows the same percentage in the list and album. It can fetch the missing set
-size in the background without adding printings or copies.
+The summary always covers the whole collection, set, or deck, even when
+you filter the gallery. Each set and collector number counts as one unique
+card across languages and finishes. The other totals count copies.
+
+Click the foil count to show Foil and Etched copies. Click again to clear
+that filter. You can combine it with type, rarity, color, and language
+badges. Hover for a label. Active filters are highlighted. Badges for
+unknown values only show counts. Clicking a badge in the deck list opens
+the deck with that filter applied.
+
+- A card with several types counts toward each type.
+- Tokens count under Tokens in the rarity breakdown and keep their types.
+- Multicolor cards count only under Multicolor, though clicking a single
+  color also finds multicolor cards of that color. Unknown color and
+  colorless are separate.
+
+## Check set completion
+
+Open **Sets** to see how many different collector numbers you own in each
+set. Three copies of the same number count once. When the full set size
+is available, the list and the album show the same percentage. Sleeveleaf
+can fetch the set size in the background without adding cards.
+
+Sort by name, set release year, completion, or saved total value. Unknown
+values come last. Value sorting uses the estimate shown for your copies,
+including partial estimates, without fetching new prices.
 
 ## Work with decks and card details
+
+In **Decks**, enter a name and click **Create deck**. To link a card
+you already own, open it and choose **⋯ → Add to deck…**. You can also
+choose a deck when adding new cards.
+
+A deck includes all your copies of the selected printing, language, and
+finish. The same copies can appear in several decks. **Remove from deck**
+and **Delete deck** leave the cards in your collection. Removing the last
+copy from your collection removes its links from every deck.
+
+### Browse card details
 
 In card details, click the **←** and **→** buttons or use the corresponding
 arrow keys. They follow the current collection, set album, or deck in its
@@ -150,11 +195,10 @@ language and finish pair is a separate step. Navigation stops at the first and l
 Click the set name in card details to open its album. The copy counts and
 quantity controls are below the artwork.
 
-Create a deck before or after adding cards. Choose it on an add screen or use
-**Add to deck…** in the card’s **⋯** menu. A deck links to a specific
-printing, language, and finish, and shows all the copies you own of that
-combination. Decks can overlap. **Remove from deck** and deleting a deck leave
-your inventory alone.
+Click the artwork to enlarge it. Press **Esc** or click outside the image
+to return.
+
+### Add a note or change a faction
 
 In a card’s **⋯** menu, use **Add note** or **Edit note** to keep a plain-text
 note for that set, collector number, and finish. Notes appear below the count.
@@ -162,6 +206,8 @@ They stay on the desktop and aren’t shared with Android or MCP. **Custom
 faction** changes the catalog faction for all languages and finishes of that
 collector number. Clear either field and save to remove the note or restore
 the catalog faction.
+
+### Artists, rules, and related cards
 
 Click an artist’s name to find their work in the current set album or across
 the collection. Clear the artist chip to remove that filter. English Oracle
@@ -194,9 +240,9 @@ gallery filters. Cards without a known collector number aren't matched.
 
 In **Settings → Appearance**, choose **System** to follow the desktop theme
 detected at startup. Use **Ctrl + Plus** (or **Ctrl + =**) and **Ctrl + Minus**
-to resize text without resizing the card art. In the Android scanner, look
-for **Interface language** on the main screen. English, Deutsch, and Русский
-apply immediately on each device and are saved separately.
+to resize text without resizing the card art. You can also set text size
+and interface language here. English, Deutsch, and Русский apply immediately.
+[Android preferences](android.md#customize-the-phone-app) are saved separately.
 
 ## What works offline
 
@@ -237,18 +283,22 @@ replacing it. Both operations work offline.
 
 ## Transfer your inventory as CSV
 
-Use **Settings → Collection data** to export or import a UTF-8, comma-separated
-file. Export always includes every owned position (printing, actual language,
-and finish), regardless of the current gallery filters. The file is for
-inventory transfer, not a full database backup. Decks, notes, faction labels,
-prices, dates, art, and cached card details are not included.
+**Import adds copies.** Importing the same file twice adds those copies
+twice. To move your entire collection to another computer, use a
+[backup](#back-up-or-restore-your-collection) instead.
+
+In **Settings → Collection data**, choose **Export CSV…** or **Import CSV…**.
+The file uses UTF-8 and commas. Export includes every printing, language,
+finish, and quantity, regardless of gallery filters. It leaves out storage
+locations, decks, notes, faction labels, prices, dates, Activity, art, and
+cached card details.
 
 Use an export as a template. Required columns are `name`, `language`, `finish`,
 and `quantity`. Optional columns are `set`, `set_name`, `collector_number`, and
 `scryfall_id`. Columns can appear in any order. Keep unknown fields blank.
 A Scryfall ID or set name requires a set code. Use `nonfoil`, `foil`, or
 `etched` for the finish, a positive whole number for quantity, and a language
-code or custom label. For example:
+code or custom label. Here is a row for two German foils.
 
 ```csv
 name,set,collector_number,language,finish,quantity
@@ -258,39 +308,39 @@ name,set,collector_number,language,finish,quantity
 Import works offline and shows totals before saving. It reuses an exact
 cached printing by ID, or an unambiguous cached match when the ID is omitted.
 When the printing is not cached, the copy is saved as a manual entry with the
-provided fields. A new import adds quantities to matching positions and
-does not replace existing copies. Importing the same file again from Settings
-adds those copies again. If a row cannot be saved, none of the file is applied.
+provided fields. Review the totals and choose **Add copies** to save.
+If a row cannot be saved, none of the file is applied.
 The desktop file limit is 32 MiB.
 
 ## How price estimates work
 
-In **Settings → Prices**, choose **Cardmarket Trend (EUR)** or **Scryfall estimate (USD)**.
-Cardmarket is the default price source and **Sync prices** is off by default.
-Scryfall's USD estimates come from its public Default Cards bulk export, not
-from an exchange-rate conversion. Scryfall quotes match exact paper printing
-IDs and may not cover localized printings absent from that export. Cardmarket
-can quote nonfoil and foil, and Scryfall can also quote etched when available.
-Neither source gives a price for a particular condition or seller. A missing
-quote is not zero and never falls back to the other market.
+In **Settings → Prices**, choose **Cardmarket Trend (EUR)** or **Scryfall
+estimate (USD)** and turn on **Sync prices**. Sync starts off, with
+Cardmarket selected.
 
-When sync is enabled, the open application attempts one automatic update per
-source per 24 hours. It keeps the latest successful snapshot from each source
-locally, including quotes for cards not yet in the collection. Adding copies
-does not download the snapshot again. Switching sources selects that source's
-saved prices immediately. Disabling sync keeps both caches and stops starting
-new price checks.
-Next to the copy count, **Collection** shows the total estimated value using
-the latest saved price guide. The deck and set lists and their galleries
-show the same estimate for their own copies, independently of filters.
-Card details show one saved price, its source, and its date for the selected
-finish when a quote is available. Use **⋯ → Refresh price** in card details
-when sync is on. This can check the selected source before the next automatic
-update and fills in a missing product ID when using Cardmarket. Sleeveleaf uses
-conditional requests for Cardmarket when available and only fetches a new
-Scryfall export when its published download changes. Repeated checks are spaced
-apart and server retry delays are respected.
-The action does not change the printing, language, finish, or quantity of
-the owned copy. Estimates are independent of search and filters. Copies
-without a quote for their finish are excluded, with coverage shown when the
-total is partial.
+**Collection**, set albums, and decks show the total value of your copies
+before filters. A partial estimate tells you how many copies have a price.
+Open a card to check the unit price, source, and date for its finish.
+
+- **Cardmarket** covers nonfoil and foil when quoted.
+- **Scryfall** can also cover Etched. Its USD estimates come from the public
+  Default Cards export. They match exact paper printing IDs, so some
+  localized printings may have no quote.
+
+Sleeveleaf skips missing quotes. It never converts currencies or fills gaps
+from the other market. Neither source accounts for a specific seller or the
+condition of your copy.
+
+### Update prices
+
+While open with sync enabled, Sleeveleaf checks the selected source
+automatically at most once every 24 hours. It saves the latest successful
+download for each market, including prices for cards you don't own yet.
+Switching markets shows that market's saved prices immediately. Turning
+off sync stops new checks and keeps saved prices.
+
+For an earlier check, open a card and choose **⋯ → Refresh price** with
+sync enabled. For Cardmarket this can also fill in a missing product ID.
+Sleeveleaf spaces out repeated checks, respects server retry delays, and
+avoids downloading unchanged exports when possible. A failed update keeps
+the previous prices. Refreshing prices leaves your cards unchanged.
