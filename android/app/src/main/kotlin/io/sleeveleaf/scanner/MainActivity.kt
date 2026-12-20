@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +33,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -277,106 +280,129 @@ private fun ScannerApp(model: ScannerModel, onUiLanguage: (UiLanguage) -> Unit) 
         )
     }
 
-    Column(
-        Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(22.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Image(
-                painterResource(R.drawable.sleeveleaf_brand),
-                contentDescription = null,
-                modifier = Modifier.size(44.dp)
-            )
-            Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineLarge)
-        }
-        Text(stringResource(R.string.tagline), style = MaterialTheme.typography.bodyMedium)
-        InterfaceLanguageMenu(onUiLanguage)
-        if (index == null) Text(stringResource(R.string.intro))
-        if (index != null) {
-            Text(
-                stringResource(R.string.set_label, index.code.uppercase(Locale.ROOT), index.name),
-                style = MaterialTheme.typography.titleLarge
-            )
-        }
-        Text(
-            stringResource(if (s.paired) R.string.connected else R.string.not_connected),
-            color = MaterialTheme.colorScheme.primary
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { open(Shoot.Pair) }, enabled = s.operational && !s.busy) {
-                Text(stringResource(R.string.pair))
+    ScannerDraftList(
+        s.draft,
+        s.busy,
+        model::quantity,
+        model::edit,
+        header = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Image(
+                    painterResource(R.drawable.sleeveleaf_brand),
+                    contentDescription = null,
+                    modifier = Modifier.size(44.dp)
+                )
+                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineLarge)
             }
+            Text(stringResource(R.string.tagline), style = MaterialTheme.typography.bodyMedium)
+            InterfaceLanguageMenu(onUiLanguage)
+            if (index == null) Text(stringResource(R.string.intro))
             if (index != null) {
-                Button(onClick = { open(Shoot.Card) }, enabled = !s.busy && !s.draft.pending) {
-                    Text(stringResource(R.string.scan))
+                Text(
+                    stringResource(R.string.set_label, index.code.uppercase(Locale.ROOT), index.name),
+                    style = MaterialTheme.typography.titleLarge
+                )
+            }
+            Text(
+                stringResource(if (s.paired) R.string.connected else R.string.not_connected),
+                color = MaterialTheme.colorScheme.primary
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { open(Shoot.Pair) }, enabled = s.operational && !s.busy) {
+                    Text(stringResource(R.string.pair))
+                }
+                if (index != null) {
+                    Button(onClick = { open(Shoot.Card) }, enabled = !s.busy && !s.draft.pending) {
+                        Text(stringResource(R.string.scan))
+                    }
                 }
             }
-        }
-        TextButton(onClick = { manualPair = true }, enabled = s.operational && !s.busy) {
-            Text(stringResource(R.string.pair_advanced))
-        }
-        if (index != null) {
+            TextButton(onClick = { manualPair = true }, enabled = s.operational && !s.busy) {
+                Text(stringResource(R.string.pair_advanced))
+            }
             if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             s.notice?.let { Text(stringResource(it), style = MaterialTheme.typography.bodyMedium) }
-            if (s.draft.pending) Text(stringResource(R.string.waiting))
-            val count = s.draft.lines.sumOf { it.quantity }
-            if (count == 0) {
-                Text(stringResource(R.string.empty_batch))
-            } else {
-                Text(pluralStringResource(R.plurals.draft_count, count, count))
+            if (index != null) {
+                if (s.draft.pending) Text(stringResource(R.string.waiting))
+                val count = s.draft.lines.sumOf { it.quantity }
+                if (count == 0) {
+                    Text(stringResource(R.string.empty_batch))
+                } else {
+                    Text(pluralStringResource(R.plurals.draft_count, count, count))
+                }
             }
-            for ((i, entry) in s.draft.lines.withIndex()) {
-                val card = index.byId[entry.printing]
-                ElevatedCard(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(
-                            if (card == null) {
-                                entry.printing
-                            } else {
-                                stringResource(R.string.collector_name, card.number, card.displayName)
-                            }
-                        )
-                        Text(
-                            stringResource(
-                                R.string.row_details,
-                                languageLabel(entry.language),
-                                finishLabel(entry.finish),
-                                entry.quantity
-                            ),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        if (!s.draft.pending) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = {
-                                    model.quantity(i, -1)
-                                }, enabled = !s.busy) { Text(stringResource(R.string.reduce)) }
-                                TextButton(onClick = {
-                                    model.quantity(i, 1)
-                                }, enabled = !s.busy) { Text(stringResource(R.string.add_one)) }
-                                TextButton(onClick = {
-                                    model.edit(i)
-                                }, enabled = !s.busy) { Text(stringResource(R.string.edit)) }
-                            }
+        },
+        footer = {
+            if (index != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = model::send, enabled = !s.busy && s.paired && s.draft.lines.isNotEmpty()) {
+                        Text(stringResource(if (s.draft.pending) R.string.retry else R.string.send))
+                    }
+                    TextButton(onClick = model::manual, enabled = !s.busy && !s.draft.pending) {
+                        Text(stringResource(R.string.manual_add))
+                    }
+                }
+            }
+            Text(stringResource(R.string.offline_note), style = MaterialTheme.typography.bodySmall)
+        }
+    )
+}
+
+@Composable
+internal fun ScannerDraftList(
+    draft: SavedDraft,
+    busy: Boolean,
+    quantity: (Int, Int) -> Unit,
+    edit: (Int) -> Unit,
+    header: @Composable () -> Unit,
+    footer: @Composable () -> Unit
+) {
+    LazyColumn(
+        Modifier.fillMaxSize().systemBarsPadding(),
+        contentPadding = PaddingValues(22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item { Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { header() } }
+        itemsIndexed(draft.lines) { i, entry ->
+            val card = draft.index?.byId?.get(entry.printing)
+            ElevatedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(
+                        if (card == null) {
+                            entry.printing
+                        } else {
+                            stringResource(R.string.collector_name, card.number, card.displayName)
+                        }
+                    )
+                    Text(
+                        stringResource(
+                            R.string.row_details,
+                            languageLabel(entry.language),
+                            finishLabel(entry.finish),
+                            entry.quantity
+                        ),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (!draft.pending) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = {
+                                quantity(i, -1)
+                            }, enabled = !busy) { Text(stringResource(R.string.reduce)) }
+                            TextButton(onClick = {
+                                quantity(i, 1)
+                            }, enabled = !busy) { Text(stringResource(R.string.add_one)) }
+                            TextButton(onClick = {
+                                edit(i)
+                            }, enabled = !busy) { Text(stringResource(R.string.edit)) }
                         }
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = model::send, enabled = !s.busy && s.paired && count > 0) {
-                    Text(stringResource(if (s.draft.pending) R.string.retry else R.string.send))
-                }
-                TextButton(onClick = model::manual, enabled = !s.busy && !s.draft.pending) {
-                    Text(stringResource(R.string.manual_add))
-                }
-            }
-        } else {
-            if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            s.notice?.let { Text(stringResource(it), style = MaterialTheme.typography.bodyMedium) }
         }
-        Text(stringResource(R.string.offline_note), style = MaterialTheme.typography.bodySmall)
+        item { Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { footer() } }
     }
 }
 
