@@ -43,6 +43,12 @@ For an intentional upgrade, run the Android checks below with
 their publishers before committing. Keep the Linux, macOS and Windows
 AAPT2 checksums when updating the Android Gradle plugin.
 
+The release runtime classpath is locked in
+[`app/gradle.lockfile`](../android/app/gradle.lockfile). From `android/`,
+refresh the lock after a deliberate dependency change with
+`./gradlew :app:dependencies --configuration releaseRuntimeClasspath --write-locks`.
+Review the resolved versions together with the checksum changes.
+
 ## Verification
 
 ```sh
@@ -88,6 +94,13 @@ Actions workflows, Gitleaks on the Git history reachable from the checked-out
 commit, and `cargo audit` on `Cargo.lock`. The RustSec audit also runs weekly so
 new advisories surface even when the lockfile has not changed. CI uses read-only
 repository permissions and does not persist checkout credentials.
+
+The same workflow checks Android dependencies on pushes, pull requests
+and the weekly schedule. OSV findings in the release lockfile fail the job.
+A second scan of Gradle verification metadata reports advisories for the
+wider set of build and test dependencies as warnings. Scanner errors fail
+the job. To run both checks from the repository root, use
+`bash scripts/audit-android.sh /path/to/osv-scanner` with OSV-Scanner 2.8.0.
 
 ## Test two-way sync on AgentPhone
 

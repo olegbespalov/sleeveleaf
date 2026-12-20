@@ -59,3 +59,22 @@ jobs:
       - name: Check Cargo.lock against RustSec
         working-directory: ${{ runner.temp }}
         run: cargo +stable audit --file "$GITHUB_WORKSPACE/Cargo.lock"
+
+  android-audit:
+    name: Audit Android dependencies
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: bash scripts/test-android-audit.sh
+      - name: Install OSV-Scanner
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_linux_amd64 \
+            -o osv-scanner
+          echo '8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494  osv-scanner' | sha256sum --check
+          chmod +x osv-scanner
+      - name: Scan release dependencies and report build tool advisories
+        run: bash scripts/audit-android.sh "$RUNNER_TEMP/osv-scanner"

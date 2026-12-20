@@ -39,6 +39,16 @@ kotlin {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
+// Keep the OSV release scan on the exact transitive dependencies Gradle resolves.
+dependencyLocking {
+    lockMode.set(LockMode.STRICT)
+    // This metadata-only redirect has no artifact. Gradle 8.13 writes it into
+    // the lock but cannot resolve it on replay. The actual kotlin-stdlib stays locked.
+    ignoredDependencies.add("org.jetbrains.kotlin:kotlin-stdlib-common")
+}
+configurations.configureEach {
+    if (name == "releaseRuntimeClasspath") resolutionStrategy.activateDependencyLocking()
+}
 dependencies {
     val compose = platform("androidx.compose:compose-bom:2025.10.01")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
