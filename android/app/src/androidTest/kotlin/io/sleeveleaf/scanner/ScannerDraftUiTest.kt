@@ -28,21 +28,27 @@ class ScannerDraftUiTest {
                 MaterialTheme {
                     Column {
                         ScannerHeader(
-                            ScannerScreen(busy = false, operational = true), paired, false, {},
-                            openSync = { openedSync = true }, load = { loads++ }, scan = {}, manual = {}, send = {}
+                            ScannerScreen(busy = false, operational = true),
+                            paired,
+                            false,
+                            openSync = { openedSync = true },
+                            load = { loads++ },
+                            scan = {},
+                            manual = {},
+                            send = {}
                         )
                     }
                 }
             }
         }
         show(true)
-        ui.onNodeWithText(ui.activity.getString(R.string.collection_open_sync)).assertDoesNotExist()
+        ui.onNodeWithText(ui.activity.getString(R.string.connect_phone)).assertDoesNotExist()
         ui.onNodeWithText(ui.activity.getString(R.string.app_name)).assertDoesNotExist()
         ui.onNodeWithText(ui.activity.getString(R.string.scan_load)).performClick()
         assertEquals(1, loads)
         show(false)
         ui.onNodeWithText(ui.activity.getString(R.string.scan_load)).assertDoesNotExist()
-        ui.onNodeWithText(ui.activity.getString(R.string.collection_open_sync)).performClick()
+        ui.onNodeWithText(ui.activity.getString(R.string.connect_phone)).performClick()
         assertEquals(true, openedSync)
     }
 

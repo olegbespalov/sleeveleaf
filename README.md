@@ -91,14 +91,18 @@ sync. After that, you can leave your computer at home.
 
 1. On the computer, open **Settings → Android collection sharing**. Select
    the private address, enable sharing and choose **Pair a phone**.
-2. On the phone, open **Sync** and scan the collection QR code. Allow camera
-   access to scan the code, or paste it using the advanced option.
-3. Approve the phone on the computer and tap **Sync now** on the phone.
-   Keep the desktop open with sharing enabled during sync.
+2. On first launch, tap **Scan collection QR code** or **Enter pairing details**.
+   If you skipped setup, tap **Connect to computer** in Collection.
+3. Approve the phone on the computer. In Collection, tap **Download collection**.
+   Keep the desktop open with sharing enabled during the download.
+
+The bottom bar switches between **Collection**, **Sets**, **Decks** and
+**Scanner**. Open the **⋮** menu for **Activity** and **Settings**.
+The sync icon opens a review screen. Opening it does not send any edits.
 
 ### Customize the phone app
 
-Tap the gear in the top right to open **Settings**, even before pairing.
+Open **⋮ → Settings**, or tap the gear during setup or in Sync.
 Choose **System**, **Light** or **Dark** and select English, Deutsch or Русский.
 Adjust text from 80% to 140% of your Android text size. These preferences
 stay on your phone. Changing the interface language leaves card languages
@@ -125,7 +129,9 @@ number order. Three versions of number 7a count once toward completion.
 If the desktop doesn't know the set size yet, you'll see only the owned
 count. Sync once with an updated desktop to get the new filters and set years.
 
-Use **Quick search** for a card, set, deck or section. Try a name with a
+Tap the magnifying glass for **Quick search** across cards, sets, decks
+and sections. Back from a card returns to your results. Press Back again
+to return to the gallery with your filters intact. Try a name with a
 typo or a set code and number such as `GRD 7a`. In **Filters → Card properties**,
 combine an English rules phrase with a keyword, subtype or range. A subtype
 and combat stats must match the same face. Choose **Variable** for printed
@@ -149,7 +155,9 @@ and price per copy. Totals cover the whole collection, set or deck. Partial
 estimates show how many copies have prices. Changing the market on the
 computer takes effect on the phone after the next sync.
 
-Open a card and use **+**, **−** or the copies field. When several positions
+Open a card and tap **+** or **−** to change the number of copies on the
+phone immediately. Tap the number to enter an exact quantity and choose
+**Save**. Removing the last copy asks for confirmation. When several positions
 share a tile, choose the one you want. Removing a variant removes its links
 from every deck. Other languages and finishes stay in the collection.
 Use **Add manually** for a new card. Enter the actual card language and
@@ -157,7 +165,7 @@ finish. Leave the set code or collector number blank if unknown.
 
 ### Back on your network
 
-Open **Sync** to review changes or cancel an unsent edit. **Sync now** sends
+Tap the sync icon to review changes or cancel an unsent edit. **Sync now** sends
 edits and downloads desktop changes. If the desktop only supports downloads,
 the phone keeps your edits until you update Sleeveleaf on the computer and
 sync again. If a previous addition is awaiting confirmation, downloads
@@ -179,8 +187,10 @@ If the desktop key changed, verify the computer before pairing again.
 
 ### Clear local data or reconnect
 
-- **Settings → Image cache** shows how much space previews use. Tap
-  **Clear cached images** here or in **Sync** to free space. Your cards
+Open **Settings → Connection and offline data**.
+
+- **Image cache** shows how much space previews use. Tap
+  **Clear cached images** to free space. Your cards
   and pending changes stay on the phone. The next sync can download
   missing images again.
 - **Remove offline collection** removes the downloaded cards and images
@@ -206,7 +216,8 @@ your scanner still asks for a second QR code.
 2. On the same local network, open **Scanner → Load set** on the phone.
    Check the set name, then tap **Scan card**. You can scan offline
    once the set is on the phone.
-3. Review the matches, languages and finishes. Tap **Send batch**.
+3. Check the card, language and finish. Tap **Add to draft**.
+   When your stack is ready, tap **Send draft**.
    The computer receives for up to ten minutes or until you close the
    receiving screen. If needed, start receiving again for the same set
    and retry. The phone keeps the batch until the computer confirms it.

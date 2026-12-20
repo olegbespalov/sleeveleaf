@@ -2,9 +2,9 @@ package io.sleeveleaf.collection
 
 import android.content.res.Resources
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,13 +12,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import io.sleeveleaf.scanner.PageHeader
 import io.sleeveleaf.scanner.R
 import java.text.NumberFormat
 
@@ -42,13 +44,19 @@ internal fun SetsScreen(model: CollectionPairingModel, snapshot: ConfirmedSnapsh
     var worlds by remember { mutableStateOf(false) }
     var sorting by remember { mutableStateOf(false) }
     val scroll = rememberLazyListState()
-    LaunchedEffect(search, universe, order) { scroll.scrollToItem(0) }
+    var lastQuery by rememberSaveable { mutableStateOf(listOf(search, universe, order.name)) }
+    LaunchedEffect(search, universe, order) {
+        val current = listOf(search, universe, order.name)
+        if (lastQuery != current) scroll.scrollToItem(0)
+        lastQuery = current
+    }
     val code = album
     if (code != null) {
         BackHandler { album = null }
         GalleryScreen(model, snapshot, openSync, code) { album = null }
         return
     }
+    PageHeader(stringResource(R.string.sets_tab))
     val result = model.repository.galleryOptions.collectionState()
     val options = result?.getOrNull()
     if (options == null) {
@@ -69,21 +77,33 @@ internal fun SetsScreen(model: CollectionPairingModel, snapshot: ConfirmedSnapsh
             label = { Text(stringResource(R.string.sets_search)) },
             singleLine = true
         )
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             FilterChip(universe != null, { worlds = true }, {
                 Text(universe?.let { Facet.UNIVERSE.display(it) } ?: stringResource(R.string.filter_any_universe))
             })
-            FilterChip(false, { sorting = true }, { Text(stringResource(order.label())) })
+            OutlinedButton(onClick = { sorting = true }) { Text(stringResource(order.label())) }
         }
         LazyColumn(
             state = scroll,
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (sets.isEmpty()) item { Text(stringResource(R.string.sets_none)) }
+            if (sets.isEmpty()) {
+                item {
+                    Column {
+                        Text(stringResource(R.string.sets_none))
+                        if (universe != null || search.isNotEmpty()) {
+                            TextButton(onClick = {
+                                search = ""
+                                universe = null
+                            }) { Text(stringResource(R.string.reset_search)) }
+                        }
+                    }
+                }
+            }
             items(sets, key = { it.code }) { set ->
                 ElevatedCard(onClick = { album = set.code }, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp)) { AlbumTitle(set) }

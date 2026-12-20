@@ -1,10 +1,8 @@
 package io.sleeveleaf.collection
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -15,6 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,10 +37,10 @@ internal fun GalleryControls(query: GalleryQuery, options: GalleryOptions, updat
     val facets = Facet.entries.filterNot { query.album != null && it == Facet.SET }
     val active = facets.filter { query.selected(it) != null }
     Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        FlowRow(
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
+            itemVerticalAlignment = Alignment.CenterVertically
         ) {
             Text(stringResource(R.string.gallery_unique, options.unique), style = MaterialTheme.typography.labelLarge)
             Text(
@@ -62,15 +61,13 @@ internal fun GalleryControls(query: GalleryQuery, options: GalleryOptions, updat
             label = { Text(stringResource(R.string.collection_search)) },
             singleLine = true
         )
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip(false, { summary = true }, { Text(stringResource(R.string.gallery_summary)) })
-            FilterChip(active.isNotEmpty() || query.properties.active, { filters = true }, {
-                Text(stringResource(R.string.gallery_filters))
-            })
-            FilterChip(false, { sorting = true }, { Text(stringResource(query.order.label())) })
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { summary = true }) { Text(stringResource(R.string.gallery_summary)) }
+            OutlinedButton(onClick = { filters = true }) { Text(stringResource(R.string.gallery_filters)) }
+            TextButton(onClick = { sorting = true }) { Text(stringResource(query.order.label())) }
         }
         if (active.isNotEmpty() || query.properties.active) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (query.properties.active) {
                     FilterChip(true, { properties = true }, { Text(stringResource(R.string.card_properties)) })
                 }
@@ -119,16 +116,16 @@ internal fun GalleryControls(query: GalleryQuery, options: GalleryOptions, updat
     if (properties) {
         PropertyDialog(query.properties, options.propertiesFor(query.selected(Facet.TYPE)), { properties = false }) {
             update(query.copy(properties = it))
+            filters = false
             properties = false
         }
     }
-    if (filters) {
+    if (filters && !properties) {
         var editing by remember { mutableStateOf<Facet?>(null) }
         val facet = editing
         if (facet == null) {
             Panel(R.string.gallery_filters, { filters = false }) {
                 TextButton(onClick = {
-                    filters = false
                     properties = true
                 }) { Text(stringResource(R.string.card_properties)) }
                 for (item in facets) {

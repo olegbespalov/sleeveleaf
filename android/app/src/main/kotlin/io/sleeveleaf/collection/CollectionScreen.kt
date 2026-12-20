@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -44,6 +45,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.sleeveleaf.scanner.PageHeader
 import io.sleeveleaf.scanner.R
 import io.sleeveleaf.scanner.finishLabel
 import io.sleeveleaf.scanner.languageLabel
@@ -61,36 +63,38 @@ internal fun <T> Flow<T>.collectionState(): Result<T>? {
 }
 
 @Composable
-internal fun CollectionScreen(model: CollectionPairingModel, sets: Boolean = false, openSync: () -> Unit) {
-    val repository = model.repository
-    val status = repository.confirmed.collectionState()
-    val snapshot = status?.getOrNull()
-    if (snapshot == null) {
-        Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+internal fun NoCollection(model: CollectionPairingModel, failed: Boolean, openSync: () -> Unit) {
+    val state by model.screen.collectAsStateWithLifecycle()
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(stringResource(if (failed) R.string.collection_data_error else R.string.collection_first_sync))
+        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        state.notice?.let { Text(stringResource(it)) }
+        val download = state.paired && !failed
+        Button(onClick = { if (download) model.sync() else openSync() }, enabled = !state.busy) {
             Text(
-                stringResource(if (sets) R.string.sets_tab else R.string.collection_tab),
-                modifier = Modifier.semantics { heading() },
-                style = MaterialTheme.typography.headlineMedium
+                stringResource(
+                    when {
+                        download -> R.string.download_collection
+                        failed -> R.string.collection_open_sync
+                        else -> R.string.connect_phone
+                    }
+                )
             )
-            when {
-                status == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                status.isFailure -> Text(stringResource(R.string.collection_data_error))
-                else -> {
-                    Text(stringResource(R.string.collection_first_sync))
-                    Button(onClick = openSync) { Text(stringResource(R.string.collection_open_sync)) }
-                }
-            }
         }
-        return
     }
-
-    if (sets) SetsScreen(model, snapshot, openSync) else GalleryScreen(model, snapshot, openSync)
 }
 
-private val querySaver = Saver<GalleryQuery, String>(
+private inline fun <reified T> jsonSaver() = Saver<T, String>(
     save = { Json.encodeToString(it) },
     restore = { Json.decodeFromString(it) }
 )
+
+private val variantSaver = jsonSaver<Variant?>()
+private val trailSaver = jsonSaver<List<Variant>>()
+private val querySaver = jsonSaver<GalleryQuery>()
 
 @Composable
 internal fun GalleryScreen(
@@ -109,7 +113,7 @@ internal fun GalleryScreen(
         val order = if (album == null) CardOrder.RECENT else CardOrder.NUMBER
         mutableStateOf(GalleryQuery(album = album, deck = deck, order = order))
     }
-    var selected by remember(source, album, deck) { mutableStateOf<Variant?>(null) }
+    var selected by rememberSaveable(source, album, deck, stateSaver = variantSaver) { mutableStateOf<Variant?>(null) }
     var pages by rememberSaveable(query) { mutableIntStateOf(1) }
     val result = key(repository, query) {
         remember {
@@ -138,7 +142,10 @@ internal fun GalleryScreen(
             deck != null -> R.string.back_library
             else -> R.string.collection_back
         }
-        VariantDetails(model, source, current, label, deck, previous, next, { selected = it }) { selected = null }
+        VariantDetails(
+            model, source, current, label, deck, previous, next,
+            step = { selected = it }, openSync = openSync, back = { selected = null }
+        )
         return
     }
 
@@ -152,64 +159,83 @@ internal fun GalleryScreen(
         else -> R.string.collection_empty
     }
     val symbols = ImageBitmap.imageResource(R.drawable.card_symbols)
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().imePadding(),
-        state = scroll,
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        item {
-            Column {
-                if (deckTitle != null) {
-                    TextButton(onClick = back) { Text(stringResource(R.string.back_library)) }
-                    Text(deckTitle, style = MaterialTheme.typography.headlineMedium)
-                } else if (album != null) {
-                    TextButton(onClick = back) { Text(stringResource(R.string.sets_back)) }
-                    options?.albums?.singleOrNull()?.let { AlbumTitle(it) }
-                } else {
-                    EditToolbar(model, source, openSync)
-                }
-                options?.let { GalleryControls(query, it) { next -> query = next } }
-            }
-        }
-        if (result?.isFailure == true || summary?.isFailure == true) {
-            item { Text(stringResource(R.string.collection_data_error)) }
-        }
+    Column {
         when {
-            visible == null || visible.isEmpty() && options == null -> {
-                if (result == null || summary == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            deckTitle != null -> PageHeader(deckTitle, back)
+            album != null -> PageHeader(stringResource(R.string.sets_tab), back, R.string.sets_back)
+            else -> PageHeader(stringResource(R.string.collection_tab))
+        }
+        // Avoid clamping a restored scroll position to the header while the database is loading.
+        val beyondHeader by remember(scroll) { derivedStateOf { scroll.firstVisibleItemIndex > 0 } }
+        if (result == null && beyondHeader) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            return@Column
+        }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().imePadding(),
+            state = scroll,
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item {
+                Column {
+                    if (album != null) {
+                        options?.albums?.singleOrNull()?.let { AlbumTitle(it) }
+                    } else if (deck == null) {
+                        EditToolbar(model, source, openSync)
+                    }
+                    options?.let { GalleryControls(query, it) { next -> query = next } }
+                }
             }
-            visible.isEmpty() -> item { Text(stringResource(emptyLabel)) }
-            else -> {
-                items(visible) { row ->
-                    ElevatedCard(onClick = { selected = row.variant }, modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val position = row.positions.first()
-                            CardPreview(model.artwork, source, position)
-                            Column {
-                                GalleryTitle(position, symbols)
-                                printingLabel(position)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                                Text(variantLabel(row))
-                                UnitPrice(position.details?.quote)
-                                if (position.referenceArt) {
-                                    Text(
-                                        stringResource(R.string.art_reference),
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
+            if (result?.isFailure == true || summary?.isFailure == true) {
+                item { Text(stringResource(R.string.collection_data_error)) }
+            }
+            when {
+                visible == null || visible.isEmpty() && options == null -> {
+                    if (result == null || summary == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                }
+                visible.isEmpty() -> item {
+                    Column {
+                        Text(stringResource(emptyLabel))
+                        val reset = GalleryQuery(album = album, deck = deck, order = query.order)
+                        if (query != reset) {
+                            TextButton(onClick = { query = reset }) { Text(stringResource(R.string.reset_search)) }
+                        }
+                    }
+                }
+                else -> {
+                    items(visible) { row ->
+                        ElevatedCard(onClick = { selected = row.variant }, modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val position = row.positions.first()
+                                CardPreview(model.artwork, source, position)
+                                Column {
+                                    GalleryTitle(position, symbols)
+                                    printingLabel(position)?.let {
+                                        Text(it, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Text(variantLabel(row))
+                                    UnitPrice(position.details?.quote)
+                                    if (position.referenceArt) {
+                                        Text(
+                                            stringResource(R.string.art_reference),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                if (more) {
-                    item(key = "more") {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                        LaunchedEffect(visible.size) {
-                            if (pages * PAGE_SIZE == visible.size) pages++
+                    if (more) {
+                        item(key = "more") {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            LaunchedEffect(visible.size) {
+                                if (pages * PAGE_SIZE == visible.size) pages++
+                            }
                         }
                     }
                 }
@@ -228,107 +254,108 @@ internal fun VariantDetails(
     previous: Variant? = null,
     next: Variant? = null,
     step: (Variant) -> Unit = {},
+    openSync: () -> Unit,
     back: () -> Unit
 ) {
     val repository = model.repository
-    var trail by remember(initial) { mutableStateOf(emptyList<Variant>()) }
+    var trail by rememberSaveable(initial, stateSaver = trailSaver) { mutableStateOf(emptyList<Variant>()) }
     val variant = trail.lastOrNull() ?: initial
     val close = { if (trail.isEmpty()) back() else trail = trail.dropLast(1) }
     BackHandler { close() }
     val pending = repository.pending.collectionState()?.getOrNull().orEmpty()
-    key(variant) {
-        val result = remember(repository, variant) { repository.details(variant) }.collectionState()
-        val full = result?.getOrNull()
-        val row = if (deck == null || trail.isNotEmpty()) {
-            full
-        } else {
-            full?.let {
-                val members = it.positions.filter { p -> deck in p.details?.decks.orEmpty() }
-                if (members.isEmpty()) null else it.copy(positions = members)
-            }
-        }
-        val swipe = if (trail.isEmpty()) {
-            Modifier.pointerInput(previous, next) {
-                var distance = 0f
-                val threshold = 56.dp.toPx()
-                detectHorizontalDragGestures(
-                    onDragStart = { distance = 0f },
-                    onDragEnd = {
-                        if (distance > threshold) previous?.let(step)
-                        if (distance < -threshold) next?.let(step)
-                    }
-                ) { _, delta -> distance += delta }
-            }
-        } else {
-            Modifier
-        }
-        Column(
-            Modifier.fillMaxSize().then(swipe).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = close) {
-                    Text(stringResource(if (trail.isEmpty()) label else R.string.back_library))
-                }
-                if (trail.isEmpty() && (previous != null || next != null)) {
-                    TextButton(onClick = { previous?.let(step) }, enabled = previous != null) {
-                        Text(stringResource(R.string.card_previous))
-                    }
-                    TextButton(onClick = { next?.let(step) }, enabled = next != null) {
-                        Text(stringResource(R.string.card_next))
-                    }
+    Column {
+        PageHeader(stringResource(R.string.nav_card), close, if (trail.isEmpty()) label else R.string.back_library)
+        key(variant) {
+            val result = remember(repository, variant) { repository.details(variant) }.collectionState()
+            val full = result?.getOrNull()
+            val row = if (deck == null || trail.isNotEmpty()) {
+                full
+            } else {
+                full?.let {
+                    val members = it.positions.filter { p -> deck in p.details?.decks.orEmpty() }
+                    if (members.isEmpty()) null else it.copy(positions = members)
                 }
             }
-            when {
-                result == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                result.isFailure -> Text(stringResource(R.string.collection_data_error))
-                row == null -> Text(stringResource(R.string.collection_variant_missing))
-                else -> {
-                    val first = row.positions.first()
-                    val split = " // " in first.name
-                    if (!split) {
-                        Text(
-                            first.printedName ?: first.name,
-                            modifier = Modifier.semantics { heading() },
-                            style = MaterialTheme.typography.headlineMedium
-                        )
-                        if (first.printedName != null && first.printedName != first.name) Text(first.name)
+            val swipe = if (trail.isEmpty()) {
+                Modifier.pointerInput(previous, next) {
+                    var distance = 0f
+                    val threshold = 56.dp.toPx()
+                    detectHorizontalDragGestures(
+                        onDragStart = { distance = 0f },
+                        onDragEnd = {
+                            if (distance > threshold) previous?.let(step)
+                            if (distance < -threshold) next?.let(step)
+                        }
+                    ) { _, delta -> distance += delta }
+                }
+            } else {
+                Modifier
+            }
+            Column(
+                Modifier.fillMaxSize().then(swipe).verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    if (trail.isEmpty() && (previous != null || next != null)) {
+                        TextButton(onClick = { previous?.let(step) }, enabled = previous != null) {
+                            Text(stringResource(R.string.card_previous))
+                        }
+                        TextButton(onClick = { next?.let(step) }, enabled = next != null) {
+                            Text(stringResource(R.string.card_next))
+                        }
                     }
-                    Text(variantLabel(row))
-                    if (split) PrintedDetails(first)
-                    for (position in row.positions) {
-                        ElevatedCard(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (split) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(Modifier.fillMaxWidth(0.4f)) {
-                                            CardPreview(model.artwork, source, position, large = true)
+                }
+                when {
+                    result == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    result.isFailure -> Text(stringResource(R.string.collection_data_error))
+                    row == null -> Text(stringResource(R.string.collection_variant_missing))
+                    else -> {
+                        val first = row.positions.first()
+                        val split = " // " in first.name
+                        if (!split) {
+                            Text(
+                                first.printedName ?: first.name,
+                                modifier = Modifier.semantics { heading() },
+                                style = MaterialTheme.typography.headlineMedium
+                            )
+                            if (first.printedName != null && first.printedName != first.name) Text(first.name)
+                        }
+                        Text(variantLabel(row))
+                        if (split) PrintedDetails(first)
+                        for (position in row.positions) {
+                            ElevatedCard(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (split) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(Modifier.fillMaxWidth(0.4f)) {
+                                                CardPreview(model.artwork, source, position, large = true)
+                                            }
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                PrintingInfo(position)
+                                            }
                                         }
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            PrintingInfo(position)
-                                        }
+                                    } else {
+                                        CardPreview(model.artwork, source, position, large = true)
+                                        PrintingInfo(position)
                                     }
-                                } else {
-                                    CardPreview(model.artwork, source, position, large = true)
-                                    PrintingInfo(position)
-                                }
-                                if (row.positions.size > 1) {
-                                    Text(position.key.printingId, style = MaterialTheme.typography.bodySmall)
-                                    Text(stringResource(R.string.collection_copies, position.quantity))
-                                }
-                                key(position.key) {
-                                    val item = pending.firstOrNull { it.display().key == position.key }
-                                    QuantityControls(model, source, position, item)
+                                    if (row.positions.size > 1) {
+                                        Text(position.key.printingId, style = MaterialTheme.typography.bodySmall)
+                                        Text(stringResource(R.string.collection_copies, position.quantity))
+                                    }
+                                    key(position.key) {
+                                        val item = pending.firstOrNull { it.display().key == position.key }
+                                        QuantityControls(model, source, position, item, openSync)
+                                    }
                                 }
                             }
                         }
+                        if (!split && first.details != null) PrintedDetails(first)
+                        ArtistCredits(first)
+                        RelatedCards(repository, row) { trail = trail + it }
                     }
-                    if (!split && first.details != null) PrintedDetails(first)
-                    ArtistCredits(first)
-                    RelatedCards(repository, row) { trail = trail + it }
                 }
             }
         }

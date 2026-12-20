@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -21,6 +22,22 @@ import org.junit.runner.RunWith
 class SettingsDeviceTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    private fun openSettings() {
+        val menu = ui.activity.getString(R.string.nav_more)
+        val settings = ui.activity.getString(R.string.settings_title)
+        ui.waitUntil(10_000) {
+            ui.onAllNodes(
+                hasContentDescription(menu) or hasContentDescription(settings)
+            ).fetchSemanticsNodes().isNotEmpty()
+        }
+        if (ui.onAllNodes(hasContentDescription(menu)).fetchSemanticsNodes().isNotEmpty()) {
+            ui.onNodeWithContentDescription(menu).performClick()
+            ui.onNodeWithText(settings).performClick()
+        } else {
+            ui.onNodeWithContentDescription(settings).performClick()
+        }
+    }
+
     @Test fun aboutShowsInstalledVersionAndOpensBothOfflineLicenses() {
         fun label(id: Int) = ui.activity.getString(id)
         fun tap(id: Int) = ui.onNodeWithText(label(id)).performScrollTo().performClick()
@@ -30,17 +47,17 @@ class SettingsDeviceTest {
                 ui.onAllNodesWithText(title, substring = true).fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithText(title, substring = true).assertIsDisplayed()
-            ui.onNodeWithText(label(R.string.about_back)).performClick()
+            ui.onNodeWithContentDescription(label(R.string.about_back)).performClick()
         }
 
-        ui.onNodeWithContentDescription(label(R.string.settings_title)).performClick()
+        openSettings()
         tap(R.string.about_title)
         ui.onNodeWithText(ui.activity.getString(R.string.about_version, BuildConfig.VERSION_NAME)).assertIsDisplayed()
         ui.onNodeWithText(label(R.string.about_github)).assertHasClickAction()
         ui.onNodeWithText(label(R.string.about_fan_notice)).performScrollTo().assertIsDisplayed()
         checkLicense(R.string.about_app_license, "GNU GENERAL PUBLIC LICENSE")
         checkLicense(R.string.about_scanner_license, "Version 2.0, January 2004")
-        ui.onNodeWithText(label(R.string.about_back)).performClick()
+        ui.onNodeWithContentDescription(label(R.string.about_back)).performClick()
         ui.onNodeWithText(label(R.string.about_title)).assertHasClickAction()
     }
 
@@ -53,7 +70,7 @@ class SettingsDeviceTest {
         val percent = before.percent + if (increase) 10 else -10
         val format = NumberFormat.getPercentInstance(ui.activity.resources.configuration.locales[0])
         fun label(id: Int) = ui.activity.getString(id)
-        fun open() = ui.onNodeWithContentDescription(label(R.string.settings_title)).performClick()
+        fun open() = openSettings()
         try {
             open()
             ui.onNodeWithText(label(theme.label)).performClick()

@@ -5,7 +5,7 @@
     <string name="ui_lang_en" translatable="false">English</string>
     <string name="ui_lang_de" translatable="false">Deutsch</string>
     <string name="ui_lang_ru" translatable="false">Русский</string>
-    <string name="scan_open_sync">Pair your phone once in Sync to load a set or send a batch.</string>
+    <string name="scan_open_sync">Connect to your computer to load a set or send a draft.</string>
     <string name="scan_instructions">On your computer, open a set in Sets and choose Receive from Android → Start receiving. Load the set here to scan offline.</string>
     <string name="scan_load">Load set</string>
     <string name="scan_refresh">Refresh set</string>
@@ -23,7 +23,7 @@
     <string name="camera_failed">Could not open the camera.</string>
     <string name="capture_failed">Could not capture that image.</string>
     <string name="offline_note">Images are processed on this phone and are not saved or sent.</string>
-    <string name="empty_batch">No cards in this batch yet.</string>
+    <string name="empty_batch">There are no cards in this draft yet.</string>
     <string name="language">Language</string>
     <string name="language_code_label">Printed language or code</string>
     <string name="language_other">Other language…</string>
@@ -38,14 +38,14 @@
     <string name="manual_add">Add manually</string>
     <string name="choose_card">Choose the matching card</string>
     <string name="confirm_card">Confirm card</string>
-    <string name="add_to_batch">Add to batch</string>
+    <string name="add_to_batch">Add to draft</string>
     <string name="reduce">Remove one copy</string>
     <string name="add_one">Add one copy</string>
     <string name="no_match">No exact match. Check the collector number or search manually.</string>
     <string name="unknown_language">Enter the language printed on the card.</string>
     <string name="cancel">Cancel</string>
     <string name="retry">Retry</string>
-    <string name="send">Send batch</string>
+    <string name="send">Send draft</string>
     <string name="waiting">Waiting for the desktop to confirm. Retry without changing the batch.</string>
     <string name="sent">Batch saved on the computer.</string>
     <string name="send_rejected">The desktop rejected this batch. Review the selected cards and send again.</string>
@@ -78,7 +78,6 @@
         <item quantity="one">%d card ready</item>
         <item quantity="other">%d cards ready</item>
     </plurals>
-    <string name="collection_sharing">Collection sharing</string>
     <string name="collection_pair_help">In desktop Settings, turn on Android collection sharing and choose Pair a phone.</string>
     <string name="collection_scan_code">Scan collection QR code</string>
     <string name="collection_camera_help">Point the camera at the collection sharing code on your desktop.</string>

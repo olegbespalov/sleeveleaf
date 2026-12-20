@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui_language">Язык интерфейса · %1$s</string>
-    <string name="scan_open_sync">Чтобы загрузить выпуск или отправить список, один раз привяжите телефон на вкладке «Синхронизация».</string>
+    <string name="scan_open_sync">Подключите компьютер, чтобы загрузить выпуск или отправить черновик.</string>
     <string name="scan_instructions">На компьютере откройте нужный выпуск в разделе «Выпуски» и выберите «Принять с Android → Начать приём». Загрузите выпуск, чтобы сканировать без сети.</string>
     <string name="scan_load">Загрузить выпуск</string>
     <string name="scan_refresh">Обновить выпуск</string>
@@ -19,7 +19,7 @@
     <string name="camera_failed">Не удалось открыть камеру.</string>
     <string name="capture_failed">Не удалось сделать снимок.</string>
     <string name="offline_note">Снимки обрабатываются на телефоне. Они не сохраняются и не отправляются.</string>
-    <string name="empty_batch">В списке пока нет карт.</string>
+    <string name="empty_batch">В черновике пока нет карт.</string>
     <string name="language">Язык</string>
     <string name="language_code_label">Язык карты или код языка</string>
     <string name="language_other">Другой язык…</string>
@@ -34,14 +34,14 @@
     <string name="manual_add">Добавить вручную</string>
     <string name="choose_card">Выберите нужную карту</string>
     <string name="confirm_card">Подтвердите карту</string>
-    <string name="add_to_batch">Добавить в список</string>
+    <string name="add_to_batch">Добавить в черновик</string>
     <string name="reduce">Убрать один экземпляр</string>
     <string name="add_one">Добавить один экземпляр</string>
     <string name="no_match">Нет точного совпадения. Проверьте коллекционный номер или найдите карту вручную.</string>
     <string name="unknown_language">Укажите язык, на котором напечатана карта.</string>
     <string name="cancel">Отмена</string>
     <string name="retry">Повторить</string>
-    <string name="send">Отправить список</string>
+    <string name="send">Отправить черновик</string>
     <string name="waiting">Ожидаем подтверждения от компьютера. Повторите отправку, не меняя список.</string>
     <string name="sent">Карты из списка сохранены на компьютере.</string>
     <string name="send_rejected">Компьютер отклонил список. Проверьте выбранные карты и отправьте его снова.</string>
@@ -76,7 +76,6 @@
         <item quantity="many">%d карт готово</item>
         <item quantity="other">%d карты готовы</item>
     </plurals>
-    <string name="collection_sharing">Подключение к коллекции</string>
     <string name="collection_pair_help">В настройках Sleeveleaf на компьютере включите доступ к коллекции с Android и выберите «Подсоединить телефон».</string>
     <string name="collection_scan_code">Сканировать QR-код коллекции</string>
     <string name="collection_camera_help">Наведите камеру на код подключения к коллекции на компьютере.</string>

@@ -275,12 +275,13 @@ same submission returns the same acknowledgement without increasing counts.
 ## Android collection pairing
 
 Turn on **Settings → Android collection sharing** on the desktop and choose
-**Pair a phone**. On Android, open **Sync**, scan the collection
-QR, then approve the phone on the desktop. Android verifies the pinned desktop
+**Pair a phone**. On Android, scan the collection QR code during setup or
+open **Sync** from the top bar. Approve the phone on the desktop. Android verifies the pinned desktop
 public key during TLS before sending the one-time pairing secret.
 
-On the phone, tap **Sync now** to download the owned variants. The Sync tab
-shows the last successful transfer. An unchanged collection skips the card
+On the phone, tap **Download collection** in Collection for the first copy.
+The Sync screen shows the last successful transfer and pending edits.
+Opening it does not start a transfer. An unchanged collection skips the card
 download. If a transfer is interrupted, tap **Sync now** to retry. The phone
 keeps the previous collection until a complete snapshot has been validated.
 

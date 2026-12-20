@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.camera.core.CameraSelector
@@ -25,7 +26,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -39,58 +39,50 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.sleeveleaf.collection.CollectionPairingApp
 import io.sleeveleaf.collection.CollectionPairingModel
 import io.sleeveleaf.collection.CollectionRepository
-import io.sleeveleaf.collection.CollectionScreen
-import io.sleeveleaf.collection.LibraryNavigation
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -103,6 +95,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
         setContent {
             var appearance by remember { mutableStateOf(Appearance.load(preferences)) }
@@ -110,10 +103,40 @@ class MainActivity : ComponentActivity() {
             val onLanguage = { language: UiLanguage -> UiLocalization.select(this, language) }
             val base = MaterialTheme.typography
             val typography = remember(base, appearance.percent) { base.scaled(appearance.percent) }
-            val colors = if (appearance.theme.isDark(isSystemInDarkTheme())) {
-                darkColorScheme(primary = Color(0xFFA0CDAC))
+            val dark = appearance.theme.isDark(isSystemInDarkTheme())
+            LaunchedEffect(dark) {
+                val bars = WindowCompat.getInsetsController(window, window.decorView)
+                bars.isAppearanceLightStatusBars = !dark
+                bars.isAppearanceLightNavigationBars = !dark
+            }
+            val colors = if (dark) {
+                darkColorScheme(
+                    primary = Color(0xFFA0CDAC),
+                    onPrimary = Color(0xFF07371D),
+                    secondary = Color(0xFFBAD0BD),
+                    secondaryContainer = Color(0xFF304E3B),
+                    onSecondaryContainer = Color(0xFFD8F6DE),
+                    surface = Color(0xFF111510),
+                    surfaceContainer = Color(0xFF1E251F),
+                    surfaceContainerLow = Color(0xFF19201A),
+                    surfaceContainerHigh = Color(0xFF29312A),
+                    surfaceVariant = Color(0xFF414941),
+                    onSurfaceVariant = Color(0xFFC1C9BF)
+                )
             } else {
-                lightColorScheme(primary = Color(0xFF306546), background = Color(0xFFF6F8F3))
+                lightColorScheme(
+                    primary = Color(0xFF306546),
+                    secondary = Color(0xFF456450),
+                    secondaryContainer = Color(0xFFC6EACF),
+                    onSecondaryContainer = Color(0xFF163C24),
+                    background = Color(0xFFF6F8F3),
+                    surface = Color(0xFFF6F8F3),
+                    surfaceContainer = Color(0xFFE9EFE7),
+                    surfaceContainerLow = Color(0xFFFDFEFA),
+                    surfaceContainerHigh = Color(0xFFE3EBE2),
+                    surfaceVariant = Color(0xFFDFE5DC),
+                    onSurfaceVariant = Color(0xFF414941)
+                )
             }
             MaterialTheme(colorScheme = colors, typography = typography) {
                 Surface(Modifier.fillMaxSize()) {
@@ -136,114 +159,43 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Section(val label: Int) {
-    Collection(R.string.collection_tab),
-    Sets(R.string.sets_tab),
-    Scanner(R.string.scanner_tab),
-    Sync(R.string.sync_tab)
-}
-
-@Composable
-private fun SleeveleafApp(
-    scanner: ScannerModel,
-    collection: CollectionPairingModel,
-    onUiLanguage: (UiLanguage) -> Unit,
-    openSettings: () -> Unit
-) {
-    var section by rememberSaveable { mutableStateOf(Section.Collection) }
-    val state = rememberSaveableStateHolder()
-    var navigation by remember { mutableStateOf(0) }
-    val sections = (Section.entries.map { it.label } + listOf(R.string.decks_tab, R.string.activity_tab))
-        .associateWith { stringResource(it) }
-    BackHandler(enabled = section != Section.Collection) { section = Section.Collection }
-    Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            BoxWithConstraints(Modifier.weight(1f)) {
-                // Share spare space between translated labels before resorting to horizontal scrolling.
-                val style = MaterialTheme.typography.titleSmall
-                val measure = rememberTextMeasurer()
-                val labels = Section.entries.map { stringResource(it.label) }
-                val occupied = with(LocalDensity.current) {
-                    labels.sumOf { measure.measure(it, style).size.width }.toDp()
-                }
-                val padding = ((maxWidth - occupied) / (2 * labels.size)).coerceAtLeast(4.dp)
-                PrimaryScrollableTabRow(
-                    selectedTabIndex = section.ordinal,
-                    edgePadding = 0.dp,
-                    minTabWidth = 48.dp
-                ) {
-                    for (destination in Section.entries) {
-                        Tab(
-                            selected = section == destination,
-                            onClick = {
-                                section = destination
-                                navigation++
-                            }
-                        ) {
-                            Text(
-                                labels[destination.ordinal],
-                                Modifier.padding(horizontal = padding, vertical = 14.dp),
-                                style = style
-                            )
-                        }
-                    }
-                }
-            }
-            IconButton(onClick = openSettings) {
-                Icon(painterResource(R.drawable.settings_gear), stringResource(R.string.settings_title))
-            }
-        }
-        key(navigation, section) {
-            LibraryNavigation(collection, sections, { id -> section = Section.entries.first { it.label == id } }) {
-                state.SaveableStateProvider(section.name) {
-                    when (section) {
-                        Section.Collection -> CollectionScreen(collection) { section = Section.Sync }
-                        Section.Sets -> CollectionScreen(collection, sets = true) { section = Section.Sync }
-                        Section.Scanner -> ScannerApp(scanner, collection, onUiLanguage) { section = Section.Sync }
-                        Section.Sync -> CollectionPairingApp(collection)
-                    }
-                }
-            }
-        }
-    }
-}
-
 internal enum class Shoot { Card, CollectionPair }
 
 @Composable
-private fun ScannerApp(
+internal fun ScannerApp(
     model: ScannerModel,
     collection: CollectionPairingModel,
     onUiLanguage: (UiLanguage) -> Unit,
+    camera: Boolean,
+    setCamera: (Boolean) -> Unit,
     openSync: () -> Unit
 ) {
     DisposableEffect(model) { onDispose { model.endSession() } }
     val s by model.screen.collectAsStateWithLifecycle()
     val connection by collection.screen.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var camera by rememberSaveable { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-        if (allowed) camera = true else model.notice(R.string.camera_permission)
+        if (allowed) setCamera(true) else model.notice(R.string.camera_permission)
     }
     fun scan() {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
         ) {
-            camera = true
+            setCamera(true)
         } else {
             permission.launch(Manifest.permission.CAMERA)
         }
     }
 
     BackHandler(enabled = camera || s.review != null) {
-        if (camera) camera = false else model.dismissReview()
+        if (camera) setCamera(false) else model.dismissReview()
     }
     if (camera) {
-        CameraScreen(Shoot.Card, onClose = { camera = false }, onError = {
-            camera = false
+        CameraScreen(Shoot.Card, onClose = { setCamera(false) }, onError = {
+            setCamera(false)
             model.notice(it)
         }) { picture ->
-            camera = false
+            setCamera(false)
             model.scan(picture)
         }
         return
@@ -256,6 +208,7 @@ private fun ScannerApp(
         return
     }
 
+    PageHeader(stringResource(R.string.scanner_tab), leadingAction = { InterfaceLanguageMenu(onUiLanguage) })
     ScannerDraftList(
         s.draft,
         s.busy,
@@ -263,7 +216,10 @@ private fun ScannerApp(
         model::edit,
         header = {
             ScannerHeader(
-                s, connection.paired, connection.busy, onUiLanguage, openSync,
+                s,
+                connection.paired,
+                connection.busy,
+                openSync,
                 load = { model.loadSet(collection::scannerSession) },
                 scan = ::scan,
                 manual = model::manual,
@@ -281,7 +237,6 @@ internal fun ScannerHeader(
     state: ScannerScreen,
     paired: Boolean,
     connecting: Boolean,
-    onUiLanguage: (UiLanguage) -> Unit,
     openSync: () -> Unit,
     load: () -> Unit,
     scan: () -> Unit,
@@ -291,14 +246,6 @@ internal fun ScannerHeader(
     val draft = state.draft
     val index = draft.index
     val enabled = state.operational && !state.busy
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            stringResource(R.string.scanner_tab),
-            Modifier.weight(1f).semantics { heading() },
-            style = MaterialTheme.typography.headlineMedium
-        )
-        InterfaceLanguageMenu(onUiLanguage)
-    }
     if (state.busy || connecting && !paired) LinearProgressIndicator(Modifier.fillMaxWidth())
     state.notice?.let { Text(stringResource(it), style = MaterialTheme.typography.bodyMedium) }
     if (index != null) {
@@ -315,7 +262,7 @@ internal fun ScannerHeader(
     }
     if (!paired && !connecting) {
         Text(stringResource(R.string.scan_open_sync))
-        Button(onClick = openSync) { Text(stringResource(R.string.collection_open_sync)) }
+        Button(onClick = openSync) { Text(stringResource(R.string.connect_phone)) }
     } else if (paired && !draft.pending) {
         if (index == null) {
             Text(stringResource(R.string.scan_instructions))
@@ -326,13 +273,20 @@ internal fun ScannerHeader(
             }
         }
     }
+    if (state.notice == R.string.sent && paired) {
+        OutlinedButton(onClick = openSync) { Text(stringResource(R.string.collection_open_sync)) }
+    }
     if (draft.lines.isNotEmpty()) {
+        Text(stringResource(R.string.draft_title), style = MaterialTheme.typography.titleMedium)
         val count = draft.lines.sumOf { it.quantity }
         Text(pluralStringResource(R.plurals.draft_count, count, count))
         if (draft.pending && !state.busy && state.notice == null) Text(stringResource(R.string.waiting))
         if (paired) {
-            Button(onClick = send, enabled = enabled && !connecting && draft.canSend) {
-                Text(stringResource(if (draft.pending) R.string.retry else R.string.send))
+            val canSend = enabled && !connecting && draft.canSend
+            if (draft.pending) {
+                Button(onClick = send, enabled = canSend) { Text(stringResource(R.string.retry)) }
+            } else {
+                OutlinedButton(onClick = send, enabled = canSend) { Text(stringResource(R.string.send)) }
             }
         }
     } else if (index != null) {
@@ -379,7 +333,7 @@ internal fun ScannerDraftList(
                         Text(stringResource(R.string.scan_printing_missing), color = MaterialTheme.colorScheme.error)
                     }
                     if (!draft.pending) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(onClick = {
                                 quantity(i, -1)
                             }, enabled = !busy) { Text(stringResource(R.string.reduce)) }
@@ -399,13 +353,13 @@ internal fun ScannerDraftList(
 }
 
 @Composable
-private fun InterfaceLanguageMenu(onSelect: (UiLanguage) -> Unit) {
+internal fun InterfaceLanguageMenu(onSelect: (UiLanguage) -> Unit) {
     val selected = UiLocalization.language(LocalContext.current)
     var expanded by remember { mutableStateOf(false) }
     Box {
         val description = stringResource(R.string.ui_language, stringResource(selected.label))
         TextButton(onClick = { expanded = true }, modifier = Modifier.semantics { contentDescription = description }) {
-            Text(stringResource(selected.label))
+            Text(selected.tag.uppercase(Locale.ROOT))
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             UiLanguage.entries.forEach { language ->
@@ -457,10 +411,10 @@ private fun ReviewScreen(
     repository: CollectionRepository
 ) {
     val old = review.edited?.let { s.draft.lines.getOrNull(it) }
-    var input by remember(review) { mutableStateOf("") }
-    var language by remember(review) { mutableStateOf(old?.language ?: s.draft.preferredLanguage) }
-    var custom by remember(review) { mutableStateOf("") }
-    var finish by remember(review) { mutableStateOf(old?.finish ?: "nonfoil") }
+    var input by rememberSaveable(review) { mutableStateOf("") }
+    var language by rememberSaveable(review) { mutableStateOf(old?.language ?: s.draft.preferredLanguage) }
+    var custom by rememberSaveable(review) { mutableStateOf("") }
+    var finish by rememberSaveable(review) { mutableStateOf(old?.finish ?: "nonfoil") }
     val distinct = remember(index) { index.cards.map(Card::language).distinct().sorted() }
     val languages = distinct.map { it to languageLabel(it) } +
         listOfNotNull(s.draft.preferredLanguage.takeIf { it !in distinct }?.let { it to languageLabel(it) }) +
@@ -468,14 +422,15 @@ private fun ReviewScreen(
     val candidates = remember(input, language, review, index) {
         if (input.isBlank()) review.candidates else Matcher.manual(index, input, language)
     }
-    var selection by remember(input, candidates) { mutableStateOf(candidates.singleOrNull()) }
+    var selectedNumber by rememberSaveable(input, candidates) { mutableStateOf(candidates.singleOrNull()?.number) }
+    val selection = candidates.firstOrNull { it.number == selectedNumber }
     val shown = selection?.let { Matcher.localized(index, it, if (language == "@other") custom else language, finish) }
     val enabled = !s.busy && shown != null && finish in shown.finishes
+    PageHeader(stringResource(R.string.confirm_card), back = model::dismissReview)
     Column(
-        Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
+        Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(stringResource(R.string.confirm_card), style = MaterialTheme.typography.headlineMedium)
         Text(stringResource(R.string.confirmation_copy))
         if (old != null && s.draft.unavailable(old)) {
             s.draft.retired[old.printing]?.let {
@@ -501,16 +456,21 @@ private fun ReviewScreen(
             )
         }
         for (c in candidates.take(20)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = selection?.number == c.number, onClick = {
-                    selection = c
+            val selected = selection?.number == c.number
+            Row(
+                Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton) {
+                    selectedNumber = c.number
                     if (finish !in c.finishes) finish = c.finishes.firstOrNull().orEmpty()
-                })
+                }.padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                RadioButton(selected = selected, onClick = null)
                 Text(stringResource(R.string.collector_name, c.number, c.displayName))
             }
         }
         shown?.let { OwnedCopies(repository, index.code, it.number) }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TextPicker(stringResource(R.string.language), language, languages) { language = it }
             TextPicker(
                 stringResource(R.string.finish),
@@ -526,7 +486,7 @@ private fun ReviewScreen(
                 singleLine = true
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = {
                     shown?.let {

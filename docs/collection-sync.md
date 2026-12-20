@@ -326,7 +326,7 @@ edit or a new snapshot refreshes the loaded range in one query.
 
 The edit queue lives in the same private database, separate from the two
 snapshot slots and the scanner outbox. Gallery queries overlay local changes
-before filtering and paging. The Sync tab keeps pending removals visible.
+before filtering and paging. The Sync screen keeps pending removals visible.
 Only the active collection displays pending edits and can start sending new
 ones. When switching back to a collection, retry unacknowledged requests
 for the verified collection ID and generation before downloading its snapshot.

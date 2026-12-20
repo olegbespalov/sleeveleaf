@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.sleeveleaf.collection.CollectionPairingModel
+import io.sleeveleaf.collection.ConnectionSettings
 import java.text.NumberFormat
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -63,6 +64,7 @@ internal fun SettingsSheet(
                 )
                 TextButton(onClick = close) { Text(stringResource(R.string.settings_done)) }
             }
+            Text(stringResource(R.string.settings_appearance), style = MaterialTheme.typography.titleLarge)
             Column {
                 Text(stringResource(R.string.settings_theme), style = MaterialTheme.typography.titleMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -90,7 +92,9 @@ internal fun SettingsSheet(
             }
             TextSize(appearance.percent) { update(appearance.copy(percent = it)) }
             HorizontalDivider()
+            Text(stringResource(R.string.manage_device), style = MaterialTheme.typography.titleLarge)
             CacheSettings(collection)
+            ConnectionSettings(collection)
             HorizontalDivider()
             var about by rememberSaveable { mutableStateOf(false) }
             OutlinedButton(onClick = { about = true }) { Text(stringResource(R.string.about_title)) }

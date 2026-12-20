@@ -2,6 +2,7 @@ package io.sleeveleaf.collection
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -11,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,12 +44,11 @@ import java.util.UUID
 internal fun EditToolbar(model: CollectionPairingModel, source: Source, openSync: () -> Unit) {
     val pending = model.repository.pending.collectionState()
     var adding by rememberSaveable(source) { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        TextButton(onClick = { adding = true }) { Text(stringResource(R.string.manual_add)) }
+        FilledTonalButton(onClick = { adding = true }) { Text(stringResource(R.string.manual_add)) }
         val count = pending?.getOrNull()?.size ?: 0
         if (count > 0) TextButton(onClick = openSync) { Text(stringResource(R.string.edit_pending, count)) }
     }
@@ -97,7 +98,7 @@ private fun ManualDialog(status: ManualSave?, dismiss: () -> Unit, save: (Manual
         },
         confirmButton = {
             Button(onClick = { save(card) }, enabled = editable && card.valid()) {
-                Text(stringResource(R.string.edit_save))
+                Text(stringResource(R.string.edit_add_collection))
             }
         },
         dismissButton = {
@@ -128,14 +129,20 @@ private fun QuantityField(count: String, modifier: Modifier, enabled: Boolean = 
 }
 
 @Composable
-internal fun QuantityControls(model: CollectionPairingModel, source: Source, position: Position, item: PendingEdit?) {
+internal fun QuantityControls(
+    model: CollectionPairingModel,
+    source: Source,
+    position: Position,
+    item: PendingEdit?,
+    openSync: () -> Unit
+) {
     if (item?.review == true) {
-        Text(stringResource(R.string.edit_review))
+        TextButton(onClick = openSync) { Text(stringResource(R.string.edit_review)) }
         return
     }
     if (item != null) Text(stringResource(R.string.edit_local), color = MaterialTheme.colorScheme.primary)
-    var count by rememberSaveable(position.quantity) { mutableStateOf(position.quantity.toString()) }
-    var removing by remember(position) { mutableStateOf(false) }
+    var editing by rememberSaveable(position.quantity) { mutableStateOf(false) }
+    var removing by rememberSaveable(position) { mutableStateOf(false) }
     val minus = stringResource(R.string.edit_minus)
     val plus = stringResource(R.string.add_one)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -145,7 +152,11 @@ internal fun QuantityControls(model: CollectionPairingModel, source: Source, pos
             },
             modifier = Modifier.semantics { contentDescription = minus }
         ) { Text("−") }
-        QuantityField(count, Modifier.weight(1f)) { count = it }
+        val description = stringResource(R.string.edit_exact, position.quantity)
+        FilledTonalButton(
+            onClick = { editing = true },
+            modifier = Modifier.weight(1f).semantics { contentDescription = description }
+        ) { Text(position.quantity.toString(), style = MaterialTheme.typography.titleMedium) }
         OutlinedButton(
             onClick = { model.edit { adjust(source, position, 1) } },
             enabled = position.quantity < MAX_QUANTITY,
@@ -155,14 +166,29 @@ internal fun QuantityControls(model: CollectionPairingModel, source: Source, pos
     fun submit(value: Int) {
         model.edit { enqueue(Edit(source, UUID.randomUUID(), position.changeTo(value))) }
     }
-    Row {
+    if (editing) {
+        var count by rememberSaveable { mutableStateOf(position.quantity.toString()) }
         val value = count.toIntOrNull()
-        if (value != null && value in 1..MAX_QUANTITY && value != position.quantity) {
-            Button(onClick = { submit(value) }) { Text(stringResource(R.string.edit_save)) }
-        }
-        TextButton(onClick = { removing = true }) {
-            Text(stringResource(R.string.edit_remove), color = MaterialTheme.colorScheme.error)
-        }
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text(stringResource(R.string.edit_quantity)) },
+            text = { QuantityField(count, Modifier.fillMaxWidth()) { count = it } },
+            confirmButton = {
+                Button(
+                    enabled = value != null && value in 1..MAX_QUANTITY && value != position.quantity,
+                    onClick = {
+                        if (value != null) submit(value)
+                        editing = false
+                    }
+                ) { Text(stringResource(R.string.edit_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = false }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+    TextButton(onClick = { removing = true }) {
+        Text(stringResource(R.string.edit_remove), color = MaterialTheme.colorScheme.error)
     }
     if (removing) {
         val affected = if (item?.sent == true) {
@@ -209,29 +235,41 @@ internal fun PendingChanges(model: CollectionPairingModel, source: Source, busy:
     val items = result?.getOrNull().orEmpty()
     if (items.isEmpty()) return
     Text(stringResource(R.string.edit_pending, items.size), style = MaterialTheme.typography.titleLarge)
-    for (item in items.sortedByDescending { it.review }) {
-        key(item.edit.operationId) {
-            ElevatedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Identity(item.display())
-                    val id = item.edit.operationId
-                    if (item.awaitingSnapshot) {
-                        Text(stringResource(R.string.edit_counts, item.original?.quantity ?: 0, item.desired))
-                        if (!busy) Text(stringResource(R.string.edit_waiting))
-                    } else if (item.review) {
-                        Review(item, busy) { change ->
-                            val replacement = change?.let { Edit(source, UUID.randomUUID(), it) }
-                            model.edit { resolve(id, replacement) }
-                        }
-                    } else {
-                        Text(stringResource(R.string.edit_counts, item.original?.quantity ?: 0, item.desired))
-                        if (item.desired == 0) Text(stringResource(R.string.edit_removal))
-                        if (!item.sent) {
-                            TextButton(onClick = { model.edit { cancelUnsent(id) } }) {
-                                Text(stringResource(R.string.edit_cancel))
+    val groups = items.groupBy {
+        when {
+            it.awaitingSnapshot -> R.string.sync_waiting
+            it.review -> R.string.sync_review
+            it.sent -> R.string.sync_waiting
+            else -> R.string.sync_ready
+        }
+    }
+    for (label in listOf(R.string.sync_review, R.string.sync_waiting, R.string.sync_ready)) {
+        val changes = groups[label] ?: continue
+        Text(stringResource(label), style = MaterialTheme.typography.titleMedium)
+        for (item in changes) {
+            key(item.edit.operationId) {
+                ElevatedCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Identity(item.display())
+                        val id = item.edit.operationId
+                        if (item.awaitingSnapshot) {
+                            Text(stringResource(R.string.edit_counts, item.original?.quantity ?: 0, item.desired))
+                            if (!busy) Text(stringResource(R.string.edit_waiting))
+                        } else if (item.review) {
+                            Review(item, busy) { change ->
+                                val replacement = change?.let { Edit(source, UUID.randomUUID(), it) }
+                                model.edit { resolve(id, replacement) }
                             }
-                        } else if (!busy) {
-                            Text(stringResource(R.string.edit_waiting))
+                        } else {
+                            Text(stringResource(R.string.edit_counts, item.original?.quantity ?: 0, item.desired))
+                            if (item.desired == 0) Text(stringResource(R.string.edit_removal))
+                            if (!item.sent) {
+                                TextButton(onClick = { model.edit { cancelUnsent(id) } }) {
+                                    Text(stringResource(R.string.edit_cancel))
+                                }
+                            } else if (!busy) {
+                                Text(stringResource(R.string.edit_waiting))
+                            }
                         }
                     }
                 }

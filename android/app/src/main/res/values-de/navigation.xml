@@ -1,0 +1,20 @@
+<resources>
+    <string name="nav_more">Weitere Optionen</string>
+    <string name="connect_phone">Mit Computer verbinden</string>
+    <string name="skip_setup">Jetzt überspringen</string>
+    <string name="setup_intro">Nimm deine Sammlung auf dem Smartphone mit und nutze sie offline. Verbinde beide Geräte mit demselben lokalen Netzwerk.</string>
+    <string name="setup_approve">Scanne den QR-Code und bestätige das Smartphone am Computer.</string>
+    <string name="download_collection">Sammlung herunterladen</string>
+    <string name="nav_card">Kartendetails</string>
+    <string name="edit_add_collection">Zur Sammlung hinzufügen</string>
+    <string name="edit_exact">Anzahl ändern · %1$d</string>
+    <string name="sync_ready">Bereit zum Senden</string>
+    <string name="sync_waiting">Bestätigung ausstehend</string>
+    <string name="sync_review">Prüfung erforderlich</string>
+    <string name="sync_hint">Die Synchronisierung sendet deine Änderungen und lädt Aktualisierungen vom Computer.</string>
+    <string name="manage_device">Verbindung und Offline-Daten</string>
+    <string name="settings_appearance">Darstellung</string>
+    <string name="reset_search">Suche und Filter zurücksetzen</string>
+    <string name="draft_title">Scan-Entwurf</string>
+    <string name="nav_many_edits">99+</string>
+</resources>

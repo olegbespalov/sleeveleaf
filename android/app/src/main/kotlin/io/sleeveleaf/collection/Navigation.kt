@@ -4,10 +4,18 @@ import java.util.PriorityQueue
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 
+@Serializable
 internal sealed interface Destination {
+    @Serializable
     data class Album(val code: String) : Destination
+
+    @Serializable
     data class Deck(val id: String) : Destination
+
+    @Serializable
     data class Card(val variant: Variant) : Destination
+
+    @Serializable
     data class Section(val label: Int) : Destination
 }
 

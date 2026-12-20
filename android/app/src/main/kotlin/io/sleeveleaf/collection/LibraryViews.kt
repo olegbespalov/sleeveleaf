@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +34,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import io.sleeveleaf.scanner.PageHeader
 import io.sleeveleaf.scanner.R
 import java.math.BigInteger
 import java.text.NumberFormat
@@ -196,24 +198,36 @@ internal fun RelatedCards(repository: CollectionRepository, row: GalleryRow, ope
 }
 
 @Composable
-internal fun DecksScreen(model: CollectionPairingModel, snapshot: ConfirmedSnapshot, initial: String? = null) {
+internal fun DecksScreen(
+    model: CollectionPairingModel,
+    snapshot: ConfirmedSnapshot,
+    openSync: () -> Unit,
+    initial: String? = null,
+    back: (() -> Unit)? = null
+) {
+    val scroll = rememberLazyListState()
     val result = model.repository.decks.collectionState()
     val decks = result?.getOrNull()
     var selected by rememberSaveable(initial) { mutableStateOf(initial) }
     val id = selected
+    val close = back ?: { selected = null }
     if (id != null && decks?.containsKey(id) == true) {
-        BackHandler { selected = null }
-        GalleryScreen(model, snapshot, {}, deck = id, deckTitle = decks.getValue(id)) { selected = null }
+        BackHandler(onBack = close)
+        GalleryScreen(model, snapshot, openSync, deck = id, deckTitle = decks.getValue(id), back = close)
+        return
+    }
+    PageHeader(stringResource(R.string.decks_tab), back)
+    if (result == null) {
+        LinearProgressIndicator()
         return
     }
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = scroll,
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        item { Text(stringResource(R.string.decks_tab), style = MaterialTheme.typography.headlineMedium) }
         when {
-            result == null -> item { LinearProgressIndicator() }
             decks == null -> item { Text(stringResource(R.string.collection_data_error)) }
             decks.isEmpty() -> item { Text(stringResource(R.string.empty_decks)) }
             else -> items(decks.keys.toList(), key = { it }) { deck ->
@@ -235,7 +249,6 @@ internal fun ActivityScreen(repository: CollectionRepository) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item { Text(stringResource(R.string.activity_tab), style = MaterialTheme.typography.headlineMedium) }
         when {
             result == null -> item { LinearProgressIndicator() }
             records == null -> item { Text(stringResource(R.string.collection_data_error)) }

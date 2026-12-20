@@ -1,0 +1,20 @@
+<resources>
+    <string name="nav_more">Ещё</string>
+    <string name="connect_phone">Подключить компьютер</string>
+    <string name="skip_setup">Пока пропустить</string>
+    <string name="setup_intro">Сохраните коллекцию на телефоне и просматривайте её без сети. Подключите телефон и компьютер к одной локальной сети.</string>
+    <string name="setup_approve">Отсканируйте QR-код и подтвердите подключение телефона на компьютере.</string>
+    <string name="download_collection">Загрузить коллекцию</string>
+    <string name="nav_card">Карточка</string>
+    <string name="edit_add_collection">Добавить в коллекцию</string>
+    <string name="edit_exact">Изменить количество · %1$d</string>
+    <string name="sync_ready">Готовы к отправке</string>
+    <string name="sync_waiting">Ожидают подтверждения</string>
+    <string name="sync_review">Требуют проверки</string>
+    <string name="sync_hint">При синхронизации телефон отправит правки и загрузит изменения с компьютера.</string>
+    <string name="manage_device">Подключение и данные</string>
+    <string name="settings_appearance">Внешний вид</string>
+    <string name="reset_search">Сбросить поиск и фильтры</string>
+    <string name="draft_title">Черновик сканера</string>
+    <string name="nav_many_edits">99+</string>
+</resources>

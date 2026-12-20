@@ -19,7 +19,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,17 +54,7 @@ internal fun AboutDialog(close: () -> Unit) {
     Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.systemBarsPadding()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = back) { Text(stringResource(R.string.about_back)) }
-                    Text(
-                        stringResource(license?.title ?: R.string.about_title),
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                }
+                PageHeader(stringResource(license?.title ?: R.string.about_title), back, R.string.about_back)
                 HorizontalDivider()
                 val selected = license
                 if (selected == null) {

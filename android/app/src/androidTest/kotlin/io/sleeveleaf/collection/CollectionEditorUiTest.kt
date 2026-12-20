@@ -3,16 +3,20 @@ package io.sleeveleaf.collection
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -21,11 +25,13 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.sleeveleaf.scanner.LibraryNavigation
 import io.sleeveleaf.scanner.MainActivity
 import io.sleeveleaf.scanner.OwnedCopies
 import io.sleeveleaf.scanner.R
@@ -56,6 +62,14 @@ class CollectionEditorUiTest {
     private val database = CollectionSnapshotDatabase(context, filename)
     private val repository = SqliteCollectionRepository(database)
 
+    @Composable
+    private fun TestGallery(model: CollectionPairingModel, sets: Boolean = false) {
+        val snapshot = model.repository.confirmed.collectionState()?.getOrNull() ?: return
+        Column {
+            if (sets) SetsScreen(model, snapshot) {} else GalleryScreen(model, snapshot, {})
+        }
+    }
+
     @Before fun open() {
         fun fixture(name: String) = instrumentation.context.assets.open("$name.json").use { it.readBytes() }
         val manifest = fixture("manifest")
@@ -66,7 +80,7 @@ class CollectionEditorUiTest {
         compose.runOnUiThread {
             val model = CollectionPairingModel(compose.activity.application, repository)
             compose.activity.setContent {
-                MaterialTheme { CollectionScreen(model) {} }
+                MaterialTheme { TestGallery(model) }
             }
         }
         waitFor(label(R.string.collection_search))
@@ -99,13 +113,13 @@ class CollectionEditorUiTest {
         }
         compose.runOnUiThread {
             val model = CollectionPairingModel(compose.activity.application, delayed)
-            compose.activity.setContent { MaterialTheme { CollectionScreen(model) {} } }
+            compose.activity.setContent { MaterialTheme { TestGallery(model) } }
         }
         waitFor(label(R.string.manual_add))
         compose.onNodeWithText(label(R.string.manual_add)).performClick()
         compose.onNodeWithText(label(R.string.edit_name)).performTextInput("Paper Bell")
         compose.onNodeWithText(label(R.string.edit_language)).performTextInput("de")
-        val save = compose.onNodeWithText(label(R.string.edit_save))
+        val save = compose.onNodeWithText(label(R.string.edit_add_collection))
         save.performClick()
         save.assertIsNotEnabled()
         gate.complete(Unit)
@@ -143,7 +157,7 @@ class CollectionEditorUiTest {
         compose.runOnUiThread {
             val model = CollectionPairingModel(compose.activity.application, delayed)
             compose.activity.setContent {
-                MaterialTheme { CollectionScreen(model) {} }
+                MaterialTheme { TestGallery(model) }
             }
         }
         waitFor("Paper Sail")
@@ -180,7 +194,7 @@ class CollectionEditorUiTest {
         compose.onNodeWithText("Test 51").assertExists()
         compose.onRoot().performTouchInput { swipeRight() }
         waitFor("Test 50")
-        compose.onNodeWithText(label(R.string.collection_back)).performClick()
+        compose.onNodeWithContentDescription(label(R.string.collection_back)).performClick()
         waitFor("Test 50")
         compose.onNodeWithText("Test 1").assertDoesNotExist()
     }
@@ -191,12 +205,15 @@ class CollectionEditorUiTest {
             compose.activity.setContent {
                 MaterialTheme {
                     Column {
-                        LibraryNavigation(model, emptyMap(), {}) { CollectionScreen(model) {} }
+                        val snapshot = repository.confirmed.collectionState()?.getOrNull()
+                        if (snapshot != null) LibraryNavigation(model, snapshot, false, {}, false) { _, _, _ -> }
                     }
                 }
             }
         }
-        waitFor(label(R.string.quick_search))
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasContentDescription(label(R.string.quick_search))).fetchSemanticsNodes().isNotEmpty()
+        }
     }
 
     @Test fun galleryAlignsEachSplitNameWithItsOwnCost() {
@@ -303,14 +320,46 @@ class CollectionEditorUiTest {
         compose.onNodeWithText(label(R.string.prop_apply)).performClick()
         waitFor(label(R.string.collection_no_matches))
         compose.onNodeWithText(compose.activity.getString(R.string.collection_copies, 2)).assertExists()
+        compose.onNodeWithContentDescription(label(R.string.nav_more)).performClick()
         compose.onNodeWithText(label(R.string.activity_tab)).performClick()
         waitFor(label(R.string.activity_undone))
         compose.onNodeWithText(compose.activity.getString(R.string.collection_copies, 3)).assertExists()
     }
 
+    @Test fun tabsAndSyncRestoreAnOpenCardWithoutSendingAnEdit() {
+        browseLibrary()
+        compose.onNodeWithText(label(R.string.collection_search)).performTextInput("Binder B")
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Papiersegel")).fetchSemanticsNodes().size == 1 }
+        compose.onNodeWithText("Papiersegel").performClick()
+        waitFor(label(R.string.edit_remove))
+        compose.onNodeWithContentDescription(label(R.string.add_one)).performScrollTo().performClick()
+        waitFor(label(R.string.edit_local))
+        compose.onNode(hasText(label(R.string.sets_tab)) and isSelectable()).performClick().assertIsSelected()
+        waitFor(label(R.string.sets_search))
+        compose.onNode(hasText(label(R.string.collection_tab)) and isSelectable()).performClick().assertIsSelected()
+        waitFor(label(R.string.edit_local))
+        compose.onNodeWithContentDescription(label(R.string.sync_tab)).performClick()
+        waitFor(label(R.string.sync_ready))
+        assertTrue(runBlocking { !repository.pending.first().single().sent })
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        waitFor(label(R.string.edit_local))
+        compose.onNodeWithContentDescription(label(R.string.collection_back)).performClick()
+        waitFor("Binder B")
+    }
+
+    @Test fun emptyResultsCanBeClearedWithoutChangingSort() {
+        compose.onNodeWithText(label(R.string.sort_recent)).performClick()
+        compose.onNodeWithText(label(R.string.sort_name)).performClick()
+        compose.onNodeWithText(label(R.string.collection_search)).performTextInput("no such printing")
+        waitFor(label(R.string.reset_search))
+        compose.onNodeWithText(label(R.string.reset_search)).performScrollTo().performClick()
+        waitFor("Blue Gate")
+        compose.onNodeWithText(label(R.string.sort_name)).assertExists()
+    }
+
     @Test fun quickSearchOpensTheExactCachedLanguageWithoutAPreview() {
         browseLibrary()
-        compose.onNodeWithText(label(R.string.quick_search)).performClick()
+        compose.onNodeWithContentDescription(label(R.string.quick_search)).performClick()
         waitFor(label(R.string.quick_hint))
         compose.onNodeWithText(label(R.string.quick_hint)).performTextInput("grd 7a")
         val etched = hasText("Papiersegel") and hasText(label(R.string.etched), substring = true) and
@@ -321,10 +370,27 @@ class CollectionEditorUiTest {
         compose.onNodeWithText(compose.activity.getString(R.string.collection_location, "Binder C")).assertExists()
     }
 
+    @Test fun searchReturnsToSameQueryThenRestoresFilteredCollection() {
+        browseLibrary()
+        compose.onNodeWithText(label(R.string.collection_search)).performTextInput("Binder B")
+        compose.onNodeWithContentDescription(label(R.string.quick_search)).performClick()
+        compose.onNodeWithText(label(R.string.quick_hint)).performTextInput("grd 7a")
+        val etched = hasText("Papiersegel") and hasText(label(R.string.etched), substring = true) and
+            hasAnyAncestor(isDialog())
+        compose.waitUntil(10_000) { compose.onAllNodes(etched).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(etched).performClick()
+        waitFor(label(R.string.edit_remove))
+        compose.onNodeWithContentDescription(label(R.string.back_library)).performClick()
+        waitFor("grd 7a")
+        compose.waitUntil(10_000) { compose.onAllNodes(etched).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(label(R.string.cancel)).performClick()
+        waitFor("Binder B")
+    }
+
     @Test fun quickSearchSwitchesAlbumsEvenWithDetailsOpen() {
         browseLibrary()
         fun openAlbum(code: String, title: String) {
-            compose.onNodeWithText(label(R.string.quick_search)).performClick()
+            compose.onNodeWithContentDescription(label(R.string.quick_search)).performClick()
             waitFor(label(R.string.quick_hint))
             compose.onNodeWithText(label(R.string.quick_hint)).performTextInput(code)
             val album = hasText(title) and hasAnyAncestor(isDialog())
@@ -351,7 +417,7 @@ class CollectionEditorUiTest {
             compose.activity.setContent {
                 MaterialTheme {
                     Column {
-                        QuantityControls(model, source, positions.first(), null)
+                        QuantityControls(model, source, positions.first(), null) {}
                         PendingChanges(model, source, busy = false)
                     }
                 }
@@ -392,7 +458,7 @@ class CollectionEditorUiTest {
         compose.runOnUiThread {
             val model = CollectionPairingModel(compose.activity.application, repository)
             compose.activity.setContent {
-                MaterialTheme { CollectionScreen(model, sets = true) {} }
+                MaterialTheme { TestGallery(model, sets = true) }
             }
         }
         waitFor(label(R.string.sets_search))
@@ -412,9 +478,34 @@ class CollectionEditorUiTest {
         compose.onNodeWithText(progress).assertExists()
         compose.onNodeWithText(foils).assertExists()
         compose.onNodeWithText(compose.activity.getString(R.string.collection_copies, 4)).assertExists()
-        compose.onNodeWithText(label(R.string.sets_back)).performClick()
+        compose.onNodeWithContentDescription(label(R.string.sets_back)).performClick()
         waitFor(label(R.string.sets_search))
         compose.onNodeWithText("GRD").assertExists()
+    }
+
+    @Test fun quickAdjustmentsAndExactEntryDoNotOverwriteEachOther() {
+        compose.onNodeWithText(label(R.string.collection_search)).performTextInput("Binder B")
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Papiersegel")).fetchSemanticsNodes().size == 1 }
+        compose.onNodeWithText("Papiersegel").performClick()
+        waitFor(label(R.string.edit_remove))
+        val plus = compose.onNodeWithContentDescription(label(R.string.add_one))
+        plus.performScrollTo().performClick()
+        waitFor(label(R.string.edit_local))
+        plus.performClick()
+        val three = compose.activity.getString(R.string.edit_exact, 3)
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasContentDescription(three)).fetchSemanticsNodes().isNotEmpty()
+        }
+        fun enter() {
+            compose.onNodeWithContentDescription(three).performClick()
+            compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextReplacement("5")
+        }
+        enter()
+        compose.onNodeWithText(label(R.string.cancel)).performClick()
+        assertEquals(3, runBlocking { repository.pending.first().single().desired })
+        enter()
+        compose.onNodeWithText(label(R.string.edit_save)).performClick()
+        compose.waitUntil(10_000) { runBlocking { repository.pending.first().single().desired } == 5 }
     }
 
     @Test fun removingLastFoilRequiresConfirmationWithDeckImpact() {
@@ -439,7 +530,7 @@ class CollectionEditorUiTest {
         compose.onNodeWithText(label(R.string.edit_name)).performTextInput("Paper Bell")
         compose.onNodeWithText(label(R.string.edit_number)).performTextInput("7a")
         compose.onNodeWithText(label(R.string.edit_language)).performTextInput("de")
-        compose.onNodeWithText(label(R.string.edit_save)).performClick()
+        compose.onNodeWithText(label(R.string.edit_add_collection)).performClick()
         waitFor(compose.activity.getString(R.string.edit_pending, 1))
         compose.onNodeWithText(label(R.string.collection_search)).performTextInput("Paper Bell")
         waitFor("Paper Bell")

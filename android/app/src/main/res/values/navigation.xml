@@ -1,0 +1,20 @@
+<resources>
+    <string name="nav_more">More options</string>
+    <string name="connect_phone">Connect to computer</string>
+    <string name="skip_setup">Skip for now</string>
+    <string name="setup_intro">Keep your collection on your phone and browse it offline. Connect both devices to the same local network.</string>
+    <string name="setup_approve">Scan the QR code, then approve this phone on your computer.</string>
+    <string name="download_collection">Download collection</string>
+    <string name="nav_card">Card details</string>
+    <string name="edit_add_collection">Add to collection</string>
+    <string name="edit_exact">Change quantity · %1$d</string>
+    <string name="sync_ready">Ready to send</string>
+    <string name="sync_waiting">Awaiting confirmation</string>
+    <string name="sync_review">Needs review</string>
+    <string name="sync_hint">Sync sends your changes and downloads updates from the computer.</string>
+    <string name="manage_device">Connection and offline data</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="reset_search">Clear search and filters</string>
+    <string name="draft_title">Scanner draft</string>
+    <string name="nav_many_edits">99+</string>
+</resources>
