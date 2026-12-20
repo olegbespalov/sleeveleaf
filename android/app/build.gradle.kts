@@ -42,7 +42,7 @@ kotlin {
 // Keep the OSV release scan on the exact transitive dependencies Gradle resolves.
 dependencyLocking {
     lockMode.set(LockMode.STRICT)
-    // This metadata-only redirect has no artifact. Gradle 8.13 writes it into
+    // This metadata-only redirect has no artifact. Gradle writes it into
     // the lock but cannot resolve it on replay. The actual kotlin-stdlib stays locked.
     ignoredDependencies.add("org.jetbrains.kotlin:kotlin-stdlib-common")
 }
@@ -68,4 +68,20 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+}
+
+// Lint runs with its own detached classpath outside the app's resolution strategy.
+dependencies.components.withModule("com.android.tools.lint:lint-gradle") {
+    allVariants {
+        withDependencyConstraints {
+            add("com.google.guava:guava:33.7.2-jre")
+            add("org.apache.commons:commons-compress:1.27.1")
+            add("org.apache.httpcomponents:httpclient:4.5.14")
+            add("org.bouncycastle:bcprov-jdk18on:1.86")
+            add("org.bouncycastle:bcpkix-jdk18on:1.86")
+            add("org.bouncycastle:bcutil-jdk18on:1.86")
+            add("com.google.protobuf:protobuf-java:3.25.8")
+            add("org.apache.commons:commons-lang3:3.18.0")
+        }
+    }
 }

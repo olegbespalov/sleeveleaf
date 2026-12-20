@@ -2,6 +2,7 @@ package io.sleeveleaf.collection
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
@@ -112,11 +113,11 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         database.installs.withLock {
             var cleared = false
             database.writableDatabase.writeTransaction {
-                val pending = rawQuery(
+                val pending = withRows(
                     "SELECT 1 FROM collection_edit " +
                         "WHERE collection_id = (SELECT collection_id FROM confirmed_snapshot)",
                     null
-                ).use { it.moveToFirst() }
+                ) { it.moveToFirst() }
                 if (!pending) {
                     for (table in snapshotTables) delete(table, null, null)
                     delete("confirmed_snapshot", null, null)
@@ -133,10 +134,10 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
     }
 
     override suspend fun previewIds(): List<String> = withContext(Dispatchers.IO) {
-        database.readableDatabase.rawQuery(
+        database.readableDatabase.withRows(
             "SELECT DISTINCT printing_id FROM collection_position WHERE slot = $ACTIVE_SLOT ORDER BY printing_id",
             null
-        ).use { cursor ->
+        ) { cursor ->
             buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
         }
     }
@@ -155,10 +156,10 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
 
     private val statusChanges = database.changes.combine(database.syncTimes) { _, _ -> Unit }
     override val confirmed: Flow<ConfirmedSnapshot?> = read(statusChanges) { db ->
-        db.rawQuery(
+        db.withRows(
             "SELECT collection_id, generation, snapshot_id, synced_at FROM confirmed_snapshot",
             null
-        ).use { cursor ->
+        ) { cursor ->
             if (cursor.moveToFirst()) {
                 ConfirmedSnapshot(
                     Source(UUID.fromString(cursor.getString(0)), UUID.fromString(cursor.getString(1))),
@@ -172,17 +173,19 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
     }
 
     override val decks = read { db ->
-        db.rawQuery("SELECT id, name FROM collection_deck WHERE slot = $ACTIVE_SLOT ORDER BY name COLLATE NOCASE", null)
-            .use { cursor ->
-                buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) }
-            }
+        db.withRows(
+            "SELECT id, name FROM collection_deck WHERE slot = $ACTIVE_SLOT ORDER BY name COLLATE NOCASE",
+            null
+        ) { cursor ->
+            buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) }
+        }
     }
 
     override fun activity(limit: Int) = read { db ->
-        db.rawQuery(
+        db.withRows(
             "SELECT payload FROM collection_activity WHERE slot = $ACTIVE_SLOT ORDER BY id DESC LIMIT ?",
             arrayOf(limit.toString())
-        ).use { cursor ->
+        ) { cursor ->
             buildList { while (cursor.moveToNext()) add(Json.decodeFromString<ActivityRecord>(cursor.getString(0))) }
         }
     }
@@ -190,7 +193,7 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
     override val navigation = database.changes.cachedRead {
         val db = database.readableDatabase
         val sql = "SELECT navigation FROM visible_position ORDER BY display_key, language, finish"
-        db.rawQuery(sql, null).use { cursor ->
+        db.withRows(sql, null) { cursor ->
             buildMap<Variant, NavCard> {
                 while (cursor.moveToNext()) {
                     val card = Json.decodeFromString<NavCard>(cursor.getString(0))
@@ -319,15 +322,15 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
 
     override fun ownedAt(set: String, number: String): Flow<List<Position>?> = read { db ->
         // The sort key narrows the indexed lookup, but 7a and 007a are different printings.
-        db.rawQuery(
+        db.withRows(
             """
             SELECT p.payload FROM confirmed_snapshot s LEFT JOIN visible_position p
             ON p.set_code = ? AND p.sort_number = ?
             ORDER BY p.language, p.finish, p.display_key
             """.trimIndent(),
             arrayOf(set.lowercase(), number.collectorSortKey())
-        ).use { cursor ->
-            if (!cursor.moveToFirst()) return@use null
+        ) { cursor ->
+            if (!cursor.moveToFirst()) return@withRows null
             buildList {
                 do {
                     if (cursor.isNull(0)) continue
@@ -353,7 +356,7 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
             val incoming = decodeCollectionManifest(manifest, expectedSource)
             database.installs.withLock {
                 val db = database.writableDatabase
-                val inactiveSlot = db.rawQuery("SELECT 1 - slot FROM confirmed_snapshot", null).use {
+                val inactiveSlot = db.withRows("SELECT 1 - slot FROM confirmed_snapshot", null) {
                     if (it.moveToFirst()) it.getInt(0) else 0
                 }
                 // Discard any rows staged by an interrupted transfer.
@@ -431,6 +434,15 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
     }.distinctUntilChanged()
 }
 
+internal inline fun <T> SQLiteDatabase.withRows(sql: String, args: Array<String>?, read: (Cursor) -> T): T {
+    val cursor = rawQuery(sql, args)
+    try {
+        return read(cursor)
+    } finally {
+        cursor.close()
+    }
+}
+
 internal inline fun SQLiteDatabase.writeTransaction(write: SQLiteDatabase.() -> Unit) {
     beginTransactionNonExclusive()
     var failure: Throwable? = null
@@ -451,12 +463,11 @@ internal inline fun SQLiteDatabase.writeTransaction(write: SQLiteDatabase.() -> 
     }
 }
 
-private fun SQLiteDatabase.positions(sql: String, args: Array<String>): List<Position> =
-    rawQuery(sql, args).use { cursor ->
-        buildList {
-            while (cursor.moveToNext()) add(Json.decodeFromString<Position>(cursor.getString(0)))
-        }
+private fun SQLiteDatabase.positions(sql: String, args: Array<String>): List<Position> = withRows(sql, args) { cursor ->
+    buildList {
+        while (cursor.moveToNext()) add(Json.decodeFromString<Position>(cursor.getString(0)))
     }
+}
 
 internal fun Position.variant() = Variant(groupId, key.language, key.finish)
 
@@ -467,7 +478,7 @@ private fun SQLiteDatabase.summarize(code: String?, deck: String? = null): Galle
         else -> ""
     }
     val parameter = deck?.let(::deckKey) ?: code
-    return rawQuery("SELECT payload FROM visible_position$where", parameter?.let { arrayOf(it) }).use { cursor ->
+    return withRows("SELECT payload FROM visible_position$where", parameter?.let { arrayOf(it) }) { cursor ->
         sequence {
             while (cursor.moveToNext()) yield(Json.decodeFromString<Position>(cursor.getString(0)))
         }.summarize()
@@ -475,7 +486,7 @@ private fun SQLiteDatabase.summarize(code: String?, deck: String? = null): Galle
 }
 
 private fun SQLiteDatabase.addGalleryColumns() {
-    val columns = rawQuery("PRAGMA table_info(collection_position)", null).use { cursor ->
+    val columns = withRows("PRAGMA table_info(collection_position)", null) { cursor ->
         buildSet { while (cursor.moveToNext()) add(cursor.getString(1)) }
     }
     for (column in listOf(
@@ -500,7 +511,7 @@ private fun SQLiteDatabase.rebuildGalleryIndex() {
         val boundary = if (after == null) "" else "AND (slot, printing_id, language, finish) > (?, ?, ?, ?)"
         // The edit queue rebuilds the overlay separately. Only reindex the confirmed snapshot here.
         // Close each read cursor before updating its page inside the upgrade transaction.
-        val page = rawQuery(
+        val page = withRows(
             """
             SELECT slot, printing_id, language, finish, payload FROM collection_position
             WHERE slot = $ACTIVE_SLOT $boundary
@@ -508,7 +519,7 @@ private fun SQLiteDatabase.rebuildGalleryIndex() {
             LIMIT 64
             """.trimIndent(),
             after
-        ).use { cursor ->
+        ) { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
                     val position = Json.decodeFromString<Position>(cursor.getString(4))

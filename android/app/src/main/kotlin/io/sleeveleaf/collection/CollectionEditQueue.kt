@@ -33,16 +33,17 @@ internal fun SQLiteDatabase.createEditQueue() {
     )
 }
 
-internal fun SQLiteDatabase.activeEdits(): List<PendingEdit> =
-    rawQuery("SELECT payload FROM collection_edit WHERE collection_id = $ACTIVE_COLLECTION ORDER BY rowid", null)
-        .use { rows ->
-            buildList {
-                while (rows.moveToNext()) add(Json.decodeFromString<PendingEdit>(rows.getString(0)))
-            }
-        }
+internal fun SQLiteDatabase.activeEdits(): List<PendingEdit> = withRows(
+    "SELECT payload FROM collection_edit WHERE collection_id = $ACTIVE_COLLECTION ORDER BY rowid",
+    null
+) { rows ->
+    buildList {
+        while (rows.moveToNext()) add(Json.decodeFromString<PendingEdit>(rows.getString(0)))
+    }
+}
 
 private fun SQLiteDatabase.source(): Source? =
-    rawQuery("SELECT collection_id, generation FROM confirmed_snapshot", null).use {
+    withRows("SELECT collection_id, generation FROM confirmed_snapshot", null) {
         if (!it.moveToFirst()) return null
         Source(UUID.fromString(it.getString(0)), UUID.fromString(it.getString(1)))
     }
@@ -52,14 +53,14 @@ private fun PositionKey.args() = arrayOf(printingId, language, finish.name)
 private const val KEY = "printing_id = ? AND language = ? AND finish = ?"
 
 private fun SQLiteDatabase.baseline(key: PositionKey): Position? =
-    rawQuery("SELECT payload FROM collection_position WHERE slot = $ACTIVE_SLOT AND $KEY", key.args()).use {
+    withRows("SELECT payload FROM collection_position WHERE slot = $ACTIVE_SLOT AND $KEY", key.args()) {
         if (it.moveToFirst()) Json.decodeFromString<Position>(it.getString(0)) else null
     }
 
-private fun SQLiteDatabase.lookup(where: String, args: Array<String>? = null): PendingEdit? = rawQuery(
+private fun SQLiteDatabase.lookup(where: String, args: Array<String>? = null): PendingEdit? = withRows(
     "SELECT payload FROM collection_edit WHERE collection_id = $ACTIVE_COLLECTION AND $where ORDER BY rowid LIMIT 1",
     args
-).use { if (it.moveToFirst()) Json.decodeFromString<PendingEdit>(it.getString(0)) else null }
+) { if (it.moveToFirst()) Json.decodeFromString<PendingEdit>(it.getString(0)) else null }
 
 private fun SQLiteDatabase.lookup(id: UUID) = lookup("id = ?", arrayOf(id.toString()))
 
@@ -69,10 +70,10 @@ internal fun SQLiteDatabase.unconfirmed(
     source: Source,
     id: UUID? = null,
     additionsOnly: Boolean = false
-): PendingEdit? = rawQuery(
+): PendingEdit? = withRows(
     "SELECT payload FROM collection_edit WHERE collection_id = ? AND deliver = 1 ORDER BY rowid",
     arrayOf(source.collectionId.toString())
-).use { rows ->
+) { rows ->
     while (rows.moveToNext()) {
         val item = Json.decodeFromString<PendingEdit>(rows.getString(0))
         if (additionsOnly && item.edit.change !is Change.Add) continue
@@ -88,12 +89,13 @@ private fun SQLiteDatabase.discard(item: PendingEdit) {
 
 // Assign a sequence number within the write transaction, independent of clock
 // skew between devices. Retries and snapshot reconciliation keep that number.
-private fun SQLiteDatabase.nextAddition(): Long =
-    rawQuery("SELECT COALESCE(MAX(local_addition), 0) + 1 FROM collection_position WHERE slot = $OVERLAY", null)
-        .use {
-            check(it.moveToFirst())
-            it.getLong(0)
-        }
+private fun SQLiteDatabase.nextAddition(): Long = withRows(
+    "SELECT COALESCE(MAX(local_addition), 0) + 1 FROM collection_position WHERE slot = $OVERLAY",
+    null
+) {
+    check(it.moveToFirst())
+    it.getLong(0)
+}
 
 private fun SQLiteDatabase.overlayPosition(item: PendingEdit): Position {
     val row = item.display()
@@ -109,10 +111,10 @@ private fun SQLiteDatabase.overlayPosition(item: PendingEdit): Position {
     if (row.set == null) return row
     // The active snapshot retains set metadata even when local removals hide every saved copy.
     val matching = row.collectorNumber?.let { savedNumber(row.set, it) }
-    val saved = matching ?: rawQuery(
+    val saved = matching ?: withRows(
         "SELECT payload FROM collection_position WHERE slot = $ACTIVE_SLOT AND set_code = ? LIMIT 1",
         arrayOf(row.set)
-    ).use { cursor ->
+    ) { cursor ->
         if (!cursor.moveToFirst()) return row
         Json.decodeFromString<Position>(cursor.getString(0))
     }
@@ -142,10 +144,10 @@ private fun SQLiteDatabase.overlayPosition(item: PendingEdit): Position {
 }
 
 // The numeric sort key can match both 7a and 007a, so verify the exact printed number as well.
-private fun SQLiteDatabase.savedNumber(code: String, number: String): Position? = rawQuery(
+private fun SQLiteDatabase.savedNumber(code: String, number: String): Position? = withRows(
     "SELECT payload FROM collection_position WHERE slot = $ACTIVE_SLOT AND set_code = ? AND sort_number = ?",
     arrayOf(code, number.collectorSortKey())
-).use { cursor ->
+) { cursor ->
     while (cursor.moveToNext()) {
         val saved = Json.decodeFromString<Position>(cursor.getString(0))
         if (saved.collectorNumber == number) return saved

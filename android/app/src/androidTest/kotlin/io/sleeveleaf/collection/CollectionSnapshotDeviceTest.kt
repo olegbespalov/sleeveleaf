@@ -410,6 +410,19 @@ class CollectionSnapshotDeviceTest {
         }
     }
 
+    @Test fun failedRowReadsStillCloseTheCursor() {
+        withDatabase { db, _ ->
+            lateinit var cursor: android.database.Cursor
+            assertThrows(IOException::class.java) {
+                db.readableDatabase.withRows("SELECT 1", null) {
+                    cursor = it
+                    throw IOException("interrupted read")
+                }
+            }
+            assertTrue(cursor.isClosed)
+        }
+    }
+
     @Test fun largeOfflineCollectionsSupportColdAndRepeatedReads() {
         withDatabase { _, repo ->
             val base = Json.decodeFromString<List<Position>>(chunks.first().decodeToString()).first().copy(
