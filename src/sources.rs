@@ -280,6 +280,7 @@ struct Card {
 
 #[derive(Deserialize)]
 struct Images {
+    large: Option<String>,
     normal: Option<String>,
 }
 
@@ -346,8 +347,12 @@ impl Card {
         } else {
             self.image_uris
                 .or_else(|| self.card_faces.into_iter().find_map(|f| f.image_uris))
-                .and_then(|i| i.normal)
-                .filter(|s| Url::parse(s).is_ok_and(|u| trusted(&u, "cards.scryfall.io")))
+                .and_then(|i| {
+                    i.large
+                        .into_iter()
+                        .chain(i.normal)
+                        .find(|s| Url::parse(s).is_ok_and(|u| trusted(&u, "cards.scryfall.io")))
+                })
         };
         Some(CardMatch {
             set_name: self.set_name,
@@ -1775,6 +1780,28 @@ mod tests {
             assert_eq!(
                 p.mana_costs,
                 expected.map(|v| v.into_iter().map(str::to_owned).collect())
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn card_images_prefer_large_scans_with_a_trusted_normal_fallback() -> Result<()> {
+        let large = "https://cards.scryfall.io/large/front/demo.jpg";
+        let normal = "https://cards.scryfall.io/normal/front/demo.jpg";
+        for (candidate, expected) in [(large, large), ("https://example.org/other.jpg", normal)] {
+            let card = serde_json::from_value::<Card>(serde_json::json!({
+                "id":"a", "set":"demo", "set_name":"Garden", "name":"Lantern",
+                "collector_number":"1", "lang":"en", "games":["paper"], "finishes":["foil"],
+                "image_uris":{"normal":normal, "large":candidate}
+            }))?;
+            assert_eq!(
+                card.paper_printing()
+                    .context("paper")?
+                    .printing
+                    .image
+                    .as_deref(),
+                Some(expected)
             );
         }
         Ok(())

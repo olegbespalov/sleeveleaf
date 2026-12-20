@@ -83,13 +83,19 @@ internal fun privateEndpoint(value: String): URI {
     return uri
 }
 
-internal data class VerifiedSource(val source: Source, val supportsEdits: Boolean, val previewChanges: Boolean)
+internal data class VerifiedSource(
+    val source: Source,
+    val supportsEdits: Boolean,
+    val previewChanges: Boolean,
+    val zoom: Boolean
+)
 
 internal data class SyncResult(
     val changed: Boolean,
     val supportsEdits: Boolean,
     val deferred: Boolean = false,
-    val previewChanges: Boolean = false
+    val previewChanges: Boolean = false,
+    val zoom: Boolean = false
 )
 
 @Serializable
@@ -154,7 +160,12 @@ internal class CollectionPairingClient(
         if (previous?.source == source && previous.snapshotId == manifest.snapshotId &&
             repository.markSynced(source, manifest.snapshotId)
         ) {
-            return SyncResult(false, observed.supportsEdits, previewChanges = observed.previewChanges)
+            return SyncResult(
+                false,
+                observed.supportsEdits,
+                previewChanges = observed.previewChanges,
+                zoom = observed.zoom
+            )
         }
         parseSnapshot {
             repository.install(
@@ -168,7 +179,7 @@ internal class CollectionPairingClient(
                 }
             )
         }
-        return SyncResult(true, observed.supportsEdits, previewChanges = observed.previewChanges)
+        return SyncResult(true, observed.supportsEdits, previewChanges = observed.previewChanges, zoom = observed.zoom)
     }
 
     // Check discovery candidates only before delivery. A failed transfer must
@@ -239,7 +250,7 @@ internal class CollectionPairingClient(
         val reply = connection.request("/collection/v1/source", credential = saved.grant.credential)
         val source = reply.decode<Source>(unauthorized = PairingProblem.REVOKED)
         source.requireSameCollection(saved.grant.source)
-        return VerifiedSource(source, reply.supportsEdits, reply.previewChanges)
+        return VerifiedSource(source, reply.supportsEdits, reply.previewChanges, reply.zoom)
     }
 
     private inline fun <T> parseSnapshot(parse: () -> T): T = try {
@@ -255,7 +266,8 @@ internal class CollectionReply(
     val status: Int,
     val body: String?,
     val supportsEdits: Boolean = false,
-    val previewChanges: Boolean = false
+    val previewChanges: Boolean = false,
+    val zoom: Boolean = false
 ) {
     inline fun <reified T> decode(unauthorized: PairingProblem): T {
         requireSuccess(status, unauthorized)
@@ -351,7 +363,8 @@ internal class PinnedCollectionConnection(private val endpoint: URI, keySha256: 
             status,
             body,
             supportsEdits = connection.getHeaderField("Sleeveleaf-Edits") == "1",
-            previewChanges = connection.getHeaderField("Sleeveleaf-Preview-Changes") == "1"
+            previewChanges = connection.getHeaderField("Sleeveleaf-Preview-Changes") == "1",
+            zoom = connection.getHeaderField("Sleeveleaf-Zoom") == "1"
         )
     }
 
@@ -365,7 +378,13 @@ internal class PinnedCollectionConnection(private val endpoint: URI, keySha256: 
         if (gzip && !connection.contentEncoding.equals("gzip", ignoreCase = true)) {
             throw CollectionPairingFailure(PairingProblem.INCOMPATIBLE)
         }
-        connection.inputStream.use(read)
+        val bytes = connection.inputStream.use(read)
+        if (path.startsWith("/collection/v1/zoom/") &&
+            connection.getHeaderField("Sleeveleaf-Zoom-SHA256") != bytes.sha256()
+        ) {
+            throw CollectionPairingFailure(PairingProblem.INCOMPATIBLE)
+        }
+        bytes
     }
 
     private fun <T> exchange(

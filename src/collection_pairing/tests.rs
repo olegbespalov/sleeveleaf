@@ -739,6 +739,50 @@ async fn previews_require_current_ownership_the_right_digest_and_a_valid_grant()
 }
 
 #[tokio::test]
+async fn zoom_requires_an_owned_matching_preview_and_serves_a_bounded_derivative() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("collection.sqlite3");
+    let mut store = Store::open(&db)?;
+    paper_garden(&mut store, &db)?;
+    let cache = db.with_extension("images");
+    let preview = fs::read(cache.join("preview-360/de-47a.jpg"))?;
+    let hash = format!("{:x}", Sha256::digest(&preview));
+    let (server, cert, _) = listen(&db, PAIRING_LIFETIME)?;
+    let client = client(&cert)?;
+    let paired = approve(&server, &client, "Phone").await?;
+    let get = |id: &str| {
+        client.get(format!(
+            "{}/collection/v1/zoom/{id}/{hash}",
+            server.endpoint
+        ))
+    };
+    let fetch = |id: &str| get(id).bearer_auth(&paired.credential).send();
+    assert_eq!(
+        get("de-47a").send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(fetch("de-47a").await?.status(), StatusCode::NOT_FOUND);
+    let original = cache.join("de-47a.jpg");
+    image::RgbImage::from_pixel(750, 1000, image::Rgb([17, 119, 76])).save(&original)?;
+    fs::copy(&original, cache.join("ja-47a.jpg"))?;
+    fs::write(cache.join("preview-360/ja-47a.jpg"), &preview)?;
+    assert_eq!(fetch("ja-47a").await?.status(), StatusCode::NOT_FOUND);
+    let response = fetch("de-47a").await?.error_for_status()?;
+    let digest = response
+        .headers()
+        .get("sleeveleaf-zoom-sha256")
+        .context("image digest")?
+        .to_owned();
+    let bytes = response.bytes().await?;
+    assert_eq!(digest, format!("{:x}", Sha256::digest(&bytes)));
+    let decoded = image::load_from_memory(&bytes)?;
+    assert_eq!((decoded.width(), decoded.height()), (702, 936));
+    fs::write(cache.join("preview-360/de-47a.jpg"), b"changed")?;
+    assert_eq!(fetch("de-47a").await?.status(), StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires AgentPhone and a private LAN; see docs/development.md"]
 async fn agentphone_collection_fixture() -> Result<()> {
     use crate::decks::{DeckEdit, DeckPosition};
@@ -747,6 +791,8 @@ async fn agentphone_collection_fixture() -> Result<()> {
     ensure!(!db.exists(), "use an empty test directory");
     let mut store = Store::open(&db)?;
     let foil = paper_garden(&mut store, &db)?;
+    image::RgbImage::from_pixel(488, 680, image::Rgb([17, 119, 76]))
+        .save(db.with_extension("images").join("de-47a.jpg"))?;
     let names = ["Dawn", "Dusk"];
     for name in names {
         let deck = store.create_deck(name)?;

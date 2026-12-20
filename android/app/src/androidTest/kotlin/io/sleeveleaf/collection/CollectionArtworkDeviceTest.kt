@@ -40,8 +40,8 @@ class CollectionArtworkDeviceTest {
         root.deleteRecursively()
     }
 
-    private fun jpeg(color: Int): ByteArray {
-        val bitmap = Bitmap.createBitmap(40, 56, Bitmap.Config.ARGB_8888)
+    private fun jpeg(color: Int, width: Int = 40, height: Int = 56): ByteArray {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(color)
         val data = ByteArrayOutputStream()
         check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, data))
@@ -201,6 +201,43 @@ class CollectionArtworkDeviceTest {
         assertNull(cache.observe(source, "bad").first())
         assertNull(cache.observe(source, "large").first())
         assertNotNull(cache.observe(source, "ok").first())
+    }
+
+    @Test fun offlineZoomTracksTheExactGalleryImageAndUsesTheSameBudget() = runBlocking {
+        val small = jpeg(Color.GREEN)
+        val large = jpeg(Color.BLUE, 672, 936)
+        val previews = Previews(source, mapOf("a" to small))
+        var downloads = 0
+        val transport = object : CollectionTransport by previews {
+            override fun download(
+                path: String,
+                credential: String,
+                gzip: Boolean,
+                read: (InputStream) -> ByteArray
+            ): ByteArray {
+                if (!path.startsWith("/collection/v1/zoom/")) return previews.download(path, credential, gzip, read)
+                assertEquals("/collection/v1/zoom/a/${small.sha256()}", path)
+                downloads++
+                return large.inputStream().use(read)
+            }
+        }
+        val cache = CollectionArtwork(root)
+        cache.refresh(peer, transport, source, listOf("a"))
+        assertNull(cache.observe(source, "a", zoom = true).first())
+        repeat(2) { cache.refresh(peer, transport, source, listOf("a"), zoom = true) }
+        assertEquals(1, downloads)
+        val offline = CollectionArtwork(root)
+        assertEquals(936, offline.observe(source, "a", zoom = true).first()?.height)
+        assertEquals(56, offline.observe(source, "a").first()?.height)
+        val limited = CollectionArtwork(root, small.size + 64L)
+        limited.refresh(peer, transport, source, listOf("a"), zoom = true)
+        assertNull(limited.observe(source, "a", zoom = true).first())
+        assertNotNull(limited.observe(source, "a").first())
+        cache.refresh(peer, transport, source, listOf("a"), zoom = true)
+        cache.refresh(peer, Previews(source, mapOf("a" to jpeg(Color.RED))), source, listOf("a"))
+        assertNull(cache.observe(source, "a", zoom = true).first())
+        cache.clear()
+        assertEquals(0L, cache.sizeBytes.first())
     }
 
     @Test fun referenceArtAndConnectionControlsAreLocalized() {

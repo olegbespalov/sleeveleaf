@@ -1,5 +1,6 @@
 package io.sleeveleaf.collection
 
+import android.graphics.Bitmap
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
@@ -8,10 +9,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
@@ -35,6 +41,8 @@ import io.sleeveleaf.scanner.LibraryNavigation
 import io.sleeveleaf.scanner.MainActivity
 import io.sleeveleaf.scanner.OwnedCopies
 import io.sleeveleaf.scanner.R
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.security.MessageDigest
 import java.text.NumberFormat
 import java.util.UUID
@@ -481,6 +489,50 @@ class CollectionEditorUiTest {
         compose.onNodeWithContentDescription(label(R.string.sets_back)).performClick()
         waitFor(label(R.string.sets_search))
         compose.onNodeWithText("GRD").assertExists()
+    }
+
+    @Test fun tappingArtworkOpensAFullWidthViewerAndCloseReturnsToTheCard() {
+        val source = runBlocking { requireNotNull(repository.confirmed.first()).source }
+        val root = File(context.cacheDir, "zoom-test-${UUID.randomUUID()}")
+        val cache = CollectionArtwork(root)
+        val small = Bitmap.createBitmap(180, 252, Bitmap.Config.ARGB_8888)
+        small.eraseColor(android.graphics.Color.RED)
+        val jpeg = ByteArrayOutputStream().apply { small.compress(Bitmap.CompressFormat.JPEG, 92, this) }.toByteArray()
+        small.recycle()
+        val link = File(root, "${source.collectionId}/${source.generation}/garden-en")
+        try {
+            link.parentFile?.mkdirs()
+            File(root, "${jpeg.sha256()}.jpg").writeBytes(jpeg)
+            link.writeText(jpeg.sha256())
+            val card = runBlocking {
+                repository.gallery(GalleryQuery(), 0, 10).first().flatMap { it.positions }
+                    .first { it.key.printingId == "garden-en" }
+            }
+            compose.runOnUiThread {
+                compose.activity.setContent { MaterialTheme { CardPreview(cache, source, card, large = true) } }
+            }
+            val zoom = label(R.string.art_zoom)
+            val thumbnail = hasClickAction() and SemanticsMatcher("Enlarge image") {
+                it.config.getOrNull(SemanticsActions.OnClick)?.label == zoom
+            }
+            compose.waitUntil(10_000) { compose.onAllNodes(thumbnail).fetchSemanticsNodes().isNotEmpty() }
+            val before = compose.onNode(thumbnail).fetchSemanticsNode().size
+            val windowWidth = compose.onRoot().fetchSemanticsNode().size.width
+            compose.onNode(thumbnail).performTouchInput { click() }
+            val viewer = compose.onNodeWithContentDescription(zoom)
+            val after = viewer.fetchSemanticsNode().size
+            assertTrue(after.width >= windowWidth * 0.95f)
+            assertTrue(after.width > before.width && after.height > before.height)
+            // Measure actual painted artwork, not just the width of the dialog.
+            val pixels = viewer.captureToImage().toPixelMap()
+            val painted = (0 until pixels.width).count { pixels[it, pixels.height / 2].red > 0.9f }
+            assertTrue(painted >= minOf(pixels.width, pixels.height * 180 / 252) * 0.98f)
+            compose.onNodeWithContentDescription(label(R.string.art_close)).performClick()
+            compose.onNode(isDialog()).assertDoesNotExist()
+            compose.onNode(thumbnail).assertExists()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test fun quickAdjustmentsAndExactEntryDoNotOverwriteEachOther() {

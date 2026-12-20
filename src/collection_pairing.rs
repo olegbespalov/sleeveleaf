@@ -239,6 +239,7 @@ impl Server {
             app.route("/collection/v1/previews", post(previews::index))
                 .route("/collection/v1/previews/changes", post(previews::changes))
                 .route("/collection/v1/previews/{id}/{hash}", get(previews::image))
+                .route("/collection/v1/zoom/{id}/{hash}", get(previews::zoom))
                 .route(PAIR_PATH, post(pair))
                 .route(SOURCE_PATH, get(source))
                 .route(EDIT_PATH, post(edit))
@@ -570,6 +571,7 @@ async fn source(
         [
             ("Sleeveleaf-Edits", "1"),
             ("Sleeveleaf-Preview-Changes", "1"),
+            ("Sleeveleaf-Zoom", "1"),
         ],
         Json(Message::new(source)),
     )

@@ -141,7 +141,15 @@ The gallery shows each half of a split card on its own line with its mana
 cost. Open the card to read each half's type and English rules together.
 Both halves share the same artwork and copy count. Artist credits appear
 below the card.
-Tap a cached preview to enlarge it. Swipe left or right to follow the current
+Tap the picture in a gallery or in card details to see the whole card
+full screen. Pinch or double-tap to zoom, then drag to pan. Tap **×** or
+press Back to close. Tap the name in the gallery to open card details.
+
+Sync with an updated desktop to get sharper images. The phone downloads
+gallery previews first, then larger copies when available and space permits.
+The viewer works offline and falls back to the small preview if necessary.
+
+In card details, swipe left or right to follow the current
 gallery order. Links to other versions and related cards cover everything
 you own, even when filters hide those cards.
 

@@ -132,9 +132,18 @@ class CollectionLanDeviceTest {
                     assertEquals(2, foil.quantity)
                     assertTrue(repo.pending.first().isEmpty())
                     repeat(2) {
-                        cache.refresh(peer, client.transport(peer), source, repo.previewIds(), updated.previewChanges)
+                        cache.refresh(
+                            peer,
+                            client.transport(peer),
+                            source,
+                            repo.previewIds(),
+                            previewChanges = updated.previewChanges,
+                            zoom = updated.zoom
+                        )
                     }
                     assertNotNull(cache.observe(source, foil.key.printingId).first())
+                    val zoom = cache.observe(source, foil.key.printingId, zoom = true).first()
+                    assertEquals(680, zoom?.height)
                     repo.enqueue(Edit(source, UUID.randomUUID(), foil.changeTo(0)))
                     cache.clear()
                     assertNull(cache.observe(source, foil.key.printingId).first())

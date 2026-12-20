@@ -104,6 +104,73 @@ pub(super) async fn image(
     Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes))
 }
 
+// Only derive a larger preview for an owned printing with the same gallery
+// image. Re-encoding keeps the original file and its metadata on the desktop.
+fn zoom_jpeg(cache: &Path, id: &str, hash: &str) -> Option<Vec<u8>> {
+    // read() also validates the printing ID before it can become a file name.
+    if read(cache, id)?.0 != hash {
+        return None;
+    }
+    let path = cache.join(format!("{id}.jpg"));
+    if path.is_symlink() || !path.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(crate::sources::CARD_IMAGE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > crate::sources::CARD_IMAGE_BYTES {
+        return None;
+    }
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
+    let mut art = reader.decode().ok()?;
+    let edge = art.width().max(art.height());
+    if edge <= 360 {
+        return None;
+    }
+    if edge > 936 {
+        art = art.resize(936, 936, image::imageops::FilterType::Lanczos3);
+    }
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 94)
+        .encode_image(&art)
+        .ok()?;
+    (jpeg.len() <= MAX_BYTES).then_some(jpeg)
+}
+
+pub(super) async fn zoom(
+    State(shared): State<Arc<Shared>>,
+    RoutePath((id, hash)): RoutePath<(String, String)>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, StatusCode> {
+    let cache = shared.cache.clone();
+    let bytes = authorized_read(shared, &headers, move |store, _| {
+        if !store.owns_printing(&id)? {
+            return Ok(None);
+        }
+        Ok(zoom_jpeg(&cache, &id, &hash))
+    })
+    .await?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    Ok((
+        [
+            (header::CONTENT_TYPE.as_str(), "image/jpeg"),
+            ("sleeveleaf-zoom-sha256", digest.as_str()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 // Retain only two complete versions. The existing bounded ID requests are the
 // fallback for large first syncs, evicted versions and older peers.
 pub(super) struct Version {

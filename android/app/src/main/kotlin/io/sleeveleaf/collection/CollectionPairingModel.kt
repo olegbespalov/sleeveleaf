@@ -135,11 +135,18 @@ internal class CollectionPairingModel(app: Application, val repository: Collecti
         }
     }
 
-    private fun fetchArtwork(saved: SavedCollectionPairing, previewChanges: Boolean) {
+    private fun fetchArtwork(saved: SavedCollectionPairing, result: SyncResult) {
         downloads = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val source = repository.confirmed.first()?.source ?: return@launch
-                artwork.refresh(saved, client.transport(saved), source, repository.previewIds(), previewChanges)
+                artwork.refresh(
+                    saved,
+                    client.transport(saved),
+                    source,
+                    repository.previewIds(),
+                    previewChanges = result.previewChanges,
+                    zoom = result.zoom
+                )
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -174,7 +181,7 @@ internal class CollectionPairingModel(app: Application, val repository: Collecti
                 )
             }
             if (result.deferred) return@run R.string.edit_download_deferred
-            fetchArtwork(pairing ?: saved, result.previewChanges)
+            fetchArtwork(pairing ?: saved, result)
             val pending = repository.pending.first()
             when {
                 !result.supportsEdits && pending.any { it.outcome == null } -> R.string.edit_read_only

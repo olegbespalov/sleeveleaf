@@ -24,6 +24,7 @@ enum values and IDs independent of the interface language.
 | POST `/collection/v1/edits` | One Edit | One EditReply |
 | POST `/collection/v1/previews` | Source and printing IDs | Source and a map of content hashes |
 | GET `/collection/v1/previews/{id}/{hash}` | — | JPEG bytes |
+| GET `/collection/v1/zoom/{id}/{hash}` | Gallery digest in the path | Larger JPEG preview, when available |
 
 Use `application/json`. Reject unsupported protocols before applying data,
 even when the body looks familiar. Never send collection credentials to a scanner endpoint.
@@ -263,6 +264,23 @@ Each shared JPEG counts once. Within a session, unchanged size and modification
 time allow reuse after verification. Viewing an image still verifies its bytes.
 The scanner, confirmed data and edit queue never
 depend on the preview cache.
+
+### Optional full-screen previews
+
+When the source response advertises `Sleeveleaf-Zoom: 1`, Android can
+request a larger preview after the gallery pass. The path hash identifies
+the current **gallery** preview. The server verifies the grant, ownership
+and gallery digest before deriving a JPEG from the local desktop cache.
+It never fetches a missing file. The long edge must exceed 360 pixels and
+is capped at 936 pixels. The encoded file must fit within 512 KiB.
+An unavailable image or a stale digest returns 404.
+
+The phone verifies the response against `Sleeveleaf-Zoom-SHA256` and checks
+the JPEG dimensions before caching it. A larger preview belongs to the same
+collection, generation, printing and gallery digest. Both sizes share the
+256 MiB budget. Larger images are evicted first. Quick search and galleries
+decode only small previews. The full-screen viewer uses the best available
+local copy without requiring a network connection.
 
 ## Submit one change
 
