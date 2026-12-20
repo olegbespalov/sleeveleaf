@@ -148,6 +148,15 @@ internal class CollectionPairingModel(app: Application, val repository: Collecti
         }
     }
 
+    suspend fun scannerSession(): ScannerSession? {
+        val saved = pairing ?: return null
+        val session = withContext(Dispatchers.IO) {
+            client.scannerSession(saved) { discoverDesktops(getApplication()) }
+        }
+        // Clearing or replacing a connection while discovery runs invalidates this attempt.
+        return session.takeIf { pairing === saved }
+    }
+
     fun sync(manual: String? = null) {
         val saved = pairing ?: return
         run(R.string.collection_syncing, R.string.collection_data_error) {
@@ -215,7 +224,7 @@ internal class CollectionPairingModel(app: Application, val repository: Collecti
     }
 }
 
-private fun PairingProblem.label(): Int = when (this) {
+internal fun PairingProblem.label(): Int = when (this) {
     PairingProblem.INVALID_CODE -> R.string.collection_invalid_code
     PairingProblem.CODE_EXPIRED -> R.string.collection_code_expired
     PairingProblem.DENIED -> R.string.collection_denied

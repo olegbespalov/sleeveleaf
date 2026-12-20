@@ -7,6 +7,7 @@ use crate::{
         Edit, EditReply, Message, PairRequest, Paired, PairingCode, PreparedSnapshot, Protocol,
         Source,
     },
+    receive,
     store::Store,
 };
 use anyhow::{Context, Result, ensure};
@@ -26,7 +27,7 @@ use axum_server::{
 };
 use rcgen::{CertificateParams, KeyPair};
 use rustls::pki_types::PrivatePkcs8KeyDer;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
@@ -34,7 +35,7 @@ use std::{
     io::{self, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, Weak},
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -46,6 +47,7 @@ const PAIRING_LIFETIME: Duration = Duration::from_secs(120);
 const TOKEN_LENGTH: usize = 64;
 const PAIR_PATH: &str = "/collection/v1/pair";
 const EDIT_PATH: &str = "/collection/v1/edits";
+const SCANNER_PATH: &str = "/collection/v1/scanner";
 const SOURCE_PATH: &str = "/collection/v1/source";
 const MANIFEST_PATH: &str = "/collection/v1/manifest";
 const SNAPSHOT_PATH: &str = "/collection/v1/snapshots/{id}/{index}";
@@ -90,6 +92,7 @@ impl Attempt {
 struct Shared {
     db: PathBuf,
     cache: PathBuf,
+    scanner: Mutex<Weak<receive::Session>>,
     attempt: Mutex<Option<Attempt>>,
     snapshots: Mutex<VecDeque<(Instant, PreparedSnapshot)>>,
     preview_versions: Mutex<VecDeque<previews::Version>>,
@@ -143,6 +146,36 @@ impl Server {
         db: PathBuf,
         cache: PathBuf,
     ) -> Result<(Self, impl Future<Output = io::Result<()>>)> {
+        Self::bind_routes(ip, db, Some(cache))
+    }
+
+    /// Receiving alone must not enable collection downloads, edits or new pairings.
+    pub fn scanner_only(
+        ip: Ipv4Addr,
+        db: PathBuf,
+    ) -> Result<(Self, impl Future<Output = io::Result<()>>)> {
+        Self::bind_routes(ip, db, None)
+    }
+
+    pub fn address(&self) -> Ipv4Addr {
+        self.shared.ip
+    }
+
+    pub fn offer_scanner(&self, session: &Arc<receive::Session>) -> Result<()> {
+        ensure!(session.db == self.shared.db, "wrong scanner collection");
+        *self
+            .shared
+            .scanner
+            .lock()
+            .map_err(|_| anyhow::anyhow!("scanner unavailable"))? = Arc::downgrade(session);
+        Ok(())
+    }
+
+    fn bind_routes(
+        ip: Ipv4Addr,
+        db: PathBuf,
+        cache: Option<PathBuf>,
+    ) -> Result<(Self, impl Future<Output = io::Result<()>>)> {
         ensure!(
             ip.is_private(),
             "collection sharing requires a private IPv4 address"
@@ -161,7 +194,7 @@ impl Server {
     fn from_listener(
         ip: Ipv4Addr,
         db: PathBuf,
-        cache: PathBuf,
+        cache: Option<PathBuf>,
         socket: TcpListener,
         pairing_lifetime: Duration,
     ) -> Result<(Self, impl Future<Output = io::Result<()>> + use<>, Vec<u8>)> {
@@ -190,24 +223,36 @@ impl Server {
             )?;
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         let tls = RustlsConfig::from_config(Arc::new(tls));
+        let sharing = cache.is_some();
         let shared = Arc::new(Shared {
             db,
-            cache,
+            cache: cache.unwrap_or_default(),
+            scanner: Mutex::default(),
             attempt: Mutex::new(None),
             snapshots: Mutex::new(VecDeque::new()),
             preview_versions: Mutex::new(VecDeque::new()),
             pairing_lifetime,
             ip,
         });
-        let app = Router::new()
-            .route("/collection/v1/previews", post(previews::index))
-            .route("/collection/v1/previews/changes", post(previews::changes))
-            .route("/collection/v1/previews/{id}/{hash}", get(previews::image))
-            .route(PAIR_PATH, post(pair))
-            .route(SOURCE_PATH, get(source))
-            .route(EDIT_PATH, post(edit))
-            .route(MANIFEST_PATH, get(manifest))
-            .route(SNAPSHOT_PATH, get(snapshot_chunk))
+        let app = Router::new().route(SCANNER_PATH, get(scanner_session));
+        let app = if sharing {
+            app.route("/collection/v1/previews", post(previews::index))
+                .route("/collection/v1/previews/changes", post(previews::changes))
+                .route("/collection/v1/previews/{id}/{hash}", get(previews::image))
+                .route(PAIR_PATH, post(pair))
+                .route(SOURCE_PATH, get(source))
+                .route(EDIT_PATH, post(edit))
+                .route(MANIFEST_PATH, get(manifest))
+                .route(SNAPSHOT_PATH, get(snapshot_chunk))
+        } else {
+            // Sync probes the same address. Signal sharing is off without
+            // returning collection data or suggesting an incompatible desktop.
+            app.route(
+                SOURCE_PATH,
+                get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+            )
+        };
+        let app = app
             .layer(DefaultBodyLimit::max(4096))
             .layer(middleware::from_fn_with_state(
                 shared.clone(),
@@ -488,6 +533,32 @@ async fn pair(
             })
         })?;
     Ok(Json(Message::new(reply)))
+}
+
+#[derive(Serialize, Deserialize)]
+struct ScannerSession {
+    source: Source,
+    set: String,
+    session: receive::Pairing,
+}
+
+async fn scanner_session(
+    State(shared): State<Arc<Shared>>,
+    headers: HeaderMap,
+) -> Result<Json<Message<ScannerSession>>, StatusCode> {
+    let source = authorized_read(shared.clone(), &headers, |_, source| Ok(source)).await?;
+    let receiver = shared
+        .scanner
+        .lock()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .upgrade()
+        .filter(|session| !session.expired())
+        .ok_or(StatusCode::NO_CONTENT)?;
+    Ok(Json(Message::new(ScannerSession {
+        source,
+        set: receiver.set.clone(),
+        session: receiver.pairing.clone(),
+    })))
 }
 
 async fn source(

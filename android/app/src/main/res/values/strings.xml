@@ -1,15 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Sleeveleaf Scanner</string>
-    <string name="tagline">Capture on your phone. Collect on your computer.</string>
     <string name="ui_language">Interface language · %1$s</string>
     <string name="ui_lang_en" translatable="false">English</string>
     <string name="ui_lang_de" translatable="false">Deutsch</string>
     <string name="ui_lang_ru" translatable="false">Русский</string>
-    <string name="intro">On your computer, open Receive from Android. Pair once to load a set, then scan cards offline. Reopen receiving when you are ready to send.</string>
-    <string name="pair">Pair with computer</string>
-    <string name="pair_title">Scan the pairing code</string>
-    <string name="pair_help">Keep the whole QR code in view. Both devices must be on the same local network.</string>
+    <string name="scan_open_sync">Pair your phone once in Sync to load a set or send a batch.</string>
+    <string name="scan_instructions">On your computer, open a set in Sets and choose Receive from Android → Start receiving. Load the set here to scan offline.</string>
+    <string name="scan_load">Load set</string>
+    <string name="scan_refresh">Refresh set</string>
+    <string name="scan_loaded">Set loaded. You can scan offline.</string>
+    <string name="scan_start_receiver">Open the set on your computer and start receiving. Check that both devices are on the same local network.</string>
+    <string name="scan_load_error">Could not load the set. Check that the computer is still receiving.</string>
+    <string name="pair_wrong_set">Start receiving for the set shown here. Your batch is unchanged.</string>
+    <string name="send_error">Delivery unconfirmed. Start receiving for this set and retry the saved batch.</string>
     <string name="capture_pair">Read code</string>
     <string name="scan">Scan card</string>
     <string name="scan_help">Hold the card upright, fill the frame and make sure the collector number is sharp.</string>
@@ -44,10 +48,6 @@
     <string name="send">Send batch</string>
     <string name="waiting">Waiting for the desktop to confirm. Retry without changing the batch.</string>
     <string name="sent">Batch saved on the computer.</string>
-    <string name="paired">Set received. You can scan offline.</string>
-    <string name="pair_error">Could not pair. Open a new code on the computer and check the local network.</string>
-    <string name="pair_wrong_set">This batch belongs to another set. Pair with the same set to send it.</string>
-    <string name="send_error">Could not confirm delivery. Your batch is still here. Reconnect and retry.</string>
     <string name="send_rejected">The desktop rejected this batch. Review the selected cards and send again.</string>
     <string name="local_error">Could not save your local draft. No changes were applied.</string>
     <string name="batch_limit">This batch is full. Send it before adding more cards.</string>
@@ -55,8 +55,6 @@
     <string name="pair_advanced">Enter pairing details</string>
     <string name="paste_pairing">Paste the pairing code contents</string>
     <string name="connect">Connect</string>
-    <string name="connected">Paired for this session</string>
-    <string name="not_connected">Not paired</string>
     <string name="lang_en">English</string>
     <string name="lang_de">German</string>
     <string name="lang_ja">Japanese</string>

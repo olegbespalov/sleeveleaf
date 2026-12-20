@@ -4,8 +4,13 @@ import android.app.Application
 import android.graphics.Bitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.sleeveleaf.collection.CollectionPairingFailure
+import io.sleeveleaf.collection.PairingProblem
+import io.sleeveleaf.collection.ScannerSession
+import io.sleeveleaf.collection.label
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,7 +20,6 @@ import kotlinx.coroutines.withContext
 
 internal data class ScannerScreen(
     val draft: SavedDraft = SavedDraft(),
-    val paired: Boolean = false,
     val busy: Boolean = true,
     val operational: Boolean = false,
     val notice: Int? = null,
@@ -40,7 +44,6 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() = endSession()
 
-    private var pairing: Pairing? = null
     private val mutable = MutableStateFlow(ScannerScreen())
     val screen = mutable.asStateFlow()
 
@@ -54,7 +57,7 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun save(data: SavedDraft, notice: Int? = null, after: (() -> Unit)? = null) {
+    private fun save(data: SavedDraft, notice: Int? = null) {
         val current = data.copy(retired = data.retired.filterKeys { id -> data.lines.any { it.printing == id } })
         mutable.value = mutable.value.copy(busy = true)
         viewModelScope.launch {
@@ -65,7 +68,6 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     mutable.value.copy(busy = false, notice = R.string.local_error)
                 }
-            if (result.isSuccess) after?.invoke()
         }
     }
 
@@ -73,39 +75,46 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
         mutable.value = mutable.value.copy(notice = message)
     }
 
-    fun pair(raw: String) = openPair { raw }
-    fun pair(bitmap: Bitmap) = openPair {
-        try {
-            readPairing(bitmap)
-        } finally {
-            bitmap.recycle()
-        }
+    fun loadSet(open: suspend () -> ScannerSession?) = withReceiver(open) { draft, session ->
+        val index = withContext(Dispatchers.IO) { PairClient(session.session).index() }
+        require(index.code == session.set)
+        save(draft.refreshed(index).copy(collectionId = session.source.collectionId), R.string.scan_loaded)
     }
 
-    private fun openPair(decode: () -> String) {
-        if (mutable.value.busy || !mutable.value.operational) return
-        mutable.value = mutable.value.copy(busy = true, notice = null)
+    // Resolve the current receiver before freezing a delivery. A stopped receiver
+    // or a different album must leave even a previously unconfirmed batch intact.
+    private fun withReceiver(
+        open: suspend () -> ScannerSession?,
+        action: suspend (SavedDraft, ScannerSession) -> Unit
+    ) {
+        val s = mutable.value
+        if (s.busy || !s.operational || s.review != null) return
+        mutable.value = s.copy(busy = true, notice = null)
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val token = Pairing.parse(decode())
-                    token to PairClient(token).index()
+            val message = try {
+                val session = open()
+                val draft = s.draft
+                val error = when {
+                    session == null -> R.string.scan_start_receiver
+                    draft.lines.isEmpty() -> null
+                    else -> draft.receiverError(session)
                 }
+                if (error == null && session != null) {
+                    action(draft, session)
+                    return@launch
+                }
+                error
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: CollectionPairingFailure) {
+                when (error.problem) {
+                    PairingProblem.UNREACHABLE -> R.string.scan_start_receiver
+                    else -> error.problem.label()
+                }
+            } catch (_: Exception) {
+                R.string.scan_load_error
             }
-            val (token, index) = result.getOrElse {
-                pairing = null
-                mutable.value = mutable.value.copy(busy = false, paired = false, notice = R.string.pair_error)
-                return@launch
-            }
-            val draft = mutable.value.draft
-            if (draft.lines.isNotEmpty() && draft.index?.code != index.code) {
-                mutable.value = mutable.value.copy(busy = false, notice = R.string.pair_wrong_set)
-                return@launch
-            }
-            save(draft.refreshed(index), R.string.paired) {
-                pairing = token
-                mutable.value = mutable.value.copy(paired = true)
-            }
+            mutable.value = mutable.value.copy(busy = false, notice = message)
         }
     }
 
@@ -197,19 +206,14 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
         save(s.draft.copy(lines = lines, id = UUID.randomUUID().toString()))
     }
 
-    fun send() {
-        val s = mutable.value
-        if (s.busy || !s.draft.canSend) return
-        val token = pairing ?: run {
-            notice(R.string.pair_error)
-            return
-        }
-        mutable.value = s.copy(busy = true)
-        viewModelScope.launch {
+    fun send(open: suspend () -> ScannerSession?) {
+        if (!mutable.value.draft.canSend) return
+        withReceiver(open) { draft, session ->
             suspend fun persist(draft: SavedDraft) = withContext(Dispatchers.IO) { file.write(draft) }
-            val delivery = deliverDraft(s.draft, ::persist) { draft ->
-                mutable.value = mutable.value.copy(draft = draft, notice = R.string.waiting, review = null)
-                withContext(Dispatchers.IO) { PairClient(token).send(draft) }
+            val bound = draft.copy(collectionId = session.source.collectionId)
+            val delivery = deliverDraft(bound, ::persist) { pending ->
+                mutable.value = mutable.value.copy(draft = pending, review = null)
+                withContext(Dispatchers.IO) { PairClient(session.session).send(pending) }
             }
             val notice = when (delivery.status) {
                 DeliveryStatus.ACKNOWLEDGED -> R.string.sent
@@ -218,13 +222,17 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
                 DeliveryStatus.UNCONFIRMED -> R.string.send_error
                 DeliveryStatus.STORAGE_ERROR -> R.string.local_error
             }
-            if (delivery.status == DeliveryStatus.UNCONFIRMED) pairing = null
             mutable.value = mutable.value.copy(
                 draft = delivery.draft,
                 busy = false,
-                paired = pairing != null,
                 notice = notice
             )
         }
     }
+}
+
+internal fun SavedDraft.receiverError(session: ScannerSession): Int? = when {
+    collectionId != null && collectionId != session.source.collectionId -> R.string.collection_identity_changed
+    index?.code != session.set -> R.string.pair_wrong_set
+    else -> null
 }

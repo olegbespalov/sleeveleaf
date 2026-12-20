@@ -1,5 +1,11 @@
 package io.sleeveleaf.collection
 
+import io.sleeveleaf.scanner.DraftLine
+import io.sleeveleaf.scanner.R
+import io.sleeveleaf.scanner.SavedDraft
+import io.sleeveleaf.scanner.SetIndex
+import io.sleeveleaf.scanner.receiverError
+import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.SocketException
 import java.net.URI
@@ -15,6 +21,7 @@ import javax.net.ssl.SSLException
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 import kotlin.concurrent.thread
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -53,6 +60,65 @@ class CollectionPairingTest {
         for (invalid in listOf(scanner) + addresses.map { code(it) } + code(endpoint, digest = "xyz")) {
             assertFailure(PairingProblem.INVALID_CODE) { parseCollectionCode(invalid) }
         }
+    }
+
+    @Test fun scannerUsesTheSavedGrantAcrossAddressChangesAndChecksTheDraftBeforeSending() {
+        val saved = saved(source, credential)
+        val moved = "https://192.168.1.23:8766"
+        val receiver = "https://192.168.1.23:4567"
+        val session = """{"version":1,"endpoint":"$receiver","fingerprint":"$pin","token":"${"b".repeat(64)}"}"""
+        val message = """{"protocol":"sleeveleaf.collection/1","body":{
+            "source":${Json.encodeToString(source)},"set":"abc","session":$session}}"""
+        var reply = CollectionReply(200, message)
+        val client = CollectionPairingClient { peer ->
+            if (peer.endpoint == endpoint) throw CollectionPairingFailure(PairingProblem.UNREACHABLE)
+            assertEquals(moved, peer.endpoint)
+            assertEquals(pin, peer.publicKeySha256)
+            object : CollectionTransport {
+                override fun request(
+                    path: String,
+                    credential: String?,
+                    data: String?,
+                    readTimeoutMillis: Int,
+                    responseLimit: Int
+                ): CollectionReply {
+                    assertEquals("/collection/v1/scanner", path)
+                    assertEquals(saved.grant.credential, credential)
+                    assertEquals(null, data)
+                    return reply
+                }
+
+                override fun download(
+                    path: String,
+                    credential: String,
+                    gzip: Boolean,
+                    read: (InputStream) -> ByteArray
+                ): ByteArray = error("Opening the scanner must not sync the collection")
+            }
+        }
+        fun open() = runBlocking { client.scannerSession(saved) { listOf(moved) } }
+        val active = requireNotNull(open())
+        assertEquals(receiver, active.session.address.toString())
+        assertNotEquals(credential, active.session.token)
+        val draft = SavedDraft(
+            SetIndex("abc", "Sky", emptyList()),
+            listOf(DraftLine("card", "en", "foil", 1)),
+            pending = true,
+            collectionId = source.collectionId
+        )
+        assertEquals(null, draft.receiverError(active))
+        val other = draft.copy(index = SetIndex("xyz", "Sea", emptyList()))
+        assertEquals(R.string.pair_wrong_set, other.receiverError(active))
+        val unrelated = draft.copy(collectionId = UUID.randomUUID())
+        assertEquals(R.string.collection_identity_changed, unrelated.receiverError(active))
+        reply = CollectionReply(204, null)
+        assertEquals(null, open())
+        reply = CollectionReply(200, message.replace(receiver, "https://example.org:4567"))
+        assertFailure(PairingProblem.INCOMPATIBLE) { open() }
+        reply = CollectionReply(200, message.replace(source.collectionId.toString(), UUID.randomUUID().toString()))
+        assertFailure(PairingProblem.COLLECTION_CHANGED) { open() }
+        reply = CollectionReply(401, null)
+        assertFailure(PairingProblem.REVOKED) { open() }
     }
 
     @Test fun repairingCannotTransferTheCollectionOrRebaseItsEditsAfterARestore() {

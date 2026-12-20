@@ -1,6 +1,7 @@
 package io.sleeveleaf.scanner
 
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -18,6 +19,32 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ScannerDraftUiTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+
+    @Test fun pairedPhoneLoadsASetDirectlyAndUnpairedPhoneUsesSync() {
+        var loads = 0
+        var openedSync = false
+        fun show(paired: Boolean) = ui.runOnUiThread {
+            ui.activity.setContent {
+                MaterialTheme {
+                    Column {
+                        ScannerHeader(
+                            ScannerScreen(busy = false, operational = true), paired, false, {},
+                            openSync = { openedSync = true }, load = { loads++ }, scan = {}, manual = {}, send = {}
+                        )
+                    }
+                }
+            }
+        }
+        show(true)
+        ui.onNodeWithText(ui.activity.getString(R.string.collection_open_sync)).assertDoesNotExist()
+        ui.onNodeWithText(ui.activity.getString(R.string.app_name)).assertDoesNotExist()
+        ui.onNodeWithText(ui.activity.getString(R.string.scan_load)).performClick()
+        assertEquals(1, loads)
+        show(false)
+        ui.onNodeWithText(ui.activity.getString(R.string.scan_load)).assertDoesNotExist()
+        ui.onNodeWithText(ui.activity.getString(R.string.collection_open_sync)).performClick()
+        assertEquals(true, openedSync)
+    }
 
     @Test fun retiredPrintingShowsItsLastLabelAndAllowsManualRepair() {
         val old = Card("old", "7a", "Lantern", null, "en", listOf("foil"))

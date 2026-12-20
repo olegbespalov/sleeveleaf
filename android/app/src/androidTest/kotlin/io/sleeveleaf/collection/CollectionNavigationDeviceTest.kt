@@ -55,7 +55,7 @@ class CollectionNavigationDeviceTest {
         val collectionTab = compose.onNode(hasText(collection) and isSelectable())
         collectionTab.assertIsSelected()
         compose.onNodeWithText(sync).performClick().assertIsSelected()
-        compose.onNodeWithText(scanner).performClick().assertIsSelected()
+        compose.onNode(hasText(scanner) and isSelectable()).performClick().assertIsSelected()
         collectionTab.performClick().assertIsSelected()
     }
 

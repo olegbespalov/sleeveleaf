@@ -571,6 +571,7 @@ enum Message {
     Address(String),
     StartPair,
     PairReady(Result<Arc<receive::Session>, String>),
+    ScannerListenerEnded(uuid::Uuid),
     StopPair,
 }
 
@@ -693,7 +694,7 @@ struct App {
     address: Option<String>,
     pairing_busy: bool,
     pairing: Option<Arc<receive::Session>>,
-    qr: Option<image::Handle>,
+    scanner_listener: Option<sleeveleaf::collection_pairing::Server>,
     appearance: Appearance,
     infinite_scroll: bool,
     settings: desktop_settings::Settings,
@@ -827,7 +828,7 @@ impl App {
             address: None,
             pairing_busy: false,
             pairing: None,
-            qr: None,
+            scanner_listener: None,
             appearance,
             infinite_scroll,
             settings,
@@ -1625,7 +1626,7 @@ impl App {
                 }
                 if self.view == View::Pair && view != View::Pair {
                     self.pairing = None;
-                    self.qr = None;
+                    self.scanner_listener = None;
                     self.pairing_busy = false;
                 }
                 let previous = self.view;
@@ -1663,7 +1664,11 @@ impl App {
                     return iced::widget::operation::focus(QUERY_ID);
                 }
                 if view == View::Pair {
-                    self.addresses = receive::private_addresses()
+                    self.addresses = self
+                        .settings
+                        .sharing
+                        .server()
+                        .map_or_else(receive::private_addresses, |server| vec![server.address()])
                         .into_iter()
                         .map(|a| a.to_string())
                         .collect();
@@ -2256,7 +2261,7 @@ impl App {
                 }
                 if self.pairing.as_ref().is_some_and(|s| s.expired()) {
                     self.pairing = None;
-                    self.qr = None;
+                    self.scanner_listener = None;
                     self.notice = Some("pair-ended");
                 }
                 return self.schedule_prices();
@@ -2272,7 +2277,11 @@ impl App {
             }
             Message::Address(a) => self.address = Some(a),
             Message::StartPair => {
-                if self.pairing_busy || self.pairing.is_some() {
+                if self.view != View::Pair
+                    || self.pairing_busy
+                    || self.pairing.is_some()
+                    || !self.settings.sharing.has_devices()
+                {
                     return Task::none();
                 }
                 let Some(ip) = self.address.as_deref().and_then(|s| s.parse().ok()) else {
@@ -2302,23 +2311,31 @@ impl App {
                     return Task::none();
                 }
                 match result {
-                    Ok(session) => {
-                        self.qr = make_qr(&session.pairing);
-                        if self.qr.is_some() {
-                            self.pairing = Some(session);
-                        } else {
-                            self.notice = Some("pair-unavailable");
+                    Ok(session) if self.selected_set.as_ref() == Some(&session.set) => {
+                        match self.offer_scanner(session) {
+                            Ok(task) => return task,
+                            Err(error) => eprintln!("Scanner listener: {error:#}"),
                         }
                     }
-                    Err(e) => {
-                        eprintln!("LAN receive: {e}");
-                        self.notice = Some("pair-unavailable");
-                    }
+                    Ok(_) => return Task::none(),
+                    Err(error) => eprintln!("LAN receive: {error}"),
+                }
+                self.notice = Some("pair-unavailable");
+            }
+            Message::ScannerListenerEnded(id) => {
+                if self
+                    .scanner_listener
+                    .as_ref()
+                    .is_some_and(|server| server.id == id)
+                {
+                    self.scanner_listener = None;
+                    self.pairing = None;
+                    self.notice = Some("pair-ended");
                 }
             }
             Message::StopPair => {
                 self.pairing = None;
-                self.qr = None;
+                self.scanner_listener = None;
                 self.reload_copies();
             }
         }
@@ -4749,11 +4766,39 @@ impl App {
         .into()
     }
 
+    fn offer_scanner(&mut self, session: Arc<receive::Session>) -> anyhow::Result<Task<Message>> {
+        let task = if let Some(server) = self.settings.sharing.server() {
+            server.offer_scanner(&session)?;
+            Task::none()
+        } else {
+            let (server, run) = sleeveleaf::collection_pairing::Server::scanner_only(
+                session.address(),
+                self.db_path.clone(),
+            )?;
+            server.offer_scanner(&session)?;
+            let id = server.id;
+            self.scanner_listener = Some(server);
+            Task::perform(run, move |_| Message::ScannerListenerEnded(id))
+        };
+        self.pairing = Some(session);
+        Ok(task)
+    }
+
     fn pair_view(&self) -> Element<'_, Message> {
-        let control: Element<'_, Message> = if let Some(qr) = &self.qr {
+        if !self.settings.sharing.has_devices() {
+            return self.panel(
+                "pair-title",
+                column![
+                    self.font.text(self.l.t("pair-first")),
+                    self.action("settings", Message::View(View::Settings))
+                ]
+                .spacing(14)
+                .into(),
+            );
+        }
+        let control: Element<'_, Message> = if self.pairing.is_some() {
             column![
-                iced::widget::image(qr.clone()).width(268).height(268),
-                self.font.at(14.0, self.l.t("pair-expires")),
+                self.font.text(self.l.t("pair-expires")),
                 self.action("stop-receive", Message::StopPair)
             ]
             .spacing(14)
@@ -4779,9 +4824,18 @@ impl App {
         };
         self.panel(
             "pair-title",
-            column![self.font.text(self.l.t("pair-help")), control]
-                .spacing(18)
-                .into(),
+            column![
+                self.font.at(
+                    22.0,
+                    self.selected_catalog()
+                        .map(|set| set.name.clone())
+                        .unwrap_or_default()
+                ),
+                self.font.text(self.l.t("pair-help")),
+                control
+            ]
+            .spacing(18)
+            .into(),
         )
     }
 

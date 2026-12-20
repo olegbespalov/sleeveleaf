@@ -1,6 +1,7 @@
 package io.sleeveleaf.collection
 
 import android.annotation.SuppressLint
+import io.sleeveleaf.scanner.Pairing
 import java.io.IOException
 import java.io.InputStream
 import java.net.Proxy
@@ -91,6 +92,9 @@ internal data class SyncResult(
     val previewChanges: Boolean = false
 )
 
+@Serializable
+internal class ScannerSession(val source: Source, val set: String, val session: Pairing)
+
 internal class CollectionPairingClient(
     private val connection: (SavedCollectionPairing) -> CollectionTransport = {
         PinnedCollectionConnection(privateEndpoint(it.endpoint), it.publicKeySha256)
@@ -173,11 +177,27 @@ internal class CollectionPairingClient(
         saved: SavedCollectionPairing,
         manual: String?,
         discover: suspend () -> List<String>
-    ): Triple<SavedCollectionPairing, CollectionTransport, VerifiedSource> {
-        fun verify(address: String): Triple<SavedCollectionPairing, CollectionTransport, VerifiedSource> {
+    ): Triple<SavedCollectionPairing, CollectionTransport, VerifiedSource> =
+        findDesktop(saved, manual, discover) { peer, transport -> Triple(peer, transport, source(transport, peer)) }
+
+    suspend fun scannerSession(saved: SavedCollectionPairing, discover: suspend () -> List<String>): ScannerSession? =
+        findDesktop(saved, null, discover) { peer, transport ->
+            val reply = transport.request("/collection/v1/scanner", peer.grant.credential)
+            if (reply.status == 204) return@findDesktop null
+            val scanner = reply.decode<ScannerSession>(PairingProblem.REVOKED)
+            scanner.source.requireSameCollection(saved.grant.source)
+            scanner
+        }
+
+    private suspend fun <T> findDesktop(
+        saved: SavedCollectionPairing,
+        manual: String?,
+        discover: suspend () -> List<String>,
+        check: (SavedCollectionPairing, CollectionTransport) -> T
+    ): T {
+        fun verify(address: String): T {
             val peer = SavedCollectionPairing(address, saved.publicKeySha256, saved.grant)
-            val transport = connection(peer)
-            return Triple(peer, transport, source(transport, peer))
+            return check(peer, connection(peer))
         }
 
         if (manual != null) return verify(manual)
@@ -194,6 +214,7 @@ internal class CollectionPairingClient(
             }
             failure
         }
+        var verifiedFailure: CollectionPairingFailure? = null
         for (endpoint in discover().distinct().take(8)) {
             if (endpoint == saved.endpoint) continue
             try {
@@ -204,9 +225,14 @@ internal class CollectionPairingClient(
                 if (failure.problem == PairingProblem.REVOKED || failure.problem == PairingProblem.NETWORK_DENIED) {
                     throw failure
                 }
+                if (failure.problem == PairingProblem.INCOMPATIBLE ||
+                    failure.problem == PairingProblem.COLLECTION_CHANGED
+                ) {
+                    verifiedFailure = failure
+                }
             }
         }
-        throw originalFailure
+        throw verifiedFailure ?: originalFailure
     }
 
     private fun source(connection: CollectionTransport, saved: SavedCollectionPairing): VerifiedSource {

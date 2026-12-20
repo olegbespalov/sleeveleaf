@@ -196,29 +196,33 @@ Android settings also deletes unsent work and the scanner draft.
 
 ## Scan cards with Android
 
-The **Scanner** tab reads collector numbers from one set at a time.
-It uses a separate QR code from collection sync. Connect both devices
-to the same local network.
+The **Scanner** tab uses the same phone pairing as **Sync**. If you've
+already paired your phone, you can start with the set. Otherwise,
+[pair it once](#edit-your-collection-on-android). Update both apps if
+your scanner still asks for a second QR code.
 
-1. On the desktop, open an album from **Sets**. Sleeveleaf downloads its card
-   list in the background when online. Once **Receive from Android** appears,
-   open it and choose **Start receiving**.
-2. On Android, open **Scanner**, scan the pairing QR code, then scan your cards.
-3. Review the matches and fix any wrong language or finish before sending.
-   If the connection drops, resend the same batch. The phone keeps it until
-   the desktop confirms it, and retrying won't add the copies twice.
+1. On the computer, open the album in **Sets**. Once its card list has
+   downloaded, choose **Receive from Android → Start receiving**.
+2. On the same local network, open **Scanner → Load set** on the phone.
+   Check the set name, then tap **Scan card**. You can scan offline
+   once the set is on the phone.
+3. Review the matches, languages and finishes. Tap **Send batch**.
+   The computer receives for up to ten minutes or until you close the
+   receiving screen. If needed, start receiving again for the same set
+   and retry. The phone keeps the batch until the computer confirms it.
+   Retrying won't add the copies twice.
 
-If you reconnect and a printing or finish is missing from the new list,
-use **Edit** on the flagged row to choose a replacement. A batch that is
-still waiting for confirmation retries with its original entries.
+If a printing or finish is missing after **Refresh set**, use **Edit**
+on the flagged row to choose a replacement. A batch that is still waiting
+for confirmation retries with its original entries.
 
 When you select a card, the scanner shows your offline copies of that exact
 set and collector number by language, finish and storage location. Counts
 include pending collection edits and exclude the scanner draft.
 
-Scanner pairing shares only the card list for that set. Card photos aren’t
-saved. Scan batches have their own outbox. Tap **Sync now** after sending a
-batch to see the new copies in the Android collection.
+Card photos stay in memory on the phone. Starting the receiver shares
+only the card list for that set with paired phones. To see the new copies
+in the Android collection, enable collection sharing and tap **Sync now**.
 
 ## Connect your agent
 

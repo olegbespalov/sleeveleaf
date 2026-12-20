@@ -2,8 +2,8 @@
 
 This is the wire contract for [P1](https://github.com/olegbespalov/sleeveleaf/issues/10).
 The [implementation plan](android-collection-plan.md) tracks the server,
-local database, network client and screens separately. The scanner still
-uses its own temporary pairing, `/v1/catalog`, `/v1/batches` and outbox.
+local database, network client and screens separately. One pairing covers collection sync and
+[scanner sessions](#scanner-sessions). Each has its own outbox.
 
 ## Messages
 
@@ -17,6 +17,7 @@ enum values and IDs independent of the interface language.
 | HTTPS request | Request body | Successful response |
 | --- | --- | --- |
 | POST `/collection/v1/pair` | PairRequest | Paired |
+| GET `/collection/v1/scanner` | — | ScannerSession or HTTP 204 |
 | GET `/collection/v1/source` | — | Source |
 | GET `/collection/v1/manifest` | — | Manifest |
 | GET `/collection/v1/snapshots/{snapshot_id}/{index}` | — | One JSON array of positions, gzip encoded |
@@ -25,7 +26,7 @@ enum values and IDs independent of the interface language.
 | GET `/collection/v1/previews/{id}/{hash}` | — | JPEG bytes |
 
 Use `application/json`. Reject unsupported protocols before applying data,
-even when the body looks familiar. Never fall back to scanner pairing.
+even when the body looks familiar. Never send collection credentials to a scanner endpoint.
 Return HTTP 400 for malformed messages, 401 for invalid credentials,
 403 for denied approval, 409 for an incompatible protocol, 410 for an
 expired snapshot and 413 for an oversized request. An unavailable route
@@ -79,6 +80,28 @@ follow redirects or send credentials to a peer selected by name or address
 alone. Save an address only after an authenticated source response matches
 the paired collection ID. Changing IP or port preserves trust. A new key
 requires pairing. Only retry other candidates before submitting any edits.
+
+## Scanner sessions
+
+Before loading a set or submitting a batch, use the saved desktop key
+and device credential to request `GET /collection/v1/scanner`. When
+collection sharing is off, only this route serves data. A sync probe at
+`/collection/v1/source` returns HTTP 503 with an empty body.
+The listener uses the same desktop key, port
+selection and discovery as collection sharing. Closing the receiving
+screen or reaching ten minutes ends access.
+
+An authenticated request returns HTTP 204 when no set is active on the
+sharing listener. Otherwise the message body contains `source`, `set`
+(the set code) and `session`. The latter contains `version` 1, the private
+HTTPS `endpoint`, the SHA-256 certificate `fingerprint` and a temporary
+bearer `token`. Both hex strings are lowercase. Keep this response in
+memory and use only the temporary token for the separate scanner routes
+`/v1/catalog` and `/v1/batches`.
+
+Check the collection ID and set before sending. Keep a draft for another
+collection or set unchanged. Older drafts have no collection ID and acquire
+one when refreshed or sent. Preserve the batch ID across retries.
 
 ## Download a confirmed snapshot
 

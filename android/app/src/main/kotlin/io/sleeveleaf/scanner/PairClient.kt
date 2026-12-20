@@ -1,42 +1,38 @@
 package io.sleeveleaf.scanner
 
 import android.annotation.SuppressLint
+import io.sleeveleaf.collection.privateEndpoint
 import java.io.ByteArrayOutputStream
-import java.net.URI
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import org.json.JSONObject
 
-// Deliberately does not use a system proxy or send credentials to an external
-// hostname. The private IPv4 address and certificate pin come from the QR code.
-internal data class Pairing(val endpoint: URI, val pin: ByteArray, val token: String) {
+// A short-lived receiver is authorized by the pinned desktop, never saved on the phone.
+@Serializable
+internal class Pairing(
+    private val version: Int,
+    private val endpoint: String,
+    private val fingerprint: String,
+    val token: String
+) {
+    init {
+        require(version == 1)
+        require(fingerprint.matches(Regex("[0-9a-f]{64}")))
+        require(token.matches(Regex("[0-9a-f]{64}")))
+        privateEndpoint(endpoint)
+    }
+
+    val address get() = privateEndpoint(endpoint)
+    val pin get() = fingerprint.hexToByteArray()
+
     companion object {
-        fun parse(text: String): Pairing {
-            require(text.length <= 2048)
-            val decoded = JSONObject(text)
-            require(decoded.getInt("version") == 1)
-            val endpoint = URI(decoded.getString("endpoint"))
-            require(
-                endpoint.scheme == "https" && endpoint.port in 1..65535 && endpoint.path.isNullOrEmpty() &&
-                    endpoint.rawUserInfo == null && endpoint.rawQuery == null && endpoint.rawFragment == null
-            )
-            val parts = endpoint.host?.split('.')?.map { it.toIntOrNull() ?: -1 } ?: emptyList()
-            require(parts.size == 4 && parts.all { it in 0..255 } && parts.joinToString(".") == endpoint.host)
-            require(
-                parts[0] == 10 || (parts[0] == 172 && parts[1] in 16..31) ||
-                    (parts[0] == 192 && parts[1] == 168)
-            )
-            val hash = decoded.getString("fingerprint")
-            require(hash.matches(Regex("[0-9a-f]{64}")))
-            val pin = hash.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-            val token = decoded.getString("token")
-            require(token.matches(Regex("[0-9a-f]{64}")))
-            return Pairing(endpoint, pin, token)
-        }
+        fun parse(text: String): Pairing = Json.decodeFromString(text)
     }
 }
 
@@ -59,7 +55,7 @@ internal fun checkBatchStatus(status: Int) {
 }
 
 internal class PairClient(private val info: Pairing) {
-    // The ephemeral LAN certificate is authenticated against the fingerprint from the pairing QR.
+    // The ephemeral LAN certificate is authenticated against the fingerprint from the paired desktop.
     @SuppressLint("CustomX509TrustManager")
     private val sockets = SSLContext.getInstance("TLS").apply {
         init(
@@ -92,7 +88,7 @@ internal class PairClient(private val info: Pairing) {
     }
 
     private fun request(path: String, data: ByteArray?): JSONObject {
-        val connection = info.endpoint.resolve(
+        val connection = info.address.resolve(
             path
         ).toURL().openConnection(java.net.Proxy.NO_PROXY) as HttpsURLConnection
         try {

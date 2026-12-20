@@ -82,6 +82,9 @@ impl From<&Catalog> for ScanIndex {
 }
 
 pub struct Session {
+    ip: Ipv4Addr,
+    pub(crate) db: PathBuf,
+    pub set: String,
     pub pairing: Pairing,
     expires: Instant,
     changed: Arc<AtomicBool>,
@@ -89,6 +92,10 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn address(&self) -> Ipv4Addr {
+        self.ip
+    }
+
     pub fn expired(&self) -> bool {
         Instant::now() >= self.expires
     }
@@ -159,9 +166,10 @@ pub(crate) async fn start_inner(
     );
     let expires = Instant::now() + TIMEOUT;
     let changed = Arc::new(AtomicBool::new(false));
+    let set = catalog.code.clone();
     let state = Receiver {
         catalog: Arc::new(catalog),
-        db,
+        db: db.clone(),
         token: Arc::from(token.as_str()),
         expires,
         changed: changed.clone(),
@@ -190,6 +198,9 @@ pub(crate) async fn start_inner(
     };
     Ok((
         Session {
+            ip,
+            db,
+            set,
             pairing,
             expires,
             changed,

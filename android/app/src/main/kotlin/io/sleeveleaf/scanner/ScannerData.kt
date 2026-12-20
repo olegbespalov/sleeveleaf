@@ -96,7 +96,8 @@ internal data class SavedDraft(
     val id: String = UUID.randomUUID().toString(),
     val pending: Boolean = false,
     val preferredLanguage: String = "en",
-    val retired: Map<String, Card> = emptyMap()
+    val retired: Map<String, Card> = emptyMap(),
+    val collectionId: UUID? = null
 ) {
     fun unavailable(line: DraftLine) = line.finish !in index?.byId?.get(line.printing)?.finishes.orEmpty()
 
@@ -161,7 +162,8 @@ internal class DraftFile(path: File) {
             obj.getString("preferredLanguage"),
             obj.optJSONArray("retired")?.let { cards ->
                 (0 until cards.length()).map { Card.read(cards.getJSONObject(it)) }.associateBy(Card::id)
-            }.orEmpty()
+            }.orEmpty(),
+            obj.optString("collectionId").takeIf { it.isNotEmpty() }?.let(UUID::fromString)
         )
     }
 
@@ -170,6 +172,7 @@ internal class DraftFile(path: File) {
         val bytes = JSONObject().put("catalog", key)
             .put("id", data.id).put("pending", data.pending)
             .put("preferredLanguage", data.preferredLanguage)
+            .put("collectionId", data.collectionId?.toString())
             .put("retired", JSONArray(data.retired.values.map(Card::json)))
             .put("lines", JSONArray(data.lines.map(DraftLine::json))).toString().toByteArray(Charsets.UTF_8)
         file.replace(bytes)

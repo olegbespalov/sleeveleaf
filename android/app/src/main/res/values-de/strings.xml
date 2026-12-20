@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Sleeveleaf Scanner</string>
-    <string name="tagline">Mit dem Smartphone scannen. Am Computer sammeln.</string>
     <string name="ui_language">Oberflächensprache · %1$s</string>
-    <string name="intro">Starte am Computer den Empfang von Android. Kopple das Smartphone, um eine Edition zu laden und Karten offline zu scannen. Öffne den Empfang erneut, wenn du den Stapel senden möchtest.</string>
-    <string name="pair">Mit Computer koppeln</string>
-    <string name="pair_title">Kopplungscode scannen</string>
-    <string name="pair_help">Halte den gesamten QR-Code im Bild. Beide Geräte müssen im selben lokalen Netzwerk sein.</string>
+    <string name="scan_open_sync">Kopple dein Smartphone einmal unter „Sync“, um eine Edition zu laden oder einen Stapel zu senden.</string>
+    <string name="scan_instructions">Öffne am Computer eine Edition unter „Editionen“ und wähle „Von Android empfangen → Empfang starten“. Lade die Edition hier, um offline zu scannen.</string>
+    <string name="scan_load">Edition laden</string>
+    <string name="scan_refresh">Edition aktualisieren</string>
+    <string name="scan_loaded">Edition geladen. Du kannst offline scannen.</string>
+    <string name="scan_start_receiver">Öffne die Edition am Computer und starte den Empfang. Überprüfe, ob beide Geräte im selben lokalen Netzwerk sind.</string>
+    <string name="scan_load_error">Die Edition konnte nicht geladen werden. Prüfe, ob der Empfang am Computer noch aktiv ist.</string>
+    <string name="pair_wrong_set">Starte den Empfang für die hier angezeigte Edition. Dein Stapel bleibt unverändert.</string>
+    <string name="send_error">Empfang nicht bestätigt. Starte den Empfang für diese Edition und sende den gespeicherten Stapel erneut.</string>
     <string name="capture_pair">Code lesen</string>
     <string name="scan">Karte scannen</string>
     <string name="scan_help">Halte die Karte aufrecht, fülle den Bildausschnitt und achte darauf, dass die Sammlernummer scharf ist.</string>
@@ -41,10 +45,6 @@
     <string name="send">Stapel senden</string>
     <string name="waiting">Bestätigung vom Computer steht aus. Versuche es erneut, ohne den Stapel zu ändern.</string>
     <string name="sent">Stapel auf dem Computer gespeichert.</string>
-    <string name="paired">Edition empfangen. Du kannst jetzt offline scannen.</string>
-    <string name="pair_error">Kopplung fehlgeschlagen. Öffne einen neuen Code am Computer und prüfe das lokale Netzwerk.</string>
-    <string name="pair_wrong_set">Dieser Stapel gehört zu einer anderen Edition. Kopple dieselbe Edition, um ihn zu senden.</string>
-    <string name="send_error">Der Empfang konnte nicht bestätigt werden. Dein Stapel ist noch hier. Stelle die Verbindung wieder her und versuche es erneut.</string>
     <string name="send_rejected">Der Computer hat diesen Stapel abgelehnt. Prüfe die ausgewählten Karten und sende ihn erneut.</string>
     <string name="local_error">Der lokale Entwurf konnte nicht gespeichert werden. Es wurden keine Änderungen übernommen.</string>
     <string name="batch_limit">Dieser Stapel ist voll. Sende ihn, bevor du weitere Karten hinzufügst.</string>
@@ -52,8 +52,6 @@
     <string name="pair_advanced">Kopplungsdaten eingeben</string>
     <string name="paste_pairing">Inhalt des Kopplungscodes einfügen</string>
     <string name="connect">Verbinden</string>
-    <string name="connected">Für diese Sitzung gekoppelt</string>
-    <string name="not_connected">Nicht gekoppelt</string>
     <string name="lang_en">Englisch</string>
     <string name="lang_de">Deutsch</string>
     <string name="lang_ja">Japanisch</string>

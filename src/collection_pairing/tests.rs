@@ -24,7 +24,7 @@ fn listen(db: &Path, lifetime: Duration) -> Result<(Server, Vec<u8>, JoinHandle<
     let (server, run, cert) = Server::from_listener(
         ip,
         db.to_path_buf(),
-        db.with_extension("images"),
+        Some(db.with_extension("images")),
         TcpListener::bind((ip, 0))?,
         lifetime,
     )?;
@@ -765,15 +765,17 @@ async fn agentphone_collection_fixture() -> Result<()> {
     let (moved, run, _) = Server::from_listener(
         ip,
         db.clone(),
-        db.with_extension("images"),
+        Some(db.with_extension("images")),
         TcpListener::bind((ip, 0))?,
         PAIRING_LIFETIME,
     )?;
     let _moved_task = tokio::spawn(run);
-    let scanner = receive::start(ip, fixture::catalog(), db.clone()).await?;
+    let scanner = Arc::new(receive::start(ip, fixture::catalog(), db.clone()).await?);
+    original.offer_scanner(&scanner)?;
+    moved.offer_scanner(&scanner)?;
     let mut code = original.new_code()?;
     code.body.endpoint = code.body.endpoint.replace("127.0.0.1", "10.0.2.2");
-    let parameters = json!({"code":code,"moved":moved.endpoint,"scanner":scanner.pairing});
+    let parameters = json!({"code":code,"moved":moved.endpoint});
     fs::write(root.join("config.tmp"), serde_json::to_vec(&parameters)?)?;
     fs::rename(root.join("config.tmp"), root.join("config.json"))?;
     let deadline = Instant::now() + PAIRING_LIFETIME;
@@ -844,4 +846,88 @@ async fn agentphone_collection_fixture() -> Result<()> {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     anyhow::bail!("AgentPhone test timed out")
+}
+
+#[tokio::test]
+async fn one_phone_grant_opens_only_the_active_set_even_with_collection_sharing_off() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("collection.sqlite3");
+    let store = Store::open(&db)?;
+    let (server, cert, _) = listen(&db, PAIRING_LIFETIME)?;
+    let phone = approve(&server, &client(&cert)?, "Phone").await?;
+    let ip = Ipv4Addr::LOCALHOST;
+    let (limited, run, cert) = Server::from_listener(
+        ip,
+        db.clone(),
+        None,
+        TcpListener::bind((ip, 0))?,
+        PAIRING_LIFETIME,
+    )?;
+    let _task = tokio::spawn(run);
+    let peer = client(&cert)?;
+    let request = |path: &str| {
+        peer.get(format!("{}{path}", limited.endpoint))
+            .bearer_auth(&phone.credential)
+    };
+    assert_eq!(
+        request(SCANNER_PATH).send().await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    let (session, scanner_cert) = receive::start_inner(ip, fixture::catalog(), db.clone()).await?;
+    let session = Arc::new(session);
+    limited.offer_scanner(&session)?;
+    let unavailable = request(SOURCE_PATH).send().await?;
+    assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(unavailable.bytes().await?.is_empty());
+    for path in [MANIFEST_PATH, "/v1/catalog"] {
+        assert_eq!(request(path).send().await?.status(), StatusCode::NOT_FOUND);
+    }
+    for path in [PAIR_PATH, EDIT_PATH] {
+        assert_eq!(
+            peer.post(format!("{}{path}", limited.endpoint))
+                .send()
+                .await?
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    let grant = request(SCANNER_PATH)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Message<ScannerSession>>()
+        .await?
+        .body;
+    assert_eq!(grant.source, phone.source);
+    assert_eq!(grant.set, fixture::catalog().code);
+    let index: serde_json::Value = client(&scanner_cert)?
+        .get(format!("{}/v1/catalog", grant.session.endpoint))
+        .bearer_auth(&grant.session.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(index["code"], grant.set);
+    assert_eq!(
+        peer.get(format!("{}{SCANNER_PATH}", limited.endpoint))
+            .bearer_auth(grant.session.token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    server.offer_scanner(&session)?;
+    drop(session);
+    assert_eq!(
+        request(SCANNER_PATH).send().await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    revoke(&store, phone.device_id)?;
+    assert_eq!(
+        request(SCANNER_PATH).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    Ok(())
 }

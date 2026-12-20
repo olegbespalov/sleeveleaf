@@ -40,13 +40,13 @@ user-facing release includes **both directions**, including deletion.
    access. Offer local removal of cached data separately and warn about
    unsent edits.
 
-## Keep the scanner independent
+## One pairing, separate scanner transfers
 
-The [desktop receiver](../src/receive.rs) currently shares one set through
-`/v1/catalog` and accepts scans through `/v1/batches`. Its QR code expires
-after ten minutes. Keep that protocol and its permissions unchanged.
-A scanner QR must never grant access to the collection. Collection
-credentials must never authorize the scanner endpoints.
+Use the approved phone pairing for both Sync and Scanner. While receiving
+is active, the [paired phone](collection-sync.md#scanner-sessions) can
+request temporary access to one set. Keep the receiver's ten-minute
+lifetime and its own credentials for `/v1/catalog` and `/v1/batches`.
+Starting the receiver alone must leave collection sharing off.
 
 Keep the Android application ID and preserve the [scanner draft](../android/app/src/main/kotlin/io/sleeveleaf/scanner/DraftOutbox.kt)
 through upgrades, navigation, sync and clearing the mobile collection.

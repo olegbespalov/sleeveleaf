@@ -30,8 +30,7 @@ cd android
 
 The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`
 relative to the repository root. See [collection pairing and recovery](../README.md#edit-your-collection-on-android)
-and [scanner pairing](../README.md#scan-cards-with-android) for the two
-independent workflows.
+and [scanning a set](../README.md#scan-cards-with-android).
 
 ### Android dependency checksums
 
@@ -141,7 +140,8 @@ art. It opens temporary listeners on the host loopback and a private IPv4
 interface. It automatically approves the fixture phone with a single-use
 code. Keep the temporary test directory and test arguments private.
 
-The first address is the emulator’s host alias. After the initial sync,
+The first address is the emulator’s host alias. The phone requests the active
+set with its newly approved credential. After the initial sync,
 the test closes that listener and reopens the phone database. It searches
 for the German foil by binder, queues an increase and checks discovery of
 the new private address and port. Report the **Multicast** result separately
@@ -221,7 +221,7 @@ If the Linux AppImage cannot start because FUSE is unavailable, run it with
 ### Application icon
 
 The original [SVG](../assets/brand/sleeveleaf.svg) is the source for the desktop
-[PNG](../assets/brand/sleeveleaf.png), the scanner header, and the Android adaptive
+[PNG](../assets/brand/sleeveleaf.png), the Android About screen, and the Android adaptive
 launcher icon. After changing the SVG, run `python3 scripts/generate-brand-assets.py`
 with ImageMagick installed. Normal builds use the checked-in assets.
 
@@ -262,12 +262,13 @@ and `values-ru`. The interface language does not change card names, Oracle text,
 owned languages, or search and scanner matching. Data keys and network fields
 are not localized.
 
-## Android scanner pairing
+## Android scanner sessions
 
 The receiver starts only on request, binds to the selected private IPv4
 interface, and stops when the receiving screen closes or after ten minutes.
-The QR embeds the TLS certificate fingerprint and a temporary bearer token.
-Only a versioned catalog index and batch submission are exposed. A submitted
+The phone uses its [saved pairing](collection-sync.md#scanner-sessions)
+to request the temporary certificate fingerprint and bearer token.
+The scanner listener exposes only the set index and batch submission. A submitted
 batch is committed with its UUID in the same SQLite transaction. Repeating the
 same submission returns the same acknowledgement without increasing counts.
 
@@ -307,7 +308,7 @@ and offline edits.
 The desktop builds a local gallery cache on the first launch after upgrading
 to database schema 4. It keeps translations for owned collector numbers and
 cards referenced by Activity. Opening an album, starting batch entry or
-pairing a scanner loads the full set from the canonical catalog. Catalog
+starting the scanner receiver loads the full set from the canonical catalog. Catalog
 updates invalidate that set's cache. Backups omit the cache and the desktop
 can rebuild it offline.
 

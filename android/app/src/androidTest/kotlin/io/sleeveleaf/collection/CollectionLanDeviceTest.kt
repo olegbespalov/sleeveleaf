@@ -6,7 +6,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.sleeveleaf.scanner.DraftFile
 import io.sleeveleaf.scanner.DraftLine
 import io.sleeveleaf.scanner.PairClient
-import io.sleeveleaf.scanner.Pairing
 import io.sleeveleaf.scanner.SavedDraft
 import java.io.EOFException
 import java.io.File
@@ -49,13 +48,16 @@ class CollectionLanDeviceTest {
                 val moved = URI(config.getString("moved"))
                 check(moved.host != URI(saved.endpoint).host && moved.port != URI(saved.endpoint).port)
                 val address = requireNotNull(manualEndpoint(moved.host, moved.port.toString()))
+                val receiver = checkNotNull(client.scannerSession(saved) { emptyList() })
+                assertEquals(source, receiver.source)
+                val scanner = PairClient(receiver.session)
+                val index = scanner.index()
+                assertEquals(receiver.set, index.code)
                 CollectionSnapshotDatabase(context, database).use { db ->
                     val result = client.sync(saved, SqliteCollectionRepository(db))
                     assertTrue(result.changed)
                     assertTrue(result.supportsEdits)
                 }
-                val scanner = PairClient(Pairing.parse(config.getJSONObject("scanner").toString()))
-                val index = scanner.index()
                 val draft = DraftFile(File(root, "scanner.json"))
                 draft.write(
                     SavedDraft(

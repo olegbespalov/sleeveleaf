@@ -66,6 +66,14 @@ impl Sharing {
         }
     }
 
+    pub fn server(&self) -> Option<&Server> {
+        self.server.as_ref()
+    }
+
+    pub fn has_devices(&self) -> bool {
+        !self.devices.is_empty()
+    }
+
     pub fn subscription(&self) -> Subscription<Action> {
         if self.qr.is_some() {
             iced::time::every(Duration::from_secs(1)).map(|_| Action::Tick)
