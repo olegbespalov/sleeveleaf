@@ -1,5 +1,7 @@
 package io.sleeveleaf.collection
 
+import kotlinx.serialization.Serializable
+
 internal sealed interface Destination {
     data class Album(val code: String) : Destination
     data class Deck(val id: String) : Destination
@@ -7,6 +9,7 @@ internal sealed interface Destination {
     data class Section(val label: Int) : Destination
 }
 
+@Serializable
 internal data class NavCard(
     val variant: Variant,
     val title: String,

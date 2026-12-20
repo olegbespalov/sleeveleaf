@@ -313,22 +313,27 @@ internal class CollectionEditQueue(private val database: CollectionSnapshotDatab
 
     suspend fun freeze(source: Source): Edit? {
         var frozen: Edit? = null
-        write {
-            if (source() != source) {
-                frozen = unconfirmed(source)?.edit
-                return@write
+        var changed = false
+        withContext(Dispatchers.IO) {
+            database.writableDatabase.writeTransaction {
+                if (source() != source) {
+                    frozen = unconfirmed(source)?.edit
+                    return@writeTransaction
+                }
+                val item = lookup("deliver = 1") ?: return@writeTransaction
+                require(item.edit.source == source)
+                if (!item.sent) {
+                    changed = true
+                    update(
+                        "collection_edit",
+                        ContentValues().apply { put("payload", Json.encodeToString(item.copy(sent = true))) },
+                        "id = ?",
+                        arrayOf(item.edit.operationId.toString())
+                    )
+                }
+                frozen = item.edit
             }
-            val item = lookup("deliver = 1") ?: return@write
-            require(item.edit.source == source)
-            if (!item.sent) {
-                update(
-                    "collection_edit",
-                    ContentValues().apply { put("payload", Json.encodeToString(item.copy(sent = true))) },
-                    "id = ?",
-                    arrayOf(item.edit.operationId.toString())
-                )
-            }
-            frozen = item.edit
+            if (changed) database.changes.update { it + 1 }
         }
         return frozen
     }

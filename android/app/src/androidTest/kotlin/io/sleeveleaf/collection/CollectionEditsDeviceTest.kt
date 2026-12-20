@@ -13,6 +13,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -91,6 +92,34 @@ class CollectionEditsDeviceTest {
             Paired(UUID.randomUUID(), "b".repeat(64), origin)
         )
         return client.sync(pairing, repository)
+    }
+
+    @Test fun unchangedSyncReusesSearchAndSummaryButLocalChangesRefreshBoth() = runBlocking {
+        desktop.publish(cards)
+        sync()
+        val search = repository.navigation.first()
+        val summary = repository.galleryOptions.first()
+        assertTrue(!sync().changed)
+        assertSame(search, repository.navigation.first())
+        assertSame(summary, repository.galleryOptions.first())
+        repository.enqueue(edit(Change.Add(ManualCard("New Kite", "de", Finish.FOIL, 2))))
+        assertTrue(repository.navigation.first().any { it.title == "New Kite" })
+        assertEquals(summary.copies + 2, repository.galleryOptions.first().copies)
+    }
+
+    @Test fun upgradingSearchRestoresLocalizedNamesAndUnsentCards() = runBlocking {
+        desktop.publish(cards)
+        sync()
+        repository.enqueue(edit(Change.Add(ManualCard("New Kite", "de", Finish.FOIL, 2))))
+        db.writableDatabase.apply {
+            execSQL("UPDATE collection_position SET navigation = NULL")
+            version = 10
+        }
+        reopen()
+        val search = repository.navigation.first()
+        assertTrue(search.any { it.title == "New Kite" })
+        assertTrue(search.any { it.title == foil.printedName && normalized(foil.name) in it.names })
+        assertEquals(1, repository.pending.first().size)
     }
 
     @Test fun manualCopiesJoinAnOwnedTileButCanBeEditedAndCancelledSeparately() = runBlocking {

@@ -13,6 +13,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
@@ -28,9 +29,10 @@ internal const val ACTIVE_SLOT = "(SELECT slot FROM confirmed_snapshot WHERE sin
 
 /** Reuse one database helper for the app's confirmed collection. */
 internal class CollectionSnapshotDatabase(context: Context, name: String = "confirmed-collection.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 10) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 11) {
     val installs = Mutex()
     val changes = MutableStateFlow(0L)
+    val syncTimes = MutableStateFlow(0L)
 
     companion object {
         private var shared: CollectionSnapshotDatabase? = null
@@ -76,15 +78,13 @@ internal class CollectionSnapshotDatabase(context: Context, name: String = "conf
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..9 && newVersion == 10) {
+        check(oldVersion in 1..10 && newVersion == 11) {
             "Unsupported collection database upgrade: $oldVersion to $newVersion"
         }
         db.addGalleryColumns()
         db.createLibrary()
-        if (oldVersion < 7) {
-            db.rebuildGalleryIndex()
-            db.createEditQueue()
-        }
+        db.rebuildGalleryIndex()
+        if (oldVersion < 7) db.createEditQueue()
         db.rebuildEditOverlay()
     }
 }
@@ -153,7 +153,8 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
 
     override suspend fun recordReply(source: Source, reply: EditReply) = queue.record(source, reply)
 
-    override val confirmed: Flow<ConfirmedSnapshot?> = read { db ->
+    private val statusChanges = database.changes.combine(database.syncTimes) { _, _ -> Unit }
+    override val confirmed: Flow<ConfirmedSnapshot?> = read(statusChanges) { db ->
         db.rawQuery(
             "SELECT collection_id, generation, snapshot_id, synced_at FROM confirmed_snapshot",
             null
@@ -188,11 +189,11 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
 
     override val navigation = database.changes.cachedRead {
         val db = database.readableDatabase
-        db.rawQuery("SELECT payload FROM visible_position ORDER BY display_key, language, finish", null).use { cursor ->
+        val sql = "SELECT navigation FROM visible_position ORDER BY display_key, language, finish"
+        db.rawQuery(sql, null).use { cursor ->
             buildMap<Variant, NavCard> {
                 while (cursor.moveToNext()) {
-                    val p = Json.decodeFromString<Position>(cursor.getString(0))
-                    val card = NavCard(p)
+                    val card = Json.decodeFromString<NavCard>(cursor.getString(0))
                     val first = putIfAbsent(card.variant, card)
                     if (first != null) {
                         put(card.variant, first.copy(names = (first.names + card.names).distinct()))
@@ -381,6 +382,7 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         database.installs.withLock {
             val timestamp = ContentValues().apply { put("synced_at", System.currentTimeMillis()) }
             var updated = false
+            var settling = false
             database.writableDatabase.writeTransaction {
                 updated = update(
                     "confirmed_snapshot",
@@ -388,14 +390,22 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
                     "singleton = 1 AND collection_id = ? AND generation = ? AND snapshot_id = ?",
                     arrayOf(source.collectionId.toString(), source.generation.toString(), snapshotId)
                 ) == 1
-                if (updated) reconcile(source)
+                // An unchanged manifest can still settle receipts from an interrupted sync.
+                if (updated && activeEdits().any { it.awaitingSnapshot }) {
+                    reconcile(source)
+                    settling = true
+                }
             }
-            if (updated) database.changes.update { it + 1 }
+            if (settling) {
+                database.changes.update { it + 1 }
+            } else if (updated) {
+                database.syncTimes.update { it + 1 }
+            }
             updated
         }
     }
 
-    private fun <T> read(query: (SQLiteDatabase) -> T): Flow<T> = database.changes.map {
+    private fun <T> read(changes: Flow<*> = database.changes, query: (SQLiteDatabase) -> T): Flow<T> = changes.map {
         withContext(Dispatchers.IO) { query(database.readableDatabase) }
     }.distinctUntilChanged()
 }
@@ -456,7 +466,8 @@ private fun SQLiteDatabase.addGalleryColumns() {
         "quantity INTEGER",
         "facets TEXT",
         "unit_cents INTEGER",
-        "deck_ids TEXT"
+        "deck_ids TEXT",
+        "navigation TEXT"
     )) {
         if (column.substringBefore(' ') !in columns) execSQL("ALTER TABLE collection_position ADD COLUMN $column")
     }
@@ -519,6 +530,7 @@ private fun Position.indexValues() = ContentValues().apply {
         else -> 0
     }
     put("display_key", "$priority${key.printingId}")
+    put("navigation", Json.encodeToString(NavCard(this@indexValues)))
     put("sort_name", (printedName ?: name).lowercase())
     put("search_text", searchText())
     put("sort_number", collectorNumber?.collectorSortKey())
