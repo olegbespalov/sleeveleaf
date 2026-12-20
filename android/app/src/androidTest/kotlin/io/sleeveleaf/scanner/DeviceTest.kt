@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.os.Build
+import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -99,6 +100,19 @@ class DeviceTest {
         }
     }
 
+    @Test fun largeCaptureCombinesRotationAndDownsampling() {
+        val raw = Bitmap.createBitmap(3072, 2048, Bitmap.Config.ARGB_8888)
+        val image = boundedCapture(raw, 90)
+        try {
+            assertTrue(raw.isRecycled)
+            assertEquals(2048, image.height)
+            assertTrue(image.width in 1365..1366)
+            assertTrue(boundedCapture(image, 0) === image)
+        } finally {
+            image.recycle()
+        }
+    }
+
     @Test fun bundledOcrReadsTheCollectorNumberOnDevice() {
         val bitmap = Bitmap.createBitmap(700, 980, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -112,8 +126,15 @@ class DeviceTest {
         canvas.drawText("0047a/260  DEM JP", 50f, 930f, ink)
         val card = Card("ja-47a", "47a", "Paper Lantern", "紙のランタン", "ja", listOf("nonfoil"))
         try {
-            val recognized = Ocr(context).read(bitmap, SetIndex("demo", "Paper Garden", listOf(card)), "ja")
-            assertEquals(listOf(card), recognized)
+            val index = SetIndex("demo", "Paper Garden", listOf(card))
+            Ocr(context).use { reader ->
+                val timings = listOf("ja", "ja", "ja", "de", "ja").map { language ->
+                    val start = System.nanoTime()
+                    assertEquals(listOf(card), reader.read(bitmap, index, language))
+                    (System.nanoTime() - start) / 1_000_000
+                }
+                Log.i("SleeveleafPerf", "OCR milliseconds (first, warm, warm, German, English) $timings")
+            }
         } finally {
             bitmap.recycle()
         }
@@ -135,7 +156,9 @@ class DeviceTest {
                 val localTitle = if (language == "de") "Lufteinsatzeinheit" else null
                 val card = Card("ref-1", "1", "Air Response Unit", localTitle, language, listOf("nonfoil"))
                 try {
-                    val hits = Ocr(context).read(bitmap, SetIndex("dft", "Aetherdrift", listOf(card)), language)
+                    val hits = Ocr(context).use {
+                        it.read(bitmap, SetIndex("dft", "Aetherdrift", listOf(card)), language)
+                    }
                     assertEquals(listOf(card), hits)
                 } finally {
                     bitmap.recycle()

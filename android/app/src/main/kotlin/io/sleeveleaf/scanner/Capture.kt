@@ -2,9 +2,14 @@ package io.sleeveleaf.scanner
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import androidx.camera.core.ImageProxy
-import androidx.core.graphics.scale
+import androidx.core.graphics.createBitmap
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.RGBLuminanceSource
@@ -37,16 +42,22 @@ internal fun <Frame : AutoCloseable, Image> CoroutineScope.processCapture(
     deliver(result)
 }
 
-internal fun ImageProxy.uprightBitmap(): Bitmap {
-    val source = toBitmap()
-    if (imageInfo.rotationDegrees == 0) return source
+internal fun ImageProxy.uprightBitmap(): Bitmap = boundedCapture(toBitmap(), imageInfo.rotationDegrees)
+
+// Some cameras only offer a larger size. Rotate and downsample in the same allocation.
+internal fun boundedCapture(source: Bitmap, rotation: Int): Bitmap {
+    val scale = minOf(1f, 2048f / maxOf(source.width, source.height))
+    if (rotation == 0 && scale == 1f) return source
     val rotated = Bitmap.createBitmap(
         source,
         0,
         0,
         source.width,
         source.height,
-        Matrix().apply { postRotate(imageInfo.rotationDegrees.toFloat()) },
+        Matrix().apply {
+            postScale(scale, scale)
+            postRotate(rotation.toFloat())
+        },
         true
     )
     if (rotated !== source) source.recycle()
@@ -62,11 +73,21 @@ internal fun readPairing(bitmap: Bitmap): String {
     return MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(raw))).text
 }
 
-internal class Ocr(private val context: Context) {
-    fun read(bitmap: Bitmap, index: SetIndex, language: String): List<Card> {
+internal class Ocr(private val context: Context) : AutoCloseable {
+    private var active: TessBaseAPI? = null
+    private var model: String? = null
+
+    override fun close() {
+        active?.recycle()
+        active = null
+        model = null
+    }
+
+    private fun engine(selected: String): TessBaseAPI {
+        if (selected == model) return checkNotNull(active)
+        close()
         val models = File(context.noBackupFilesDir, "ocr")
         val dir = File(models, "tessdata").apply { mkdirs() }
-        val selected = if (language == "de") "deu" else "eng"
         val target = File(dir, "$selected.traineddata")
         if (!target.exists()) {
             val partial = File(dir, "$selected.partial")
@@ -78,6 +99,17 @@ internal class Ocr(private val context: Context) {
         val engine = TessBaseAPI()
         try {
             check(engine.init(models.absolutePath, selected))
+            model = selected
+            active = engine
+            return engine
+        } finally {
+            if (active == null) engine.recycle()
+        }
+    }
+
+    fun read(bitmap: Bitmap, index: SetIndex, language: String): List<Card> {
+        val engine = engine(if (language == "de") "deu" else "eng")
+        try {
             val singleLine = TessBaseAPI.PageSegMode.PSM_SINGLE_LINE
             val sparse = TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
             val readsTitle = language == "en" || language == "de"
@@ -98,8 +130,9 @@ internal class Ocr(private val context: Context) {
             val looseFooter = cropRead(engine, bitmap, 0f, .73f, 1f, 1f, sparse)
             val looseTitle = if (readsTitle) cropRead(engine, bitmap, 0f, .02f, 1f, .34f, sparse) else ""
             return Matcher.recognized(index, looseFooter, looseTitle, language)
-        } finally {
-            engine.recycle()
+        } catch (error: Exception) {
+            close()
+            throw error
         }
     }
 
@@ -118,25 +151,32 @@ internal class Ocr(private val context: Context) {
         val y = (source.height * top).toInt()
         val w = ((right - left) * source.width).toInt().coerceIn(1, source.width - x)
         val h = ((bottom - top) * source.height).toInt().coerceIn(1, source.height - y)
-        val slice = Bitmap.createBitmap(source, x, y, w, h)
-        val scaled = if (scale == 1) slice else slice.scale(w * scale, h * scale)
-        val image = if (invert) {
-            val pixels = IntArray(scaled.width * scaled.height)
-            scaled.getPixels(pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height)
-            for (i in pixels.indices) pixels[i] = pixels[i] xor 0x00ffffff
-            Bitmap.createBitmap(pixels, scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
-        } else {
-            scaled
-        }
+        // A single destination replaces the crop, scaled bitmap and full-sized pixel array.
+        val image = createBitmap(w * scale, h * scale)
         try {
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+            if (invert) paint.colorFilter = negative
+            Canvas(image).drawBitmap(
+                source,
+                Rect(x, y, x + w, y + h),
+                RectF(0f, 0f, image.width.toFloat(), image.height.toFloat()),
+                paint
+            )
             api.setPageSegMode(mode)
             api.setImage(image)
             return api.getUTF8Text().orEmpty()
         } finally {
             api.clear()
-            if (image !== scaled) image.recycle()
-            if (scaled !== slice) scaled.recycle()
-            if (slice !== source) slice.recycle()
+            image.recycle()
         }
     }
+
+    private val negative = ColorMatrixColorFilter(
+        floatArrayOf(
+            -1f, 0f, 0f, 0f, 255f,
+            0f, -1f, 0f, 0f, 255f,
+            0f, 0f, -1f, 0f, 255f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    )
 }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.util.Size
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,6 +17,8 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
@@ -206,6 +209,7 @@ internal enum class Shoot { Card, Pair, CollectionPair }
 
 @Composable
 private fun ScannerApp(model: ScannerModel, repository: CollectionRepository, onUiLanguage: (UiLanguage) -> Unit) {
+    DisposableEffect(model) { onDispose { model.endSession() } }
     val s by model.screen.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var camera by rememberSaveable { mutableStateOf<Shoot?>(null) }
@@ -540,7 +544,13 @@ internal fun CameraScreen(mode: Shoot, onClose: () -> Unit, onError: (Int) -> Un
     val life = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val executor = remember(context) { ContextCompat.getMainExecutor(context) }
-    val useCase = remember { ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build() }
+    val useCase = remember {
+        val size = ResolutionStrategy(Size(2048, 1536), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
+        ImageCapture.Builder()
+            .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(size).build())
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .build()
+    }
     var ready by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val view = remember(context) { PreviewView(context).also { it.scaleType = PreviewView.ScaleType.FIT_CENTER } }

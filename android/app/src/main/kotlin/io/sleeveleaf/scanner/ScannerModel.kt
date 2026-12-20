@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -25,7 +26,20 @@ internal data class Review(val candidates: List<Card>, val photo: Bitmap? = null
 
 internal class ScannerModel(app: Application) : AndroidViewModel(app) {
     private val file = DraftFile(File(app.noBackupFilesDir, "scanner-draft.json"))
-    private val ocr = Ocr(app)
+    private var ocr: Ocr? = null
+    private var scanJob: Job? = null
+
+    // ScannerScreen.busy serializes reads. Never recycle native state under a running scan.
+    fun endSession() {
+        val previous = ocr ?: return
+        ocr = null
+        val job = scanJob
+        scanJob = null
+        if (job == null) previous.close() else job.invokeOnCompletion { previous.close() }
+    }
+
+    override fun onCleared() = endSession()
+
     private var pairing: Pairing? = null
     private val mutable = MutableStateFlow(ScannerScreen())
     val screen = mutable.asStateFlow()
@@ -110,9 +124,10 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
             return
         }
         mutable.value = s.copy(busy = true, notice = null)
-        viewModelScope.launch {
+        val reader = ocr ?: Ocr(getApplication()).also { ocr = it }
+        scanJob = viewModelScope.launch {
             val hits = withContext(Dispatchers.Default) {
-                runCatching { ocr.read(photo, index, s.draft.preferredLanguage) }
+                runCatching { reader.read(photo, index, s.draft.preferredLanguage) }
             }
                 .getOrDefault(emptyList())
             mutable.value = mutable.value.copy(

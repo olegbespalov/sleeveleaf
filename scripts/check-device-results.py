@@ -20,7 +20,9 @@ def check(directory):
     if missing := required - suites:
         raise SystemExit(f"Missing Android coverage: {sorted(missing)}")
     print(f"{passed} device tests passed across {len(suites)} suites")
-    for log in directory.glob("*/logcat-*largeOfflineCollections*.txt"):
+    logs = list(directory.glob("*/logcat-*largeOfflineCollections*.txt"))
+    logs.extend(directory.glob("*/logcat-*bundledOcrReads*.txt"))
+    for log in logs:
         for line in log.read_text(errors="replace").splitlines():
             if "SleeveleafPerf:" in line:
                 print(line.split("SleeveleafPerf:", 1)[1].strip())

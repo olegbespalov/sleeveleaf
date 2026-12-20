@@ -81,8 +81,10 @@ cargo test --locked public_scryfall_usd_smoke -- --ignored --nocapture
 ```
 
 CI runs the offline instrumentation suite on disposable API 26 and 36
-emulators. It checks the test reports and prints cold and repeated read
-times for 5,000 and 25,000 synthetic positions. Durations are diagnostic
+emulators. It checks the test reports and prints gallery, search and summary
+timings for 5,000 and 25,000 synthetic positions. The OCR run measures
+a first read, repeated reads and model switches on a synthetic card.
+Durations are diagnostic
 because runner speeds vary. A failed job retains its test reports for seven days.
 
 On a running Android emulator, run the same suite with `cd android && ./gradlew connectedDebugAndroidTest`. The external
