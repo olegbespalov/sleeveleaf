@@ -123,12 +123,15 @@ class CollectionLanDeviceTest {
                 assertEquals(saved.grant.deviceId, peer.grant.deviceId)
                 CollectionSnapshotDatabase(context, database).use { db ->
                     val repo = SqliteCollectionRepository(db)
-                    client.sync(peer, repo)
+                    val updated = client.sync(peer, repo)
+                    assertTrue(updated.previewChanges)
                     val foil = repo.gallery(GalleryQuery(search = "Binder B"), 0, 10)
                         .first().single().positions.single()
                     assertEquals(2, foil.quantity)
                     assertTrue(repo.pending.first().isEmpty())
-                    cache.refresh(peer, client.transport(peer), source, repo.previewIds())
+                    repeat(2) {
+                        cache.refresh(peer, client.transport(peer), source, repo.previewIds(), updated.previewChanges)
+                    }
                     assertNotNull(cache.observe(source, foil.key.printingId).first())
                     repo.enqueue(Edit(source, UUID.randomUUID(), foil.changeTo(0)))
                     cache.clear()

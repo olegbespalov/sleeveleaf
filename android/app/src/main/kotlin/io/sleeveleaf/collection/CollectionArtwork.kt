@@ -60,6 +60,18 @@ private data class PreviewQuery(val source: Source, val ids: List<String>)
 @Serializable
 internal data class PreviewIndex(val source: Source, val hashes: Map<String, String>)
 
+@Serializable
+internal data class PreviewCheck(val source: Source, val base: String)
+
+@Serializable
+internal data class PreviewChanges(val source: Source, val version: String, val changes: Map<String, String?>?)
+
+internal fun previewVersion(hashes: Map<String, String>): String {
+    val sha = MessageDigest.getInstance("SHA-256")
+    for ((id, hash) in hashes.toSortedMap()) sha.update("$id:$hash\n".encodeToByteArray())
+    return sha.digest().toHexString()
+}
+
 private fun ByteArray.sha256() = MessageDigest.getInstance("SHA-256").digest(this).toHexString()
 
 private fun File.replace(bytes: ByteArray) {
@@ -86,6 +98,7 @@ internal class CollectionArtwork(private val root: File, private val budget: Lon
     private fun File.stamp() = Stamp(length(), lastModified())
     private val verified = ConcurrentHashMap<String, Stamp>()
     private val writes = Mutex()
+    private var remote: PreviewIndex? = null
     private val changes = MutableStateFlow(0L)
 
     // Count each shared JPEG once, plus its per-printing links. Limit rescans during large syncs.
@@ -194,25 +207,72 @@ internal class CollectionArtwork(private val root: File, private val budget: Lon
         writes.withLock {
             if (root.exists() && !root.deleteRecursively()) throw IOException("Preview cache")
             verified.clear()
+            remote = null
             changes.update { it + 1 }
         }
+    }
+
+    private suspend fun changedIndex(
+        transport: CollectionTransport,
+        token: String,
+        source: Source,
+        owned: Set<String>
+    ): PreviewIndex? {
+        // Keep the last complete remote index even when some JPEGs were evicted.
+        // On restart the surviving links can also identify an unchanged version.
+        val known = writes.withLock { remote?.takeIf { it.source == source }?.hashes } ?: buildMap {
+            for (id in owned) {
+                currentCoroutineContext().ensureActive()
+                lookup(source, id)?.let { put(id, it) }
+            }
+        }
+        val check = PreviewCheck(source, previewVersion(known))
+        val response = transport.request(
+            "/collection/v1/previews/changes",
+            token,
+            Json.encodeToString(Message(Protocol.V1, check)),
+            readTimeoutMillis = 60_000,
+            responseLimit = MAX_CHUNK_BYTES
+        ).decode<PreviewChanges>(PairingProblem.REVOKED)
+        require(response.source == source)
+        val delta = response.changes ?: return null
+        require(delta.size <= 4096)
+        val next = known.toMutableMap()
+        for ((id, hash) in delta) {
+            require(safeId.matches(id))
+            if (hash == null) {
+                next.remove(id)
+            } else {
+                require(digest.matches(hash))
+                next[id] = hash
+            }
+        }
+        if (next.keys.any { it !in owned } || previewVersion(next) != response.version) return null
+        return PreviewIndex(source, next)
     }
 
     suspend fun refresh(
         peer: SavedCollectionPairing,
         transport: CollectionTransport,
         source: Source,
-        printings: List<String>
+        printings: List<String>,
+        previewChanges: Boolean = false
     ) {
         require(peer.grant.source.collectionId == source.collectionId)
         val token = peer.grant.credential
         val owned = printings.filter(safeId::matches).toSet()
         var used = writes.withLock { trim(source, owned) }
+        if (owned.isEmpty()) {
+            writes.withLock { remote = null }
+            return
+        }
+        val updated = if (previewChanges) changedIndex(transport, token, source, owned) else null
+        val received = mutableMapOf<String, String>()
         var full = false
         var replaced = false
         for (ids in owned.chunked(40)) {
             currentCoroutineContext().ensureActive()
-            val index = transport.request(
+            val index = updated ?: transport.request(
                 "/collection/v1/previews",
                 token,
                 Json.encodeToString(Message(Protocol.V1, PreviewQuery(source, ids))),
@@ -221,7 +281,20 @@ internal class CollectionArtwork(private val root: File, private val budget: Lon
             require(index.source == source)
             for (id in ids) {
                 currentCoroutineContext().ensureActive()
-                val hash = index.hashes[id]?.takeIf(digest::matches) ?: continue
+                val hash = index.hashes[id]?.takeIf(digest::matches)
+                if (hash == null) {
+                    if (updated != null && link(source, id).exists()) {
+                        writes.withLock {
+                            currentCoroutineContext().ensureActive()
+                            if (link(source, id).delete()) {
+                                replaced = true
+                                changes.update { it + 1 }
+                            }
+                        }
+                    }
+                    continue
+                }
+                if (previewChanges && updated == null) received[id] = hash
                 try {
                     val previous = lookup(source, id)
                     val bytes = if (!reusable(hash)) {
@@ -263,7 +336,11 @@ internal class CollectionArtwork(private val root: File, private val budget: Lon
                 }
             }
         }
-        if (replaced) writes.withLock { trim(source, owned) }
+        writes.withLock {
+            currentCoroutineContext().ensureActive()
+            if (replaced) trim(source, owned)
+            remote = if (previewChanges) updated ?: PreviewIndex(source, received) else null
+        }
     }
 }
 

@@ -609,6 +609,74 @@ fn paper_garden(store: &mut Store, db: &Path) -> Result<crate::catalog::Entry> {
 }
 
 #[tokio::test]
+async fn preview_changes_include_only_new_changed_or_removed_owned_images() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("collection.sqlite3");
+    let mut store = Store::open(&db)?;
+    paper_garden(&mut store, &db)?;
+    let dir = db.with_extension("images").join("preview-360");
+    let (server, cert, _) = listen(&db, PAIRING_LIFETIME)?;
+    let client = client(&cert)?;
+    let paired = approve(&server, &client, "Phone").await?;
+    let url = format!("{}/collection/v1/previews/changes", server.endpoint);
+    let request = |base: &str| {
+        client
+            .post(&url)
+            .json(&Message::new(json!({"source":paired.source,"base":base})))
+    };
+    let empty = format!("{:x}", Sha256::digest([]));
+    assert_eq!(
+        request(&empty).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let get = async |base: &str| -> Result<previews::Changes> {
+        Ok(request(base)
+            .bearer_auth(&paired.credential)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Message<previews::Changes>>()
+            .await?
+            .body)
+    };
+    fs::copy(dir.join("de-47a.jpg"), dir.join("ja-47a.jpg"))?;
+    let first = get(&empty).await?;
+    let entries = first.changes.context("expected initial preview")?;
+    assert_eq!(entries.len(), 1);
+    let hash = entries["de-47a"].as_ref().context("missing preview")?;
+    assert_eq!(
+        first.version,
+        format!("{:x}", Sha256::digest(format!("de-47a:{hash}\n")))
+    );
+    assert_eq!(get(&first.version).await?.changes, Some(Default::default()));
+    fs::copy(dir.join("de-47a.jpg"), dir.join("en-47a.jpg"))?;
+    let second = get(&first.version).await?;
+    assert_eq!(
+        second.changes,
+        Some([("en-47a".into(), Some(hash.clone()))].into())
+    );
+    fs::remove_file(dir.join("de-47a.jpg"))?;
+    image::RgbImage::new(32, 32).save(dir.join("en-47a.jpg"))?;
+    let delta = get(&second.version)
+        .await?
+        .changes
+        .context("expected delta")?;
+    assert_eq!(delta["de-47a"], None);
+    assert_ne!(delta["en-47a"].as_ref(), Some(hash));
+    assert!(get(&"a".repeat(64)).await?.changes.is_none());
+    revoke(&store, paired.device_id)?;
+    assert_eq!(
+        request(&empty)
+            .bearer_auth(&paired.credential)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn previews_require_current_ownership_the_right_digest_and_a_valid_grant() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db = temp.path().join("collection.sqlite3");

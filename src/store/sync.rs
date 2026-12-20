@@ -109,6 +109,15 @@ impl Store {
         })
     }
 
+    pub(crate) fn preview_ids(&self) -> Result<Vec<String>> {
+        let mut query = self.0.prepare(
+            "SELECT DISTINCT printing_id FROM inventory ORDER BY printing_id LIMIT 250001",
+        )?;
+        Ok(query
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(crate) fn owns_printing(&self, id: &str) -> Result<bool> {
         Ok(self
             .0

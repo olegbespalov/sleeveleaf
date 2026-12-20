@@ -92,6 +92,7 @@ struct Shared {
     cache: PathBuf,
     attempt: Mutex<Option<Attempt>>,
     snapshots: Mutex<VecDeque<(Instant, PreparedSnapshot)>>,
+    preview_versions: Mutex<VecDeque<previews::Version>>,
     pairing_lifetime: Duration,
     ip: Ipv4Addr,
 }
@@ -194,11 +195,13 @@ impl Server {
             cache,
             attempt: Mutex::new(None),
             snapshots: Mutex::new(VecDeque::new()),
+            preview_versions: Mutex::new(VecDeque::new()),
             pairing_lifetime,
             ip,
         });
         let app = Router::new()
             .route("/collection/v1/previews", post(previews::index))
+            .route("/collection/v1/previews/changes", post(previews::changes))
             .route("/collection/v1/previews/{id}/{hash}", get(previews::image))
             .route(PAIR_PATH, post(pair))
             .route(SOURCE_PATH, get(source))
@@ -492,7 +495,14 @@ async fn source(
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
     let source = authorized_read(shared, &headers, |_, source| Ok(source)).await?;
-    Ok(([("Sleeveleaf-Edits", "1")], Json(Message::new(source))).into_response())
+    Ok((
+        [
+            ("Sleeveleaf-Edits", "1"),
+            ("Sleeveleaf-Preview-Changes", "1"),
+        ],
+        Json(Message::new(source)),
+    )
+        .into_response())
 }
 
 async fn manifest(

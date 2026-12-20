@@ -103,3 +103,101 @@ pub(super) async fn image(
     .ok_or(StatusCode::NOT_FOUND)?;
     Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes))
 }
+
+// Retain only two complete versions. The existing bounded ID requests are the
+// fallback for large first syncs, evicted versions and older peers.
+pub(super) struct Version {
+    source: Source,
+    revision: String,
+    hashes: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Check {
+    source: Source,
+    base: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Changes {
+    pub source: Source,
+    pub version: String,
+    pub changes: Option<BTreeMap<String, Option<String>>>,
+}
+
+pub(super) async fn changes(
+    State(shared): State<Arc<Shared>>,
+    headers: HeaderMap,
+    request: Result<Json<Envelope>, JsonRejection>,
+) -> Result<Json<Message<Changes>>, StatusCode> {
+    let check: Check = decode(request)?;
+    if check.base.len() != 64 || !check.base.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let state = shared.clone();
+    let result = authorized_read(shared, &headers, move |store, source| {
+        if check.source != source {
+            return Ok(None);
+        }
+        let ids = store.preview_ids()?;
+        anyhow::ensure!(ids.len() <= 250_000, "preview index too large");
+        let mut hashes = BTreeMap::new();
+        let mut digest = Sha256::new();
+        for id in ids {
+            if let Some((hash, _)) = read(&state.cache, &id) {
+                digest.update(format!("{id}:{hash}\n"));
+                hashes.insert(id, hash);
+            }
+        }
+        let revision = format!("{digest:x}", digest = digest.finalize());
+        let mut versions = state
+            .preview_versions
+            .lock()
+            .map_err(|_| anyhow::anyhow!("preview cache unavailable"))?;
+        let delta = if revision == check.base {
+            Some(BTreeMap::new())
+        } else {
+            let previous = versions
+                .iter()
+                .find(|v| v.source == source && v.revision == check.base);
+            let empty = BTreeMap::new();
+            let base = previous
+                .map(|v| &v.hashes)
+                .or_else(|| (check.base == format!("{:x}", Sha256::digest([]))).then_some(&empty));
+            base.and_then(|base| {
+                let updates = hashes
+                    .iter()
+                    .filter(|(id, hash)| base.get(*id) != Some(*hash))
+                    .map(|(id, hash)| (id.clone(), Some(hash.clone())));
+                let removed = base
+                    .keys()
+                    .filter(|id| !hashes.contains_key(*id))
+                    .map(|id| (id.clone(), None));
+                let items: BTreeMap<_, _> = updates.chain(removed).take(4097).collect();
+                (items.len() <= 4096).then_some(items)
+            })
+        };
+        if !versions
+            .iter()
+            .any(|v| v.source == source && v.revision == revision)
+        {
+            if versions.len() >= 2 {
+                versions.pop_front();
+            }
+            versions.push_back(Version {
+                source: source.clone(),
+                revision: revision.clone(),
+                hashes,
+            });
+        }
+        Ok(Some(Changes {
+            source,
+            version: revision,
+            changes: delta,
+        }))
+    })
+    .await?
+    .ok_or(StatusCode::GONE)?;
+    Ok(Json(Message::new(result)))
+}

@@ -209,7 +209,19 @@ inventory. A failed transfer leaves all three views on the previous version.
 
 ### Optional offline previews
 
-The phone posts `{"source": …, "ids": […]}` inside the v1 envelope.
+A desktop advertising `Sleeveleaf-Preview-Changes: 1` on the source response
+accepts `POST /collection/v1/previews/changes` with `source` and `base` in
+the v1 envelope. The version is the lowercase SHA-256 of the UTF-8 lines
+`id:hash\n` for available owned previews in ascending ASCII ID order.
+The response contains `source`, `version` and `changes`. Each changed ID maps
+to its new digest or null for removal. An empty map means no change.
+The desktop keeps two versions in memory. An unknown base or more than
+4,096 changes returns a null map and the phone requests the index in pages.
+The empty index is always a known base. Image availability is independent
+of inventory revisions. The phone still checks local files and repairs
+missing or corrupt JPEGs when the version matches.
+
+For older peers or a full refresh the phone posts `{"source": …, "ids": […]}` inside the v1 envelope.
 The server accepts up to 64 IDs within the 4096-byte control request limit.
 Android sends 40 at a time. The reply body contains `source` and `hashes`,
 a map from owned printing IDs to lowercase SHA-256 digests of the JPEG bytes.

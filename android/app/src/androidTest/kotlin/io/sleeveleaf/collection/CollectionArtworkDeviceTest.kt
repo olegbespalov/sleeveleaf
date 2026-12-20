@@ -49,6 +49,72 @@ class CollectionArtworkDeviceTest {
         return data.toByteArray()
     }
 
+    @Test fun versionCheckSkipsUnchangedPagesButStillRepairsFilesAndAppliesDeltas() = runBlocking {
+        val images = mapOf("a" to jpeg(Color.GREEN), "b" to jpeg(Color.BLUE))
+        val data = Previews(source, images)
+        val cache = CollectionArtwork(root)
+        val ids = images.keys + List(24_998) { "printing-$it" }
+        var checks = 0
+        var remote = data.hashes.filterKeys { it == "a" }
+        var delta: Map<String, String?>? = remote
+        val transport = object : CollectionTransport by data {
+            override fun request(
+                path: String,
+                credential: String?,
+                data: String?,
+                readTimeoutMillis: Int,
+                responseLimit: Int
+            ): CollectionReply {
+                assertEquals("/collection/v1/previews/changes", path)
+                val check = Json.decodeFromString<Message<PreviewCheck>>(checkNotNull(data)).body
+                assertEquals(source, check.source)
+                if (checks == 1) assertEquals(previewVersion(remote), check.base)
+                checks++
+                val changes = PreviewChanges(source, previewVersion(remote), delta)
+                return CollectionReply(200, Json.encodeToString(Message(Protocol.V1, changes)))
+            }
+        }
+        suspend fun refresh() = cache.refresh(peer, transport, source, ids.toList(), previewChanges = true)
+        refresh()
+        delta = emptyMap()
+        refresh()
+        assertEquals(2, checks)
+        assertEquals(listOf("a"), data.requests)
+        root.listFiles().orEmpty().single { it.extension == "jpg" }.writeBytes(byteArrayOf(1))
+        refresh()
+        assertEquals(listOf("a", "a"), data.requests)
+        remote = data.hashes.filterKeys { it == "b" }
+        delta = mapOf("a" to null, "b" to remote.getValue("b"))
+        refresh()
+        assertNull(cache.observe(source, "a").first())
+        assertNotNull(cache.observe(source, "b").first())
+        assertEquals(listOf("a", "a", "b"), data.requests)
+    }
+
+    @Test fun unknownVersionFallsBackToTheBoundedIndex() = runBlocking {
+        val data = Previews(source, mapOf("a" to jpeg(Color.RED)))
+        val cache = CollectionArtwork(root)
+        val transport = object : CollectionTransport by data {
+            override fun request(
+                path: String,
+                credential: String?,
+                data: String?,
+                readTimeoutMillis: Int,
+                responseLimit: Int
+            ): CollectionReply {
+                if (path.endsWith("/changes")) {
+                    val changes = PreviewChanges(source, "0".repeat(64), null)
+                    return CollectionReply(200, Json.encodeToString(Message(Protocol.V1, changes)))
+                }
+                return fallback.request(path, credential, data, readTimeoutMillis, responseLimit)
+            }
+
+            private val fallback = data
+        }
+        cache.refresh(peer, transport, source, listOf("a"), previewChanges = true)
+        assertNotNull(cache.observe(source, "a").first())
+    }
+
     @Test fun resumeOnlyMissingContentAndReuseItAcrossPrintings() = runBlocking {
         val first = jpeg(Color.GREEN)
         val second = jpeg(Color.BLUE)
