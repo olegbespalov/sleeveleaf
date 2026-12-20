@@ -59,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -519,6 +520,7 @@ private fun ReviewScreen(s: ScannerScreen, review: Review, index: SetIndex, mode
 internal fun CameraScreen(mode: Shoot, onClose: () -> Unit, onError: (Int) -> Unit, onCapture: (Bitmap) -> Unit) {
     val context = LocalContext.current
     val life = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val executor = remember(context) { ContextCompat.getMainExecutor(context) }
     val useCase = remember { ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build() }
     var ready by remember { mutableStateOf(false) }
@@ -577,12 +579,8 @@ internal fun CameraScreen(mode: Shoot, onClose: () -> Unit, onError: (Int) -> Un
                     executor,
                     object : ImageCapture.OnImageCapturedCallback() {
                         override fun onCaptureSuccess(image: ImageProxy) {
-                            try {
-                                onCapture(image.uprightBitmap())
-                            } catch (_: Exception) {
+                            scope.processCapture(image, ImageProxy::uprightBitmap, onCapture) {
                                 onError(R.string.capture_failed)
-                            } finally {
-                                image.close()
                             }
                         }
                         override fun onError(exception: ImageCaptureException) {

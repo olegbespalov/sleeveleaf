@@ -11,6 +11,31 @@ import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.googlecode.tesseract.android.TessBaseAPI
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+// Enter use immediately, even when the screen closed before CameraX delivered
+// the frame. Only a live screen receives the decoded image or an error.
+internal fun <Frame : AutoCloseable, Image> CoroutineScope.processCapture(
+    frame: Frame,
+    decode: (Frame) -> Image,
+    deliver: (Image) -> Unit,
+    failed: () -> Unit
+) = launch(start = CoroutineStart.UNDISPATCHED) {
+    val result = try {
+        frame.use { withContext(Dispatchers.Default) { decode(it) } }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        failed()
+        return@launch
+    }
+    deliver(result)
+}
 
 internal fun ImageProxy.uprightBitmap(): Bitmap {
     val source = toBitmap()
