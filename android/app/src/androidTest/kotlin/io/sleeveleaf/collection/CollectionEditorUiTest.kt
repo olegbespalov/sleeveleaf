@@ -523,10 +523,19 @@ class CollectionEditorUiTest {
             val after = viewer.fetchSemanticsNode().size
             assertTrue(after.width >= windowWidth * 0.95f)
             assertTrue(after.width > before.width && after.height > before.height)
-            // Measure actual painted artwork, not just the width of the dialog.
-            val pixels = viewer.captureToImage().toPixelMap()
-            val painted = (0 until pixels.width).count { pixels[it, pixels.height / 2].red > 0.9f }
-            assertTrue(painted >= minOf(pixels.width, pixels.height * 180 / 252) * 0.98f)
+            // Compose cannot capture a dialog before API 28. Measure the painted card on the display.
+            val expectedWidth = minOf(after.width, after.height * 180 / 252)
+            compose.waitUntil(5_000) {
+                val screen = instrumentation.uiAutomation.takeScreenshot() ?: return@waitUntil false
+                try {
+                    val row = IntArray(screen.width)
+                    screen.getPixels(row, 0, row.size, 0, screen.height / 2, row.size, 1)
+                    row.count { android.graphics.Color.red(it) > 230 && android.graphics.Color.green(it) < 25 } >=
+                        expectedWidth * 0.98f
+                } finally {
+                    screen.recycle()
+                }
+            }
             compose.onNodeWithContentDescription(label(R.string.art_close)).performClick()
             compose.onNode(isDialog()).assertDoesNotExist()
             compose.onNode(thumbnail).assertExists()
