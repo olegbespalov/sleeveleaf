@@ -2,6 +2,7 @@ package io.sleeveleaf.scanner
 
 import android.util.AtomicFile
 import java.io.File
+import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
@@ -102,6 +103,32 @@ internal data class SavedDraft(
 
 internal class DraftFile(path: File) {
     private val file = AtomicFile(path)
+    private val catalogs = File(path.parentFile, "${path.name}.sets")
+    private var loaded: SetIndex? = null
+    private var digest: String? = null
+
+    private fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+
+    private fun loadIndex(obj: JSONObject): SetIndex? {
+        // Older drafts embed the index. Move it out on the next successful save.
+        if (!obj.has("catalog")) return obj.optJSONObject("index")?.let(SetIndex::read)
+        val key = obj.getString("catalog")
+        require(key.matches(Regex("[0-9a-f]{64}")))
+        val bytes = AtomicFile(File(catalogs, key)).readFully()
+        check(hash(bytes) == key)
+        return SetIndex.read(JSONObject(bytes.decodeToString())).also {
+            loaded = it
+            digest = key
+        }
+    }
+
+    private fun storeIndex(index: SetIndex): String {
+        if (loaded === index) return checkNotNull(digest)
+        val bytes = index.json().toString().encodeToByteArray()
+        val key = hash(bytes)
+        AtomicFile(File(catalogs, key)).replace(bytes)
+        return key
+    }
 
     fun read(): SavedDraft {
         val raw = try {
@@ -112,7 +139,7 @@ internal class DraftFile(path: File) {
         val obj = JSONObject(raw.toString(Charsets.UTF_8))
         val lines = obj.getJSONArray("lines")
         return SavedDraft(
-            obj.optJSONObject("index")?.let(SetIndex::read),
+            loadIndex(obj),
             (0 until lines.length()).map { DraftLine.read(lines.getJSONObject(it)) },
             obj.getString("id"),
             obj.getBoolean("pending"),
@@ -121,18 +148,31 @@ internal class DraftFile(path: File) {
     }
 
     fun write(data: SavedDraft) {
-        val bytes = JSONObject().put("index", data.index?.json() ?: JSONObject.NULL)
+        val key = data.index?.let(::storeIndex)
+        val bytes = JSONObject().put("catalog", key)
             .put("id", data.id).put("pending", data.pending)
             .put("preferredLanguage", data.preferredLanguage)
             .put("lines", JSONArray(data.lines.map(DraftLine::json))).toString().toByteArray(Charsets.UTF_8)
-        val out = file.startWrite()
+        file.replace(bytes)
+        // Publish the pointer before retiring old files. An interrupted switch
+        // leaves the previous draft and its entire catalog readable.
+        if (key != digest || data.index !== loaded) {
+            loaded = data.index
+            digest = key
+            catalogs.listFiles()?.filter { it.name != key }?.forEach { it.delete() }
+        }
+    }
+
+    private fun AtomicFile.replace(bytes: ByteArray) {
+        val out = startWrite()
         try {
             out.write(bytes)
-            file.finishWrite(out)
         } catch (e: Exception) {
-            file.failWrite(out)
+            failWrite(out)
             throw e
         }
+        finishWrite(out)
+        check(readFully().contentEquals(bytes))
     }
 }
 

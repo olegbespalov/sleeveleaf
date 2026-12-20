@@ -15,6 +15,8 @@ import java.io.File
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -105,6 +107,38 @@ class DeviceTest {
             }
         } finally {
             fixtures.forEach { (_, file) -> file.delete() }
+        }
+    }
+
+    @Test fun upgradingAnEmbeddedDraftKeepsTheReceiptAndReusesTheCatalog() {
+        val dir = File(context.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
+        val file = File(dir, "draft.json")
+        val card = Card("a", "1", "Kite", null, "en", listOf("foil"))
+        val index = SetIndex("abc", "Sky", listOf(card))
+        val row = DraftLine(card.id, "en", "foil", 2)
+        val draft = SavedDraft(index, listOf(row), pending = true)
+        try {
+            file.writeText(
+                JSONObject().put("index", index.json()).put("lines", JSONArray().put(row.json()))
+                    .put("id", draft.id).put("pending", true).put("preferredLanguage", "en").toString()
+            )
+            val store = DraftFile(file)
+            assertEquals(draft, store.read())
+            store.write(draft)
+            assertFalse(file.readText().contains(card.name))
+            val catalog = dir.walk().single { it.isFile && it != file }
+            assertTrue(catalog.setLastModified(1000000))
+            val reopened = DraftFile(file)
+            val retry = reopened.read()
+            assertEquals(draft, retry)
+            reopened.write(retry)
+            assertEquals(1000000L, catalog.lastModified())
+            val next = SavedDraft(index.copy(code = "xyz"))
+            reopened.write(next)
+            assertEquals(next, DraftFile(file).read())
+            assertFalse(catalog.exists())
+        } finally {
+            dir.deleteRecursively()
         }
     }
 
