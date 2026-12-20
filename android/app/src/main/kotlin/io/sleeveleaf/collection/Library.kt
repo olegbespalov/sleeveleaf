@@ -95,11 +95,18 @@ internal data class BatchCounts(
     ).mapValues { (_, entries) -> entries.filterValues { it > 0 } }
 }
 
-internal data class FaceSection(val name: String, val cost: String?, val face: Face?, val rules: List<Rule>)
+internal data class FaceSection(
+    val name: String,
+    val printedName: String?,
+    val cost: String?,
+    val face: Face?,
+    val rules: List<Rule>
+)
 
 // Empty rules may be absent from the source. Never zip the rules with the face list.
-internal fun CardDetails.sections(name: String): Pair<List<FaceSection>, List<Rule>> {
+internal fun CardDetails.sections(name: String, printedName: String? = null): Pair<List<FaceSection>, List<Rule>> {
     val names = name.split(" // ")
+    val printed = printedName?.split(" // ")?.takeIf { it.size == names.size && it.none(String::isBlank) }
     val ordered = faces.size == names.size && faces.all { it.name == null }
     val sections = names.mapIndexed { index, title ->
         val unique = names.count { it == title } == 1
@@ -110,7 +117,7 @@ internal fun CardDetails.sections(name: String): Pair<List<FaceSection>, List<Ru
         }
         val cost = costs.takeIf { it.size == names.size }?.get(index)?.takeIf { it.isNotBlank() }
         val matched = rules.filter { (names.size == 1 && it.heading == null) || (unique && it.heading == title) }
-        FaceSection(title, cost, face, matched)
+        FaceSection(title, printed?.get(index), cost, face, matched)
     }
     return sections to (rules - sections.flatMap { it.rules }.toSet())
 }

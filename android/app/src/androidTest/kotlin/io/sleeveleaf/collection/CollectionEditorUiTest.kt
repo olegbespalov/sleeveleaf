@@ -4,7 +4,9 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -125,6 +127,35 @@ class CollectionEditorUiTest {
             }
         }
         waitFor(label(R.string.quick_search))
+    }
+
+    @Test fun galleryAlignsEachSplitNameWithItsOwnCost() {
+        val card = runBlocking {
+            repository.gallery(GalleryQuery(language = "en", set = "grd"), 0, 1)
+                .first().single().positions.single()
+        }.copy(
+            name = "High // Low",
+            printedName = "Hoch // Tief",
+            details = CardDetails(costs = listOf("{1}{R}", "{U}"))
+        )
+        compose.runOnUiThread {
+            compose.activity.setContent {
+                MaterialTheme {
+                    Column { GalleryTitle(card, ImageBitmap.imageResource(R.drawable.card_symbols)) }
+                }
+            }
+        }
+        fun bounds(text: String) = compose.onNodeWithText(text, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val top = bounds("Hoch")
+        val bottom = bounds("Tief")
+        val red = bounds("{1}{R}")
+        val blue = bounds("{U}")
+        assertTrue(top.bottom <= bottom.top)
+        assertTrue(red.left >= top.right && red.center.y in top.top..top.bottom)
+        assertTrue(blue.left >= bottom.right && blue.center.y in bottom.top..bottom.bottom)
+        assertEquals(red.right, blue.right, 1f)
+        compose.onNodeWithText("Hoch // Tief").assertDoesNotExist()
     }
 
     @Test fun cardDetailsDrawSymbolsInFaceCostsAndRules() {

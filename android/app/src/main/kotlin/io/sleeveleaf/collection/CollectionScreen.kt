@@ -3,7 +3,9 @@ package io.sleeveleaf.collection
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,7 +36,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -147,6 +151,7 @@ internal fun GalleryScreen(
         deck != null -> R.string.deck_empty
         else -> R.string.collection_empty
     }
+    val symbols = ImageBitmap.imageResource(R.drawable.card_symbols)
     LazyColumn(
         modifier = Modifier.fillMaxSize().imePadding(),
         state = scroll,
@@ -183,10 +188,7 @@ internal fun GalleryScreen(
                             val position = row.positions.first()
                             CardPreview(model.artwork, source, position)
                             Column {
-                                Text(
-                                    position.printedName ?: position.name,
-                                    style = MaterialTheme.typography.titleMedium
-                                )
+                                GalleryTitle(position, symbols)
                                 printingLabel(position)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                                 Text(variantLabel(row))
                                 UnitPrice(position.details?.quote)
@@ -261,11 +263,11 @@ internal fun VariantDetails(
             Modifier.fillMaxSize().then(swipe).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            TextButton(onClick = close) {
-                Text(stringResource(if (trail.isEmpty()) label else R.string.back_library))
-            }
-            if (trail.isEmpty() && (previous != null || next != null)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = close) {
+                    Text(stringResource(if (trail.isEmpty()) label else R.string.back_library))
+                }
+                if (trail.isEmpty() && (previous != null || next != null)) {
                     TextButton(onClick = { previous?.let(step) }, enabled = previous != null) {
                         Text(stringResource(R.string.card_previous))
                     }
@@ -280,24 +282,36 @@ internal fun VariantDetails(
                 row == null -> Text(stringResource(R.string.collection_variant_missing))
                 else -> {
                     val first = row.positions.first()
-                    Text(
-                        first.printedName ?: first.name,
-                        modifier = Modifier.semantics { heading() },
-                        style = MaterialTheme.typography.headlineMedium
-                    )
-                    if (first.printedName != null && first.printedName != first.name) Text(first.name)
+                    val split = " // " in first.name
+                    if (!split) {
+                        Text(
+                            first.printedName ?: first.name,
+                            modifier = Modifier.semantics { heading() },
+                            style = MaterialTheme.typography.headlineMedium
+                        )
+                        if (first.printedName != null && first.printedName != first.name) Text(first.name)
+                    }
                     Text(variantLabel(row))
+                    if (split) PrintedDetails(first)
                     for (position in row.positions) {
                         ElevatedCard(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                CardPreview(model.artwork, source, position, large = true)
-                                if (position.referenceArt) Text(stringResource(R.string.art_reference))
-                                printingLabel(position)?.let { Text(it) }
-                                position.releaseYear?.let {
-                                    Text(stringResource(R.string.collection_year, it.toString()))
+                                if (split) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(Modifier.fillMaxWidth(0.4f)) {
+                                            CardPreview(model.artwork, source, position, large = true)
+                                        }
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            PrintingInfo(position)
+                                        }
+                                    }
+                                } else {
+                                    CardPreview(model.artwork, source, position, large = true)
+                                    PrintingInfo(position)
                                 }
-                                UnitPrice(position.details?.quote, showSource = true)
-                                position.location?.let { Text(stringResource(R.string.collection_location, it)) }
                                 if (row.positions.size > 1) {
                                     Text(position.key.printingId, style = MaterialTheme.typography.bodySmall)
                                     Text(stringResource(R.string.collection_copies, position.quantity))
@@ -309,12 +323,24 @@ internal fun VariantDetails(
                             }
                         }
                     }
-                    PrintedDetails(first)
+                    if (!split && first.details != null) PrintedDetails(first)
+                    ArtistCredits(first)
                     RelatedCards(repository, row) { trail = trail + it }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun PrintingInfo(position: Position) {
+    if (position.referenceArt) Text(stringResource(R.string.art_reference))
+    printingLabel(position)?.let { Text(it) }
+    position.releaseYear?.let {
+        Text(stringResource(R.string.collection_year, it.toString()))
+    }
+    UnitPrice(position.details?.quote, showSource = true)
+    position.location?.let { Text(stringResource(R.string.collection_location, it)) }
 }
 
 @Composable

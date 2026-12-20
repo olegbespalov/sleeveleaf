@@ -28,6 +28,23 @@ class LibraryTest {
         assertEquals(3, details.sections("West // West").second.size)
     }
 
+    @Test fun splitCardUsesPrintedTitlesButMatchesRulesAndTypesByEnglishName() {
+        val details = CardDetails(
+            faces = listOf(Face("Sea", "Land"), Face("Air", "Instant")),
+            costs = listOf("{1}{U}", ""),
+            rules = listOf(Rule("Sail.", "Sea"), Rule("Shared."))
+        )
+        val (sections, shared) = details.sections("Air // Sea", "Luft // Meer")
+        assertEquals(listOf("Luft", "Meer"), sections.map { it.printedName })
+        assertEquals(listOf("Instant", "Land"), sections.map { it.face?.line })
+        assertEquals(listOf("{1}{U}", null), sections.map { it.cost })
+        assertTrue(sections.first().rules.isEmpty())
+        assertEquals("Sail.", sections.last().rules.single().text)
+        assertEquals("Shared.", shared.single().text)
+        val incomplete = details.copy(costs = listOf("{U}")).sections("Air // Sea", "Luft").first
+        assertTrue(incomplete.all { it.printedName == null && it.cost == null })
+    }
+
     @Test fun inlineSymbolsPreserveUnknownAndMalformedText() {
         val source = "{1}{R} {T}: Pay {W/B}{2/G}{U/P} or {X}.\n{?} {{B}} {W/W} {} {E} {unclosed {G}"
         val codes = cardSymbols(source).map { source.substring(it) }

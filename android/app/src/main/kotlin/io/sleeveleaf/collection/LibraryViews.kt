@@ -3,6 +3,7 @@ package io.sleeveleaf.collection
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -22,11 +24,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.sleeveleaf.scanner.R
 import java.math.BigInteger
@@ -68,34 +73,93 @@ internal fun EstimateLabel(estimate: Estimate?) {
 }
 
 @Composable
-internal fun PrintedDetails(position: Position) {
-    val details = position.details
-    if (details != null) {
-        val (sections, shared) = details.sections(position.name)
-        val symbols = ImageBitmap.imageResource(R.drawable.card_symbols)
-        for (section in sections) {
-            if (sections.size > 1 || section.cost != null) {
-                CardText(
-                    section.cost.orEmpty(),
-                    symbols,
-                    prefix = if (section.cost == null) section.name else "${section.name}   ",
-                    style = MaterialTheme.typography.titleMedium
-                )
-            }
-            section.face?.let {
-                it.line?.let { line -> Text(line, style = MaterialTheme.typography.labelLarge) }
-                if (it.power != null && it.toughness != null) Text("${it.power} / ${it.toughness}")
-            }
-            for (rule in section.rules) CardText(rule.text, symbols)
-        }
-        if (shared.isNotEmpty()) {
-            Text(stringResource(R.string.card_rules), style = MaterialTheme.typography.titleMedium)
-            for (rule in shared) {
-                rule.heading?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
-                CardText(rule.text, symbols)
+internal fun GalleryTitle(position: Position, symbols: ImageBitmap) {
+    if (" // " !in position.name) {
+        Text(position.printedName ?: position.name, style = MaterialTheme.typography.titleMedium)
+        return
+    }
+    val sections = (position.details ?: CardDetails()).sections(position.name, position.printedName).first
+    UnmatchedTitle(position, sections)
+    for (section in sections) FaceHeading(section, symbols, compact = true)
+}
+
+@Composable
+private fun UnmatchedTitle(position: Position, sections: List<FaceSection>) {
+    if (position.printedName != null && sections.first().printedName == null) {
+        Text(position.printedName, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+private fun FaceHeading(section: FaceSection, symbols: ImageBitmap, compact: Boolean) {
+    val style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge
+    FlowRow(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) { if (!compact) heading() },
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            section.printedName ?: section.name,
+            Modifier.align(Alignment.CenterVertically).padding(end = 8.dp),
+            style = style
+        )
+        section.cost?.let { cost ->
+            Column(Modifier.align(Alignment.CenterVertically)) {
+                CardText(cost, symbols, style = MaterialTheme.typography.titleMedium)
             }
         }
     }
+}
+
+@Composable
+private fun FaceBody(section: FaceSection, symbols: ImageBitmap) {
+    section.face?.let {
+        it.line?.let { line -> Text(line, style = MaterialTheme.typography.labelLarge) }
+        if (it.power != null && it.toughness != null) Text("${it.power} / ${it.toughness}")
+    }
+    for (rule in section.rules) CardText(rule.text, symbols)
+}
+
+@Composable
+internal fun PrintedDetails(position: Position) {
+    val details = position.details ?: CardDetails()
+    val (sections, shared) = details.sections(position.name, position.printedName)
+    val symbols = ImageBitmap.imageResource(R.drawable.card_symbols)
+    if (sections.size > 1) {
+        UnmatchedTitle(position, sections)
+        for (section in sections) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FaceHeading(section, symbols, compact = false)
+                    if (section.printedName != null && section.printedName != section.name) {
+                        Text(section.name, style = MaterialTheme.typography.bodySmall)
+                    }
+                    FaceBody(section, symbols)
+                }
+            }
+        }
+    } else {
+        val section = sections.single()
+        section.cost?.let {
+            CardText(it, symbols, prefix = "${section.name}   ", style = MaterialTheme.typography.titleMedium)
+        }
+        FaceBody(section, symbols)
+    }
+    if (shared.isNotEmpty()) {
+        Text(stringResource(R.string.card_rules), style = MaterialTheme.typography.titleMedium)
+        for (rule in shared) {
+            rule.heading?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
+            CardText(rule.text, symbols)
+        }
+    }
+}
+
+@Composable
+internal fun ArtistCredits(position: Position) {
+    val details = position.details
     val credits = details?.artists.orEmpty().map { listOfNotNull(it.face, it.name).joinToString(" · ") }
         .ifEmpty { position.gallery?.artists.orEmpty() }
     for (credit in credits) {
