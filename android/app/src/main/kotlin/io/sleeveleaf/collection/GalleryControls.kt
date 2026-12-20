@@ -33,6 +33,7 @@ import io.sleeveleaf.scanner.R
 internal fun GalleryControls(query: GalleryQuery, options: GalleryOptions, update: (GalleryQuery) -> Unit) {
     var summary by remember { mutableStateOf(false) }
     var filters by remember { mutableStateOf(false) }
+    var properties by remember { mutableStateOf(false) }
     var sorting by remember { mutableStateOf(false) }
     val facets = Facet.entries.filterNot { query.album != null && it == Facet.SET }
     val active = facets.filter { query.selected(it) != null }
@@ -53,6 +54,7 @@ internal fun GalleryControls(query: GalleryQuery, options: GalleryOptions, updat
                 label = { Text(stringResource(R.string.gallery_foils, options.foils)) }
             )
         }
+        if (query.album == null) EstimateLabel(options.estimate)
         OutlinedTextField(
             query.search,
             { update(query.copy(search = it)) },
@@ -62,11 +64,16 @@ internal fun GalleryControls(query: GalleryQuery, options: GalleryOptions, updat
         )
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(false, { summary = true }, { Text(stringResource(R.string.gallery_summary)) })
-            FilterChip(active.isNotEmpty(), { filters = true }, { Text(stringResource(R.string.gallery_filters)) })
+            FilterChip(active.isNotEmpty() || query.properties.active, { filters = true }, {
+                Text(stringResource(R.string.gallery_filters))
+            })
             FilterChip(false, { sorting = true }, { Text(stringResource(query.order.label())) })
         }
-        if (active.isNotEmpty()) {
+        if (active.isNotEmpty() || query.properties.active) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (query.properties.active) {
+                    FilterChip(true, { properties = true }, { Text(stringResource(R.string.card_properties)) })
+                }
                 for (facet in active) {
                     FilterChip(true, { update(query.select(facet, null, options)) }, {
                         Text(facet.display(checkNotNull(query.selected(facet))))
@@ -109,11 +116,21 @@ internal fun GalleryControls(query: GalleryQuery, options: GalleryOptions, updat
             }
         }
     }
+    if (properties) {
+        PropertyDialog(query.properties, options.propertiesFor(query.selected(Facet.TYPE)), { properties = false }) {
+            update(query.copy(properties = it))
+            properties = false
+        }
+    }
     if (filters) {
         var editing by remember { mutableStateOf<Facet?>(null) }
         val facet = editing
         if (facet == null) {
             Panel(R.string.gallery_filters, { filters = false }) {
+                TextButton(onClick = {
+                    filters = false
+                    properties = true
+                }) { Text(stringResource(R.string.card_properties)) }
                 for (item in facets) {
                     val value = query.selected(item)
                     TextButton(onClick = { editing = item }, modifier = Modifier.fillMaxWidth()) {
@@ -127,7 +144,9 @@ internal fun GalleryControls(query: GalleryQuery, options: GalleryOptions, updat
                     }
                 }
                 TextButton(onClick = {
-                    update(GalleryQuery(search = query.search, order = query.order, album = query.album))
+                    update(
+                        GalleryQuery(search = query.search, order = query.order, album = query.album, deck = query.deck)
+                    )
                     filters = false
                 }) { Text(stringResource(R.string.filter_clear)) }
             }
@@ -173,6 +192,7 @@ internal fun <T> ChoiceDialog(
     selected: T,
     label: @Composable (T) -> String,
     close: () -> Unit,
+    searchable: Boolean = choices.size > 10,
     select: (T) -> Unit
 ) {
     var search by remember { mutableStateOf("") }
@@ -181,7 +201,7 @@ internal fun <T> ChoiceDialog(
         title = { Text(stringResource(title)) },
         text = {
             Column {
-                if (choices.size > 10) {
+                if (searchable) {
                     OutlinedTextField(
                         search,
                         { search = it },

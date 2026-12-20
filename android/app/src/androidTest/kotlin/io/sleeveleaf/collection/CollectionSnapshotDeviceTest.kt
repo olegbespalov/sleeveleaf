@@ -431,11 +431,122 @@ class CollectionSnapshotDeviceTest {
         }
     }
 
+    @Test fun libraryFiltersSameFaceAndPricesAndDecksSurviveRestart() {
+        withDatabase { db, repo ->
+            val deck = UUID.randomUUID().toString()
+            val empty = UUID.randomUUID().toString()
+            val decks = mapOf(deck to "Sails", empty to "Empty")
+            val split = Json.decodeFromString<CardDetails>(fixture("split-details").decodeToString())
+            val garden = Json.decodeFromString<List<Position>>(chunks.first().decodeToString())
+            val base = garden.first().copy(
+                inDeck = true,
+                details = split.copy(decks = listOf(deck), quote = Quote(105, "2024-01-01", "cardmarket", "EUR"))
+            )
+            val foil = garden[1].copy(
+                inDeck = true,
+                details = CardDetails(decks = listOf(deck), quote = Quote(218, "2024-01-01", "cardmarket", "EUR"))
+            )
+            val etched = garden[2].copy(inDeck = false, details = CardDetails())
+            val outside = base.copy(
+                key = base.key.copy(printingId = "other"),
+                inDeck = false,
+                details = CardDetails()
+            )
+            val library = Library(decks, "cardmarket", emptyList())
+            val (header, bytes) = snapshot("library", listOf(listOf(base, foil, etched, outside)), library)
+            repo.install(source, header, bytes.asFlow())
+            val query = GalleryQuery(
+                search = "sail",
+                filters = mapOf(Facet.TYPE to "creature"),
+                deck = deck,
+                properties = Properties(
+                    "draw  TWO",
+                    "Kite",
+                    "Sailing",
+                    Bounds("2.5", "2.5"),
+                    Bounds(variable = true),
+                    Bounds("2", "2")
+                )
+            )
+            suspend fun found(properties: Properties) = repo.gallery(query.copy(properties = properties), 0, 10).first()
+            assertEquals(listOf(base), found(query.properties).single().positions)
+            assertTrue(found(query.properties.copy(toughness = Bounds("3"))).isEmpty())
+            assertTrue(found(query.properties.copy(subtype = "Boat")).isEmpty())
+            assertTrue(found(Properties(rules = "{X} Then")).isEmpty())
+            assertEquals(1, found(Properties(rules = "two cards")).size)
+            val summary = repo.deckOptions(deck).first()
+            assertEquals(0L, repo.deckOptions(empty).first().copies)
+            assertEquals(3L, summary.copies)
+            assertEquals(428.toBigInteger(), summary.estimate?.cents)
+            assertEquals(3L, repo.galleryOptions.first().estimate?.priced)
+            assertEquals(6L, repo.galleryOptions.first().estimate?.total)
+            suspend fun order(sort: CardOrder) =
+                repo.gallery(GalleryQuery(order = sort), 0, 10).first().map { it.variant.finish }
+            assertEquals(listOf(Finish.FOIL, Finish.NONFOIL, Finish.ETCHED), order(CardOrder.PRICE_DESC))
+            assertEquals(listOf(Finish.NONFOIL, Finish.FOIL, Finish.ETCHED), order(CardOrder.PRICE_ASC))
+
+            val usd = base.copy(
+                details = split.copy(decks = listOf(deck), quote = Quote(10, "2024", "scryfall", "USD"))
+            )
+            val (changed, data) = snapshot("usd", listOf(listOf(usd, etched)), library.copy(market = "scryfall"))
+            repo.install(source, changed, data.asFlow())
+            db.close()
+            CollectionSnapshotDatabase(context, filename).use { reopened ->
+                val offline = SqliteCollectionRepository(reopened)
+                assertEquals(decks, offline.decks.first())
+                val estimate = checkNotNull(offline.galleryOptions.first().estimate)
+                assertEquals("USD", estimate.quote.currency)
+                assertEquals(20.toBigInteger(), estimate.cents)
+                assertEquals(3L, estimate.total)
+                assertEquals(2L, estimate.priced)
+                assertEquals(1, offline.gallery(query, 0, 10).first().size)
+            }
+        }
+    }
+
+    @Test fun historyPublishesAtomicallyEvenWithNoRemainingCards() {
+        withDatabase { db, repo ->
+            repo.install(source, manifest, chunks.asFlow())
+            val batch = ActivityRecord(
+                5,
+                "2024-01-02",
+                true,
+                1,
+                BatchCounts(
+                    3, 3, 1, 0, 0, 0, 0, 3, 0, 0, mapOf("de" to 3), mapOf("creature" to 3),
+                    mapOf("rare" to 3), emptyMap()
+                )
+            )
+            val history = Json.encodeToString(listOf(batch)).encodeToByteArray()
+            val descriptor = Chunk(history.size, 1, MessageDigest.getInstance("SHA-256").digest(history).toHexString())
+            val library = Library(emptyMap(), "cardmarket", listOf(descriptor))
+            val (raw, _) = snapshot("undone", emptyList(), library)
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { repo.install(source, raw, flowOf(ByteArray(history.size))) }
+            }
+            assertEquals(8L, repo.galleryOptions.first().copies)
+            repeat(2) { repo.install(source, raw, flowOf(history)) }
+            db.close()
+            CollectionSnapshotDatabase(context, filename).use { reopened ->
+                val offline = SqliteCollectionRepository(reopened)
+                assertEquals(0L, offline.galleryOptions.first().copies)
+                assertEquals(batch, offline.activity(10).first().single())
+                val counts = batch.counts.breakdown()
+                assertEquals(mapOf("multicolor" to 3L), counts[Facet.COLOR])
+                assertEquals(mapOf("de" to 3L), counts[Facet.LANGUAGE])
+            }
+        }
+    }
+
     private fun fixture(name: String): ByteArray = instrumentation.context.assets.open("$name.json").use {
         it.readBytes()
     }
 
-    private fun snapshot(id: String, positions: List<List<Position>>): Pair<ByteArray, List<ByteArray>> {
+    private fun snapshot(
+        id: String,
+        positions: List<List<Position>>,
+        library: Library? = null
+    ): Pair<ByteArray, List<ByteArray>> {
         val raw = positions.map { Json.encodeToString(it).encodeToByteArray() }
         val manifest = Manifest(
             source,
@@ -443,7 +554,8 @@ class CollectionSnapshotDeviceTest {
             positions.sumOf { it.size },
             raw.zip(positions) { bytes, rows ->
                 Chunk(bytes.size, rows.size, MessageDigest.getInstance("SHA-256").digest(bytes).toHexString())
-            }
+            },
+            library
         )
         return Json.encodeToString(Message(Protocol.V1, manifest)).encodeToByteArray() to raw
     }

@@ -72,6 +72,10 @@ class CollectionLanDeviceTest {
                     assertEquals("de", foil.key.language)
                     assertEquals(Finish.FOIL, foil.key.finish)
                     assertTrue(foil.inDeck)
+                    assertEquals(setOf("Dawn", "Dusk"), offline.decks.first().values.toSet())
+                    assertEquals(2, foil.details?.decks?.size)
+                    assertEquals(4L, offline.activity(10).first().single().counts.copies)
+                    assertTrue(foil.details?.rules?.single()?.text?.contains("Synthetic Oracle") == true)
                     val album = offline.albumOptions("demo").first()
                     assertEquals(1, album.unique)
                     assertEquals(4L, album.copies)
@@ -84,6 +88,9 @@ class CollectionLanDeviceTest {
                     assertEquals(2, offline.gallery(byArtist, 0, 10).first().size)
                     offline.adjust(source, foil, 1)
                     assertEquals(2, offline.position(foil.key).first()?.quantity)
+                    for (id in offline.decks.first().keys) {
+                        assertEquals(2L, offline.deckOptions(id).first().copies)
+                    }
                 }
                 withTimeout(10_000) {
                     while (true) {
@@ -132,6 +139,10 @@ class CollectionLanDeviceTest {
                     assertTrue(scanner.send(draft.read()))
                     client.sync(peer, repo)
                     assertNull(repo.position(foil.key).first())
+                    assertEquals(listOf(2L, 1L, 4L), repo.activity(10).first().map { it.counts.copies })
+                    for (id in repo.decks.first().keys) {
+                        assertEquals(0L, repo.deckOptions(id).first().copies)
+                    }
                     val positions = repo.gallery(GalleryQuery(), 0, 10).first().flatMap { it.positions }
                     assertEquals(3, positions.size)
                     assertEquals(2, positions.single { it.key.language == "ja" }.quantity)

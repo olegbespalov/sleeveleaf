@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.Serializable
 
 // A tile can represent several inventory keys. Edits always target an individual key.
+@Serializable
 internal data class Variant(val groupId: String, val language: String, val finish: Finish)
 
 internal data class GalleryRow(val variant: Variant, val positions: List<Position>)
@@ -56,6 +57,16 @@ internal interface ConfirmedCollectionRepository {
     val confirmed: Flow<ConfirmedSnapshot?>
     val galleryOptions: Flow<GalleryOptions>
 
+    val decks: Flow<Map<String, String>>
+
+    fun activity(limit: Int): Flow<List<ActivityRecord>>
+
+    fun deckOptions(deck: String): Flow<GalleryOptions>
+
+    fun related(groups: List<String>): Flow<List<GalleryRow>>
+
+    val navigation: Flow<List<NavCard>>
+
     fun albumOptions(code: String): Flow<GalleryOptions>
 
     fun gallery(query: GalleryQuery, offset: Int, limit: Int): Flow<List<GalleryRow>>
@@ -95,22 +106,55 @@ internal interface CollectionRepository : ConfirmedCollectionRepository {
     /** A null replacement accepts the desktop value. Revised edits use a fresh operation ID. */
     suspend fun resolve(operationId: UUID, replacement: Edit?)
 
-    /** Persist the frozen request before handing it to the network client. */
+    /** Freeze new edits only for the active snapshot. Other sources can retry frozen requests only. */
     suspend fun nextForDelivery(source: Source): Edit?
 
     suspend fun recordReply(source: Source, reply: EditReply)
 }
 
 /** Call inside staging. Never publish staged rows unless this returns normally. */
-internal suspend fun Manifest.stage(chunksInOrder: Flow<ByteArray>, write: suspend (List<Position>) -> Unit) {
+internal suspend fun Manifest.stage(
+    chunksInOrder: Flow<ByteArray>,
+    history: suspend (List<ActivityRecord>) -> Unit = {},
+    write: suspend (List<Position>) -> Unit
+) {
     validate()
     val seen = HashSet<PositionKey>()
+    val descriptors = transfers
     var index = 0
+    var lastBatch = Long.MAX_VALUE
+    var date: String? = null
     chunksInOrder.collect { bytes ->
-        require(index < chunks.size)
-        val rows = chunks[index++].decode(bytes)
-        for (row in rows) require(seen.add(row.key)) { "Duplicate inventory position" }
-        write(rows)
+        require(index < descriptors.size)
+        val chunk = descriptors[index++]
+        if (index > chunks.size) {
+            val records = chunk.records<ActivityRecord>(bytes)
+            for (record in records) {
+                require(record.id in 1 until lastBatch && record.positions > 0)
+                require(record.counts.copies > 0 && record.counts.foils in 0..record.counts.copies)
+                lastBatch = record.id
+            }
+            history(records)
+        } else {
+            val rows = chunk.decode(bytes)
+            for (row in rows) {
+                require(seen.add(row.key)) { "Duplicate inventory position" }
+                val details = row.details ?: continue
+                require(library != null && details.decks.all { it in library.decks })
+                require(row.inDeck == details.decks.isNotEmpty())
+                details.quote?.let {
+                    require(it.cents >= 0 && it.date.isNotBlank() && it.market == library.market)
+                    require(date == null || date == it.date)
+                    date = it.date
+                    if (it.market == "cardmarket") {
+                        require(it.currency == "EUR" && row.key.finish != Finish.ETCHED)
+                    } else {
+                        require(it.currency == "USD")
+                    }
+                }
+            }
+            write(rows)
+        }
     }
-    require(index == chunks.size)
+    require(index == descriptors.size)
 }

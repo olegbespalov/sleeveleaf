@@ -1,0 +1,51 @@
+{
+  "faces": [
+    {
+      "name": "Air",
+      "line": "Creature — Kite",
+      "types": [
+        "creature"
+      ],
+      "subtypes": [
+        "Kite"
+      ],
+      "power": "1+*",
+      "toughness": "2"
+    },
+    {
+      "name": "Sea",
+      "line": "Artifact — Boat",
+      "types": [
+        "artifact"
+      ],
+      "subtypes": [
+        "Boat"
+      ],
+      "power": "4",
+      "toughness": "3"
+    }
+  ],
+  "rules": [
+    {
+      "heading": "Air",
+      "text": "Draw\n  two cards. {X}"
+    },
+    {
+      "heading": "Sea",
+      "text": "Then drift."
+    }
+  ],
+  "costs": [
+    "{2}",
+    "{X}"
+  ],
+  "artists": [],
+  "keywords": [
+    "Sailing"
+  ],
+  "mana": 2.5,
+  "reprints": [],
+  "linked": [],
+  "decks": [],
+  "quote": null
+}

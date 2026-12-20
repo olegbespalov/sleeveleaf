@@ -99,7 +99,8 @@ internal data class Position(
     val location: String?,
     @SerialName("reference_art") val referenceArt: Boolean,
     @SerialName("set_owned") val setOwned: Int? = null,
-    @SerialName("gallery_v1") val gallery: GalleryFields? = null
+    @SerialName("gallery_v1") val gallery: GalleryFields? = null,
+    @SerialName("details_v1") val details: CardDetails? = null
 )
 
 @Serializable
@@ -120,17 +121,24 @@ internal data class Manifest(
     val source: Source,
     @SerialName("snapshot_id") val snapshotId: String,
     @SerialName("position_count") val positionCount: Int,
-    val chunks: List<Chunk>
+    val chunks: List<Chunk>,
+    @SerialName("library_v1") val library: Library? = null
 ) {
+    val transfers get() = chunks + library?.history.orEmpty()
+
     fun validate() {
         require(snapshotId.matches(snapshotIdPattern))
         require(positionCount in 0..MAX_SNAPSHOT_POSITIONS && chunks.size <= positionCount)
-        for (chunk in chunks) {
+        library?.let {
+            require(it.market == "cardmarket" || it.market == "scryfall")
+            require(it.decks.all { (id, name) -> UUID.fromString(id).toString() == id && name.isNotBlank() })
+        }
+        for (chunk in transfers) {
             require(chunk.bytes in 1..MAX_CHUNK_BYTES && chunk.positions in 1..chunk.bytes)
             require(chunkDigestPattern.matches(chunk.sha256))
         }
         require(chunks.sumOf { it.positions.toLong() } == positionCount.toLong())
-        require(chunks.sumOf { it.bytes.toLong() } <= MAX_SNAPSHOT_BYTES)
+        require(transfers.sumOf { it.bytes.toLong() } <= MAX_SNAPSHOT_BYTES)
     }
 }
 
@@ -157,11 +165,16 @@ internal data class Chunk(val bytes: Int, val positions: Int, val sha256: String
         return raw
     }
 
-    fun decode(raw: ByteArray): List<Position> {
+    inline fun <reified T> records(raw: ByteArray): List<T> {
         require(raw.size == bytes && bytes <= MAX_CHUNK_BYTES)
         require(MessageDigest.getInstance("SHA-256").digest(raw).toHexString() == sha256)
-        val rows = Json.decodeFromString<List<Position>>(raw.decodeToString(throwOnInvalidSequence = true))
+        val rows = Json.decodeFromString<List<T>>(raw.decodeToString(throwOnInvalidSequence = true))
         require(positions > 0 && rows.size == positions)
+        return rows
+    }
+
+    fun decode(raw: ByteArray): List<Position> {
+        val rows = records<Position>(raw)
         for (row in rows) {
             require(row.quantity in 1..MAX_QUANTITY)
             require(row.key.printingId.isNotBlank() && row.key.language.isNotBlank())

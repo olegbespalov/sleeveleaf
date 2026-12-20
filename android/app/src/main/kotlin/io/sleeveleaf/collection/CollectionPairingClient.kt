@@ -116,7 +116,7 @@ internal class CollectionPairingClient(
         val credential = saved.grant.credential
         // An older desktop can serve snapshots without accepting edits. Never
         // freeze an unsent operation until this peer advertises write support.
-        if (observed.supportsEdits && repository.confirmed.first()?.source == source) {
+        if (observed.supportsEdits) {
             while (true) {
                 val edit = repository.nextForDelivery(source) ?: break
                 val reply = connection.request(
@@ -148,7 +148,7 @@ internal class CollectionPairingClient(
                 source,
                 raw,
                 flow {
-                    for ((index, chunk) in manifest.chunks.withIndex()) {
+                    for ((index, chunk) in manifest.transfers.withIndex()) {
                         val path = "/collection/v1/snapshots/${manifest.snapshotId}/$index"
                         emit(connection.download(path, credential, gzip = true, read = chunk::readGzip))
                     }
@@ -340,7 +340,10 @@ internal class PinnedCollectionConnection(private val endpoint: URI, keySha256: 
             connection.connectTimeout = 7000
             connection.readTimeout = readTimeoutMillis
             connection.setRequestProperty("Accept", "application/json")
-            if (path == "/collection/v1/manifest") connection.setRequestProperty("Sleeveleaf-Gallery", "1")
+            if (path == "/collection/v1/manifest") {
+                connection.setRequestProperty("Sleeveleaf-Gallery", "1")
+                connection.setRequestProperty("Sleeveleaf-Library", "1")
+            }
             // Explicit negotiation keeps Android from transparently decoding a chunk.
             connection.setRequestProperty("Accept-Encoding", if (gzip) "gzip" else "identity")
             if (credential != null) connection.setRequestProperty("Authorization", "Bearer $credential")

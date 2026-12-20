@@ -1,6 +1,7 @@
 package io.sleeveleaf.collection
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -33,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -92,18 +94,25 @@ internal fun GalleryScreen(
     snapshot: ConfirmedSnapshot,
     openSync: () -> Unit,
     album: String? = null,
+    deck: String? = null,
+    deckTitle: String? = null,
     back: () -> Unit = {}
 ) {
     val source = snapshot.source
     val repository = model.repository
-    val scroll = rememberLazyListState()
-    var query by rememberSaveable(album, stateSaver = querySaver) {
-        mutableStateOf(if (album == null) GalleryQuery() else GalleryQuery(album = album, order = CardOrder.NUMBER))
+    val scroll = key(source, album, deck) { rememberLazyListState() }
+    var query by rememberSaveable(album, deck, stateSaver = querySaver) {
+        val order = if (album == null) CardOrder.RECENT else CardOrder.NUMBER
+        mutableStateOf(GalleryQuery(album = album, deck = deck, order = order))
     }
-    var selected by remember { mutableStateOf<Variant?>(null) }
+    var selected by remember(source, album, deck) { mutableStateOf<Variant?>(null) }
     var pages by rememberSaveable(query) { mutableIntStateOf(1) }
-    val summary = remember(repository, album) {
-        if (album == null) repository.galleryOptions else repository.albumOptions(album)
+    val summary = remember(repository, album, deck) {
+        when {
+            deck != null -> repository.deckOptions(deck)
+            album != null -> repository.albumOptions(album)
+            else -> repository.galleryOptions
+        }
     }.collectionState()
     val result = key(repository, query) {
         remember {
@@ -111,9 +120,21 @@ internal fun GalleryScreen(
         }.collectionState()
     }
 
-    if (selected != null) {
-        BackHandler { selected = null }
-        VariantDetails(model, source, checkNotNull(selected), album != null) { selected = null }
+    val current = selected
+    if (current != null) {
+        val window = result?.getOrNull().orEmpty()
+        val index = window.indexOfFirst { it.variant == current }
+        LaunchedEffect(index, window.size) {
+            if (index >= pages * PAGE_SIZE - 1 && window.size > pages * PAGE_SIZE) pages++
+        }
+        val previous = window.getOrNull(index - 1)?.variant
+        val next = if (index >= 0) window.getOrNull(index + 1)?.variant else null
+        val label = when {
+            album != null -> R.string.album_back
+            deck != null -> R.string.back_library
+            else -> R.string.collection_back
+        }
+        VariantDetails(model, source, current, label, deck, previous, next, { selected = it }) { selected = null }
         return
     }
 
@@ -121,7 +142,11 @@ internal fun GalleryScreen(
     val visible = rows?.subList(0, minOf(rows.size, pages * PAGE_SIZE))
     val more = rows != null && rows.size > pages * PAGE_SIZE
     val options = summary?.getOrNull()
-    val emptyLabel = if (options?.copies == 0L) R.string.collection_empty else R.string.collection_no_matches
+    val emptyLabel = when {
+        options?.copies != 0L -> R.string.collection_no_matches
+        deck != null -> R.string.deck_empty
+        else -> R.string.collection_empty
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize().imePadding(),
         state = scroll,
@@ -130,7 +155,10 @@ internal fun GalleryScreen(
     ) {
         item {
             Column {
-                if (album != null) {
+                if (deckTitle != null) {
+                    TextButton(onClick = back) { Text(stringResource(R.string.back_library)) }
+                    Text(deckTitle, style = MaterialTheme.typography.headlineMedium)
+                } else if (album != null) {
                     TextButton(onClick = back) { Text(stringResource(R.string.sets_back)) }
                     options?.albums?.singleOrNull()?.let { AlbumTitle(it) }
                 } else {
@@ -161,6 +189,7 @@ internal fun GalleryScreen(
                                 )
                                 printingLabel(position)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                                 Text(variantLabel(row))
+                                UnitPrice(position.details?.quote)
                                 if (position.referenceArt) {
                                     Text(
                                         stringResource(R.string.art_reference),
@@ -185,55 +214,103 @@ internal fun GalleryScreen(
 }
 
 @Composable
-private fun VariantDetails(
+internal fun VariantDetails(
     model: CollectionPairingModel,
     source: Source,
-    variant: Variant,
-    inAlbum: Boolean,
+    initial: Variant,
+    label: Int = R.string.back_library,
+    deck: String? = null,
+    previous: Variant? = null,
+    next: Variant? = null,
+    step: (Variant) -> Unit = {},
     back: () -> Unit
 ) {
     val repository = model.repository
+    var trail by remember(initial) { mutableStateOf(emptyList<Variant>()) }
+    val variant = trail.lastOrNull() ?: initial
+    val close = { if (trail.isEmpty()) back() else trail = trail.dropLast(1) }
+    BackHandler { close() }
     val pending = repository.pending.collectionState()?.getOrNull().orEmpty()
-    val result = remember(repository, variant) { repository.details(variant) }.collectionState()
-    val row = result?.getOrNull()
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        TextButton(onClick = back) {
-            Text(stringResource(if (inAlbum) R.string.album_back else R.string.collection_back))
+    key(variant) {
+        val result = remember(repository, variant) { repository.details(variant) }.collectionState()
+        val full = result?.getOrNull()
+        val row = if (deck == null || trail.isNotEmpty()) {
+            full
+        } else {
+            full?.let {
+                val members = it.positions.filter { p -> deck in p.details?.decks.orEmpty() }
+                if (members.isEmpty()) null else it.copy(positions = members)
+            }
         }
-        when {
-            result == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            result.isFailure -> Text(stringResource(R.string.collection_data_error))
-            row == null -> Text(stringResource(R.string.collection_variant_missing))
-            else -> {
-                val first = row.positions.first()
-                Text(
-                    first.printedName ?: first.name,
-                    modifier = Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.headlineMedium
-                )
-                if (first.printedName != null && first.printedName != first.name) Text(first.name)
-                Text(variantLabel(row))
-                for (position in row.positions) {
-                    ElevatedCard(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            CardPreview(model.artwork, source, position, large = true)
-                            if (position.referenceArt) Text(stringResource(R.string.art_reference))
-                            printingLabel(position)?.let { Text(it) }
-                            position.releaseYear?.let { Text(stringResource(R.string.collection_year, it.toString())) }
-                            position.location?.let { Text(stringResource(R.string.collection_location, it)) }
-                            if (row.positions.size > 1) {
-                                Text(position.key.printingId, style = MaterialTheme.typography.bodySmall)
-                                Text(stringResource(R.string.collection_copies, position.quantity))
-                            }
-                            key(position.key) {
-                                val item = pending.firstOrNull { it.display().key == position.key }
-                                QuantityControls(model, source, position, item)
+        val swipe = if (trail.isEmpty()) {
+            Modifier.pointerInput(previous, next) {
+                var distance = 0f
+                val threshold = 56.dp.toPx()
+                detectHorizontalDragGestures(
+                    onDragStart = { distance = 0f },
+                    onDragEnd = {
+                        if (distance > threshold) previous?.let(step)
+                        if (distance < -threshold) next?.let(step)
+                    }
+                ) { _, delta -> distance += delta }
+            }
+        } else {
+            Modifier
+        }
+        Column(
+            Modifier.fillMaxSize().then(swipe).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TextButton(onClick = close) {
+                Text(stringResource(if (trail.isEmpty()) label else R.string.back_library))
+            }
+            if (trail.isEmpty() && (previous != null || next != null)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { previous?.let(step) }, enabled = previous != null) {
+                        Text(stringResource(R.string.card_previous))
+                    }
+                    TextButton(onClick = { next?.let(step) }, enabled = next != null) {
+                        Text(stringResource(R.string.card_next))
+                    }
+                }
+            }
+            when {
+                result == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                result.isFailure -> Text(stringResource(R.string.collection_data_error))
+                row == null -> Text(stringResource(R.string.collection_variant_missing))
+                else -> {
+                    val first = row.positions.first()
+                    Text(
+                        first.printedName ?: first.name,
+                        modifier = Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.headlineMedium
+                    )
+                    if (first.printedName != null && first.printedName != first.name) Text(first.name)
+                    Text(variantLabel(row))
+                    for (position in row.positions) {
+                        ElevatedCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                CardPreview(model.artwork, source, position, large = true)
+                                if (position.referenceArt) Text(stringResource(R.string.art_reference))
+                                printingLabel(position)?.let { Text(it) }
+                                position.releaseYear?.let {
+                                    Text(stringResource(R.string.collection_year, it.toString()))
+                                }
+                                UnitPrice(position.details?.quote, showSource = true)
+                                position.location?.let { Text(stringResource(R.string.collection_location, it)) }
+                                if (row.positions.size > 1) {
+                                    Text(position.key.printingId, style = MaterialTheme.typography.bodySmall)
+                                    Text(stringResource(R.string.collection_copies, position.quantity))
+                                }
+                                key(position.key) {
+                                    val item = pending.firstOrNull { it.display().key == position.key }
+                                    QuantityControls(model, source, position, item)
+                                }
                             }
                         }
                     }
+                    PrintedDetails(first)
+                    RelatedCards(repository, row) { trail = trail + it }
                 }
             }
         }
@@ -252,7 +329,7 @@ internal fun printingLabel(position: Position): String? {
 }
 
 @Composable
-private fun variantLabel(row: GalleryRow): String = stringResource(
+internal fun variantLabel(row: GalleryRow): String = stringResource(
     R.string.collection_variant,
     languageLabel(row.variant.language),
     finishLabel(row.variant.finish.name.lowercase()),

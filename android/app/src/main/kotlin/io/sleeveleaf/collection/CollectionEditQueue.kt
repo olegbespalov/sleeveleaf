@@ -41,9 +41,9 @@ internal fun SQLiteDatabase.activeEdits(): List<PendingEdit> =
             }
         }
 
-private fun SQLiteDatabase.source(): Source =
+private fun SQLiteDatabase.source(): Source? =
     rawQuery("SELECT collection_id, generation FROM confirmed_snapshot", null).use {
-        check(it.moveToFirst())
+        if (!it.moveToFirst()) return null
         Source(UUID.fromString(it.getString(0)), UUID.fromString(it.getString(1)))
     }
 
@@ -63,6 +63,19 @@ private fun SQLiteDatabase.lookup(where: String, args: Array<String>? = null): P
 
 private fun SQLiteDatabase.lookup(id: UUID) = lookup("id = ?", arrayOf(id.toString()))
 
+// A returning collection may already contain an addition whose reply was lost.
+// Retry only immutable requests for the authenticated collection and generation.
+private fun SQLiteDatabase.unconfirmed(source: Source, id: UUID? = null): PendingEdit? = rawQuery(
+    "SELECT payload FROM collection_edit WHERE collection_id = ? AND deliver = 1 ORDER BY rowid",
+    arrayOf(source.collectionId.toString())
+).use { rows ->
+    while (rows.moveToNext()) {
+        val item = Json.decodeFromString<PendingEdit>(rows.getString(0))
+        if (item.sent && item.edit.source == source && (id == null || item.edit.operationId == id)) return item
+    }
+    null
+}
+
 private fun SQLiteDatabase.discard(item: PendingEdit) {
     delete("collection_edit", "id = ?", arrayOf(item.edit.operationId.toString()))
     if (!item.review) delete("collection_position", "slot = $OVERLAY AND $KEY", item.display().key.args())
@@ -79,7 +92,16 @@ private fun SQLiteDatabase.nextAddition(): Long =
 
 private fun SQLiteDatabase.overlayPosition(item: PendingEdit): Position {
     val row = item.display()
-    if (item.original != null || row.set == null) return row
+    if (item.original != null) {
+        // A frozen edit can still refer to the previous snapshot. Its receipt must stay
+        // unchanged, but never mix quotes or deck memberships from different snapshots.
+        if (item.sent) {
+            val current = baseline(row.key)
+            return row.copy(details = current?.details, inDeck = current?.inDeck == true)
+        }
+        return row
+    }
+    if (row.set == null) return row
     // The active snapshot retains set metadata even when local removals hide every saved copy.
     val matching = row.collectorNumber?.let { savedNumber(row.set, it) }
     val saved = matching ?: rawQuery(
@@ -287,7 +309,10 @@ internal class CollectionEditQueue(private val database: CollectionSnapshotDatab
     suspend fun freeze(source: Source): Edit? {
         var frozen: Edit? = null
         write {
-            if (source() != source) return@write
+            if (source() != source) {
+                frozen = unconfirmed(source)?.edit
+                return@write
+            }
             val item = lookup("deliver = 1") ?: return@write
             require(item.edit.source == source)
             if (!item.sent) {
@@ -304,16 +329,27 @@ internal class CollectionEditQueue(private val database: CollectionSnapshotDatab
     }
 
     suspend fun record(source: Source, reply: EditReply) = write {
-        val item = requireNotNull(lookup(reply.operationId))
-        require(item.sent && item.outcome == null && item.edit.source == source && source == source())
+        val active = source() == source
+        val id = reply.operationId
+        val item = requireNotNull(if (active) lookup(id) else unconfirmed(source, id))
+        require(item.sent && item.outcome == null && item.edit.source == source)
         item.validateReply(reply.outcome)
-        discard(item)
-        save(
-            item.copy(
-                outcome = reply.outcome,
-                current = (reply.outcome as? Outcome.Conflict)?.current,
-                awaitingSnapshot = true
-            )
+        val settled = item.copy(
+            outcome = reply.outcome,
+            current = (reply.outcome as? Outcome.Conflict)?.current,
+            awaitingSnapshot = true
         )
+        if (active) {
+            discard(item)
+            save(settled)
+        } else {
+            // Leave the visible collection and its overlay intact until the download commits.
+            val receipt = ContentValues().apply {
+                put("deliver", false)
+                put("masks", !settled.review)
+                put("payload", Json.encodeToString(settled))
+            }
+            update("collection_edit", receipt, "id = ?", arrayOf(id.toString()))
+        }
     }
 }

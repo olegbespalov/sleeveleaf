@@ -1,0 +1,64 @@
+package io.sleeveleaf.collection
+
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LibraryTest {
+    private val cards = checkNotNull(javaClass.getResourceAsStream("/chunk-0.json")).use {
+        Json.decodeFromString<List<Position>>(it.readBytes().decodeToString())
+    }
+
+    @Test fun ambiguousRulesAndUnknownSymbolsRemainSeparate() {
+        val details = CardDetails(
+            faces = listOf(Face("West", "Land"), Face("East", "Artifact")),
+            rules = listOf(Rule("Tap {Z}", "West"), Rule("Shared"), Rule("Other", "North")),
+            costs = listOf("{2}", "")
+        )
+        val (sections, separate) = details.sections("East // West")
+        assertEquals("{2}", sections.first().cost)
+        assertEquals("Artifact", sections.first().face?.line)
+        assertTrue(sections.first().rules.isEmpty())
+        assertNull(sections.last().cost)
+        assertEquals("Tap {Z}", sections.last().rules.single().text)
+        assertEquals(listOf("Shared", "Other"), separate.map { it.text })
+        assertEquals(3, details.sections("West // West").second.size)
+    }
+
+    @Test fun quickSearchRanksExactVariantsWithoutDependingOnArtOrDecks() {
+        val exact = cards.first()
+        val fuzzy = exact.copy(name = "Papar Sail", searchNames = emptyList(), groupId = "other", collectorNumber = "7")
+        val index = (listOf(fuzzy) + cards).map(::NavCard)
+        fun find(text: String) = navigate(text, index, emptyList(), emptyMap(), emptyMap())
+        assertEquals("other", find("Papar Sail").first().card?.variant?.groupId)
+        assertEquals("other", find("grd 7").single().card?.variant?.groupId)
+        assertEquals(cards.map { it.variant() }.toSet(), find("GRD 7a").map { it.card?.variant }.toSet())
+        assertTrue(find("paper sal").any { it.card?.variant == exact.variant() })
+        assertTrue(find("Papiersegel").any { it.card?.variant?.language == "de" })
+        val hits = navigate(
+            "garden",
+            index,
+            cards.asSequence().summarize().albums,
+            mapOf("d" to "Garden"),
+            mapOf(1 to "Gardens")
+        )
+        assertEquals(Destination.Deck("d"), hits.first().destination)
+        assertTrue(hits.any { it.destination == Destination.Section(1) })
+        assertTrue(hits.any { it.destination == Destination.Album("grd") })
+    }
+
+    @Test fun typeChangesClearIncompatibleFiltersAndKeepRules() {
+        val face = Face(types = listOf("creature"), subtypes = listOf("Kite"), power = "1+*")
+        val options = sequenceOf(cards.first().copy(details = CardDetails(faces = listOf(face)))).summarize()
+        val query = GalleryQuery(properties = Properties("draw", subtype = "Kite", power = Bounds(variable = true)))
+        assertEquals(query.properties, query.select(Facet.TYPE, "creature", options).properties)
+        assertEquals(Properties("draw"), query.select(Facet.TYPE, "land", options).properties)
+        assertFalse(options.propertiesFor("artifact").combat)
+        assertEquals(-1.5, numeric("-1½"))
+        assertFalse(Bounds("3", "2").valid())
+        assertFalse(Bounds("-1").valid(mana = true))
+    }
+}

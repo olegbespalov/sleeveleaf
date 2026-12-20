@@ -139,6 +139,7 @@ internal fun AlbumTitle(set: OwnedSet) {
             Text(stringResource(R.string.album_progress, set.owned, total, percent))
         }
     }
+    EstimateLabel(set.estimate)
     set.completion?.let {
         LinearProgressIndicator(progress = { it.toFloat() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
     }

@@ -35,9 +35,10 @@ impl Store {
     }
 
     pub(crate) fn prepare_sync_snapshot(&self, gallery: bool) -> Result<PreparedSnapshot> {
-        let (source, positions) =
-            self.read_snapshot(|db| Ok((db.sync_source()?, db.export_positions(gallery, None)?)))?;
-        PreparedSnapshot::new(source, positions)
+        let (source, positions) = self.read_snapshot(|db| {
+            Ok((db.sync_source()?, db.export_positions(gallery, None, None)?))
+        })?;
+        PreparedSnapshot::new(source, positions, None)
     }
 
     fn sync_inventory(&self, target: Option<&PositionKey>) -> Result<Vec<InventoryRow>> {
@@ -80,17 +81,18 @@ impl Store {
 
     #[cfg(test)]
     pub(super) fn collection_positions(&self) -> Result<Vec<Position>> {
-        self.export_positions(false, None)
+        self.export_positions(false, None, None)
     }
 
     pub(super) fn conflict_position(&self, key: &PositionKey) -> Result<Option<Position>> {
-        Ok(self.export_positions(false, Some(key))?.pop())
+        Ok(self.export_positions(false, Some(key), None)?.pop())
     }
 
-    fn export_positions(
+    pub(super) fn export_positions(
         &self,
         gallery: bool,
         target: Option<&PositionKey>,
+        saved_sets: Option<&[super::SavedSet]>,
     ) -> Result<Vec<Position>> {
         let inventory = self.sync_inventory(target)?;
         if inventory.is_empty() {
@@ -99,7 +101,7 @@ impl Store {
         // A conflict needs one position, but its set progress and localized
         // aliases still depend on the other owned printings of that set.
         let mut related_ids = Vec::new();
-        let (sets, set_numbers, locations) = if let Some(key) = target {
+        let (loaded, set_numbers, locations) = if let Some(key) = target {
             let code: Option<String> = self
                 .0
                 .query_row(
@@ -127,11 +129,16 @@ impl Store {
             (sets, numbers, None)
         } else {
             (
-                self.sets()?,
+                if saved_sets.is_some() {
+                    vec![]
+                } else {
+                    self.sets()?
+                },
                 self.set_numbers()?,
                 Some(self.storage_locations()?),
             )
         };
+        let sets = saved_sets.unwrap_or(&loaded);
         let owned_ids: HashSet<_> = inventory
             .iter()
             .map(|row| row.entry.printing_id.as_str())
@@ -142,7 +149,7 @@ impl Store {
         let overrides = gallery.then(|| self.all_faction_labels()).transpose()?;
         let empty = HashMap::new();
         let mut aliases = HashMap::<_, BTreeSet<&str>>::new();
-        for saved in &sets {
+        for saved in sets {
             let catalog = &saved.catalog;
             let owned: Vec<_> = catalog
                 .printings
@@ -248,6 +255,7 @@ impl Store {
                     group_id: format!("printing:{}", entry.printing_id),
                     quantity: entry.quantity,
                     in_deck: row.in_deck,
+                    details_v1: None,
                     gallery_v1: display.get(entry.printing_id.as_str()).cloned(),
                     name: entry.printing_id,
                     printed_name: None,

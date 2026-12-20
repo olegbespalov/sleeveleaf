@@ -11,7 +11,9 @@ internal enum class CardOrder(val sql: String) {
     YEAR_DESC("year IS NULL, year DESC"),
     YEAR_ASC("year IS NULL, year"),
     MOST("copies DESC"),
-    FEWEST("copies")
+    FEWEST("copies"),
+    PRICE_ASC("price IS NULL, price"),
+    PRICE_DESC("price IS NULL, price DESC")
 }
 
 internal enum class Facet { UNIVERSE, SET, LANGUAGE, TYPE, RARITY, COLOR, FACTION, YEAR, ARTIST }
@@ -25,7 +27,9 @@ internal data class GalleryQuery(
     val filters: Map<Facet, String> = emptyMap(),
     val order: CardOrder = CardOrder.RECENT,
     // Collection can filter by one set without adopting album tie-breaks.
-    val album: String? = null
+    val album: String? = null,
+    val deck: String? = null,
+    val properties: Properties = Properties()
 ) {
     fun selected(facet: Facet) = when (facet) {
         Facet.SET -> set
@@ -38,7 +42,8 @@ internal data class GalleryQuery(
         if (facet == Facet.LANGUAGE) return copy(language = value)
         val next = if (value == null) filters - facet else filters + (facet to value)
         val clearSet = facet == Facet.UNIVERSE && set != null && set.lowercase() !in options.compatibleSets(value)
-        return copy(filters = next, set = if (clearSet) null else set)
+        val compatible = if (facet == Facet.TYPE) properties.compatible(options.propertiesFor(value)) else properties
+        return copy(filters = next, set = if (clearSet) null else set, properties = compatible)
     }
 }
 
@@ -48,7 +53,8 @@ internal data class OwnedSet(
     val year: Int?,
     val owned: Int,
     val size: Int?,
-    val universes: Set<String>
+    val universes: Set<String>,
+    val estimate: Estimate? = null
 ) {
     val completion get() = size?.takeIf { it > 0 }?.let { owned.toDouble() / it }
 }
@@ -77,8 +83,12 @@ internal data class GalleryOptions(
     val copies: Long,
     val foils: Long,
     val counts: Map<Facet, Map<String, Long>>,
-    val choices: Map<Facet, Set<String>>
+    val choices: Map<Facet, Set<String>>,
+    val properties: Map<String?, PropertyChoices> = emptyMap(),
+    val estimate: Estimate? = null
 ) {
+    fun propertiesFor(type: String?) = properties[type] ?: PropertyChoices()
+
     val sets get() = albums.map { it.code }
     val languages get() = choices[Facet.LANGUAGE].orEmpty().toList()
 
@@ -123,6 +133,7 @@ internal fun Position.facets(): Map<Facet, Set<String>> {
 }
 
 private class AlbumBuilder(val code: String) {
+    private val estimate = EstimateBuilder()
     var name: String? = null
     var year: Int? = null
     var size: Int? = null
@@ -134,6 +145,7 @@ private class AlbumBuilder(val code: String) {
     val universes = mutableSetOf<String>()
 
     fun add(position: Position, worlds: Set<String>) {
+        estimate.add(position)
         name = name ?: position.setName
         year = year ?: position.gallery?.setYear
         size = size ?: position.setSize?.takeIf { it > 0 }
@@ -163,7 +175,8 @@ private class AlbumBuilder(val code: String) {
             year,
             progress ?: (numbers.size + unnumbered.size),
             total.takeIf { progress != null },
-            universes
+            universes,
+            estimate.build()
         )
     }
 }
@@ -174,9 +187,13 @@ internal fun Sequence<Position>.summarize(): GalleryOptions {
     val albums = sortedMapOf<String, AlbumBuilder>()
     val choices = mutableMapOf<Facet, MutableSet<String>>()
     val counts = mutableMapOf<Facet, MutableMap<String, Long>>()
+    val properties = mutableMapOf<String?, PropertyChoices>()
+    val estimate = EstimateBuilder()
     var copies = 0L
     var foils = 0L
     for (p in this) {
+        properties.include(p)
+        estimate.add(p)
         val code = p.set?.lowercase()
         val number = p.collectorNumber
         unique.add(if (code != null && number != null) code to number else null to p.groupId)
@@ -195,7 +212,18 @@ internal fun Sequence<Position>.summarize(): GalleryOptions {
             }
         }
     }
-    return GalleryOptions(albums.values.map { it.build() }, unique.size, copies, foils, counts, choices)
+    return GalleryOptions(
+        albums.values.map {
+            it.build()
+        },
+        unique.size,
+        copies,
+        foils,
+        counts,
+        choices,
+        properties,
+        estimate.build()
+    )
 }
 
 internal val summaryFacets = listOf(Facet.TYPE, Facet.RARITY, Facet.COLOR, Facet.LANGUAGE)

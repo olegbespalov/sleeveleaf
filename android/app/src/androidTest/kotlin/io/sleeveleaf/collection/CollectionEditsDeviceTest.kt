@@ -86,6 +86,25 @@ class CollectionEditsDeviceTest {
         assertEquals(listOf(foil), repository.details(combined.variant).first()?.positions)
     }
 
+    @Test fun quickSearchIncludesManualAliasesWithoutReplacingTheTilePreview() = runBlocking {
+        desktop.publish(cards)
+        sync()
+        val card = ManualCard("Other printed title", "de", Finish.FOIL, 1, set = "GRD", collectorNumber = "7a")
+        val addition = edit(Change.Add(card))
+        repository.enqueue(addition)
+        reopen()
+
+        suspend fun find(name: String) =
+            navigate(name, repository.navigation.first(), emptyList(), emptyMap(), emptyMap())
+        val result = checkNotNull(find(card.name).single().card)
+        assertEquals(foil.variant(), result.variant)
+        assertEquals(foil.printedName, result.title)
+        assertEquals(foil.key.printingId, result.printing)
+        assertTrue(find(foil.name).any { it.card?.variant == result.variant })
+        repository.cancelUnsent(addition.operationId)
+        assertTrue(find(card.name).isEmpty())
+    }
+
     @Test fun normalizedManualLanguageSharesCountsFiltersAndEditsAfterUpgrade() = runBlocking {
         desktop.publish(listOf(english))
         sync()
@@ -537,6 +556,62 @@ class CollectionEditsDeviceTest {
         assertEquals(foil, repository.pending.first().single().current)
         repository.resolve(pending.edit.operationId, null)
         assertTrue(repository.pending.first().isEmpty())
+    }
+
+    @Test fun returningToACollectionSettlesLostAdditionBeforePublishingItsSnapshot() = runBlocking {
+        desktop.publish(listOf(english))
+        sync()
+        val add = edit(Change.Add(ManualCard("Folded Kite", "en", Finish.NONFOIL, 1)))
+        repository.enqueue(add)
+        desktop.reply = { throw IOException("reply lost") }
+        assertThrows(IOException::class.java) { runBlocking { sync() } }
+        val unsent = edit(Change.Add(ManualCard("Another", "en", Finish.FOIL, 1)))
+        repository.enqueue(unsent)
+
+        val other = Source(UUID.randomUUID(), UUID.randomUUID())
+        desktop.source = other
+        desktop.publish(listOf(foil))
+        sync(other)
+        repository.adjust(other, foil, 1)
+        reopen()
+        val saved = cards.single { it.key.printingId == "local-a" }
+        desktop.source = source
+        desktop.publish(listOf(english, saved))
+        desktop.reply = {
+            assertEquals(add, it)
+            Outcome.Applied(saved.key, saved.quantity, saved.revision)
+        }
+        desktop.interrupt = true
+        assertThrows(IOException::class.java) { runBlocking { sync() } }
+        assertEquals(listOf(add, add), desktop.received)
+        assertEquals(other, repository.confirmed.first()?.source)
+        assertEquals(2, repository.position(foil.key).first()?.quantity)
+        reopen()
+        desktop.interrupt = false
+        sync()
+        assertEquals(listOf(add, add), desktop.received)
+        val matches = repository.gallery(GalleryQuery(search = saved.name), 0, 10).first()
+        assertEquals(listOf(saved), matches.single().positions)
+        assertEquals(unsent, repository.pending.first().single().edit)
+        repository.cancelUnsent(unsent.operationId)
+        assertEquals(3L, repository.galleryOptions.first().copies)
+    }
+
+    @Test fun lostReplyFromBeforeRestoreIsNeverRetriedOnReturn() = runBlocking {
+        desktop.publish(listOf(english))
+        sync()
+        val add = edit(Change.Add(ManualCard("Folded Kite", "en", Finish.NONFOIL, 1)))
+        repository.enqueue(add)
+        assertEquals(add, repository.nextForDelivery(source))
+        desktop.source = Source(UUID.randomUUID(), UUID.randomUUID())
+        desktop.publish(listOf(foil))
+        sync(desktop.source)
+        val restored = source.copy(generation = UUID.randomUUID())
+        desktop.source = restored
+        desktop.publish(listOf(english))
+        sync()
+        assertEquals(Outcome.Restored(restored), repository.pending.first().single().outcome)
+        assertTrue(desktop.received.isEmpty())
     }
 
     @Test fun revocationSwitchAndRestoreDoNotReplayPendingWork() = runBlocking {

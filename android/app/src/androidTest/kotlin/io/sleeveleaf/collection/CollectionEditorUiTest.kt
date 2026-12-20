@@ -1,19 +1,28 @@
 package io.sleeveleaf.collection
 
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.sleeveleaf.scanner.MainActivity
 import io.sleeveleaf.scanner.R
+import java.security.MessageDigest
 import java.text.NumberFormat
 import java.util.UUID
 import kotlinx.coroutines.flow.asFlow
@@ -64,6 +73,165 @@ class CollectionEditorUiTest {
 
     private fun waitFor(text: String) {
         compose.waitUntil(10_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun swipingAcrossPagesKeepsOrderAndBackRestoresTheGallery() {
+        runBlocking {
+            val card = repository.gallery(GalleryQuery(), 0, 1).first().single().positions.first()
+            val positions = (1..51).map { i ->
+                card.copy(
+                    key = card.key.copy(printingId = "id-$i"),
+                    name = "Test $i",
+                    printedName = null,
+                    groupId = "group-$i",
+                    collectorNumber = i.toString(),
+                    lastAddedAt = (100 - i).toLong()
+                )
+            }
+            val raw = Json.encodeToString(positions).encodeToByteArray()
+            val chunk = Chunk(raw.size, positions.size, MessageDigest.getInstance("SHA-256").digest(raw).toHexString())
+            val source = checkNotNull(repository.confirmed.first()).source
+            val header = Message(Protocol.V1, Manifest(source, "pages", positions.size, listOf(chunk)))
+            repository.install(source, Json.encodeToString(header).encodeToByteArray(), listOf(raw).asFlow())
+        }
+        waitFor("Test 1")
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(50)
+        compose.onNodeWithText("Test 50").performClick()
+        waitFor(label(R.string.card_next))
+        compose.onRoot().performTouchInput { swipeLeft() }
+        waitFor("Test 51")
+        compose.onRoot().performTouchInput { swipeLeft() }
+        compose.onNodeWithText("Test 51").assertExists()
+        compose.onRoot().performTouchInput { swipeRight() }
+        waitFor("Test 50")
+        compose.onNodeWithText(label(R.string.collection_back)).performClick()
+        waitFor("Test 50")
+        compose.onNodeWithText("Test 1").assertDoesNotExist()
+    }
+
+    private fun browseLibrary() {
+        compose.runOnUiThread {
+            val model = CollectionPairingModel(compose.activity.application, repository)
+            compose.activity.setContent {
+                MaterialTheme {
+                    Column {
+                        LibraryNavigation(model, emptyMap(), {}) { CollectionScreen(model) {} }
+                    }
+                }
+            }
+        }
+        waitFor(label(R.string.quick_search))
+    }
+
+    @Test fun deckFiltersAndActivityUseSeparateQuantities() {
+        runBlocking {
+            val card = repository.gallery(GalleryQuery(language = "en", set = "grd"), 0, 1)
+                .first().single().positions.single()
+            val deck = UUID.randomUUID().toString()
+            val details = CardDetails(
+                rules = listOf(Rule("Sail {Q}")),
+                decks = listOf(deck),
+                quote = Quote(155, "2024-01-02", "cardmarket", "EUR")
+            )
+            val cards = listOf(card.copy(inDeck = true, details = details))
+            val batch = ActivityRecord(
+                5,
+                "2024-01-02",
+                true,
+                1,
+                BatchCounts(
+                    3, 3, 1, 0, 0, 0, 0, 3, 0, 0, mapOf("de" to 3), mapOf("creature" to 3),
+                    mapOf("rare" to 3), emptyMap()
+                )
+            )
+            fun descriptor(raw: ByteArray) =
+                Chunk(raw.size, 1, MessageDigest.getInstance("SHA-256").digest(raw).toHexString())
+            val raw = Json.encodeToString(cards).encodeToByteArray()
+            val history = Json.encodeToString(listOf(batch)).encodeToByteArray()
+            val library = Library(mapOf(deck to "Evening"), "cardmarket", listOf(descriptor(history)))
+            val source = checkNotNull(repository.confirmed.first()).source
+            val header = Message(Protocol.V1, Manifest(source, "library", 1, listOf(descriptor(raw)), library))
+            repository.install(source, Json.encodeToString(header).encodeToByteArray(), listOf(raw, history).asFlow())
+        }
+        browseLibrary()
+        compose.onNodeWithText(label(R.string.decks_tab)).performClick()
+        waitFor("Evening")
+        compose.onNodeWithText("Evening").performClick()
+        waitFor("Cardmarket Trend · 2024-01-02")
+        compose.onNodeWithText(label(R.string.gallery_filters)).performClick()
+        compose.onNodeWithText(label(R.string.card_properties)).performClick()
+        compose.onNodeWithText(label(R.string.card_rules)).performTextInput("absent")
+        compose.onNodeWithText(label(R.string.prop_apply)).performClick()
+        waitFor(label(R.string.collection_no_matches))
+        compose.onNodeWithText(compose.activity.getString(R.string.collection_copies, 2)).assertExists()
+        compose.onNodeWithText(label(R.string.activity_tab)).performClick()
+        waitFor(label(R.string.activity_undone))
+        compose.onNodeWithText(compose.activity.getString(R.string.collection_copies, 3)).assertExists()
+    }
+
+    @Test fun quickSearchOpensTheExactCachedLanguageWithoutAPreview() {
+        browseLibrary()
+        compose.onNodeWithText(label(R.string.quick_search)).performClick()
+        waitFor(label(R.string.quick_hint))
+        compose.onNodeWithText(label(R.string.quick_hint)).performTextInput("grd 7a")
+        val etched = hasText("Papiersegel") and hasText(label(R.string.etched), substring = true) and
+            hasAnyAncestor(isDialog())
+        compose.waitUntil(10_000) { compose.onAllNodes(etched).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(etched).performClick()
+        waitFor(label(R.string.edit_remove))
+        compose.onNodeWithText(compose.activity.getString(R.string.collection_location, "Binder C")).assertExists()
+    }
+
+    @Test fun quickSearchSwitchesAlbumsEvenWithDetailsOpen() {
+        browseLibrary()
+        fun openAlbum(code: String, title: String) {
+            compose.onNodeWithText(label(R.string.quick_search)).performClick()
+            waitFor(label(R.string.quick_hint))
+            compose.onNodeWithText(label(R.string.quick_hint)).performTextInput(code)
+            val album = hasText(title) and hasAnyAncestor(isDialog())
+            compose.waitUntil(10_000) { compose.onAllNodes(album).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(album).performClick()
+            waitFor(title)
+        }
+        openAlbum("grd", "Paper Garden")
+        waitFor("Paper Sail")
+        compose.onNodeWithText("Paper Sail").performClick()
+        waitFor(label(R.string.edit_remove))
+        openAlbum("rvr", "Quiet River")
+        waitFor("Blue Gate")
+        compose.onNodeWithText(label(R.string.edit_remove)).assertDoesNotExist()
+    }
+
+    @Test fun removalAndSyncIdentifyTwoPositionsWithTheSameVisibleLabels() {
+        val positions = runBlocking {
+            repository.gallery(GalleryQuery(set = "rvr"), 0, 10).first().single().positions
+        }
+        val source = runBlocking { checkNotNull(repository.confirmed.first()).source }
+        compose.runOnUiThread {
+            val model = CollectionPairingModel(compose.activity.application, repository)
+            compose.activity.setContent {
+                MaterialTheme {
+                    Column {
+                        QuantityControls(model, source, positions.first(), null)
+                        PendingChanges(model, source, busy = false)
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText(label(R.string.edit_remove)).performClick()
+        compose.onNode(hasText(positions.first().key.printingId) and hasAnyAncestor(isDialog())).assertExists()
+        compose.onNodeWithText(label(R.string.cancel)).performClick()
+        runBlocking {
+            for (p in positions) repository.enqueue(Edit(source, UUID.randomUUID(), p.changeTo(0)))
+        }
+        for (p in positions) waitFor(p.key.printingId)
+        runBlocking {
+            val first = checkNotNull(repository.nextForDelivery(source))
+            repository.recordReply(source, EditReply(first.operationId, Outcome.Conflict(positions.first())))
+            repository.markSynced(source, checkNotNull(repository.confirmed.first()).snapshotId)
+        }
+        waitFor(label(R.string.edit_conflict))
+        for (p in positions) compose.onNodeWithText(p.key.printingId).assertExists()
     }
 
     @Test fun changingSortKeepsTheSelectedTokenFilterAndCollectionTotals() {

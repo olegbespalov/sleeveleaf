@@ -26,6 +26,8 @@ internal fun CardOrder.label() = when (this) {
     CardOrder.YEAR_ASC -> R.string.sort_year_asc
     CardOrder.MOST -> R.string.sort_quantity_desc
     CardOrder.FEWEST -> R.string.sort_quantity_asc
+    CardOrder.PRICE_ASC -> R.string.price_ascending
+    CardOrder.PRICE_DESC -> R.string.price_descending
 }
 
 internal fun SetOrder.label() = when (this) {

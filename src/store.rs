@@ -22,6 +22,7 @@ use uuid::Uuid;
 pub mod activity;
 pub mod backup;
 mod collection_export;
+mod collection_library;
 mod schema;
 mod startup;
 pub mod storage;

@@ -101,6 +101,27 @@ number order. Three versions of number 7a count once toward completion.
 If the desktop doesn't know the set size yet, you'll see only the owned
 count. Sync once with an updated desktop to get the new filters and set years.
 
+Use **Quick search** for a card, set, deck or section. Try a name with a
+typo or a set code and number such as `GRD 7a`. In **Filters → Card properties**,
+combine an English rules phrase with a keyword, subtype or range. A subtype
+and combat stats must match the same face. Choose **Variable** for printed
+values such as `1+*`.
+
+Open a card to read its faces, mana costs, English rules and artist credits.
+Tap a cached preview to enlarge it. Swipe left or right to follow the current
+gallery order. Links to other versions and related cards cover everything
+you own, even when filters hide those cards.
+
+**Decks** shows the decks you made on the desktop. Changing a linked
+quantity updates every deck that uses it. **Activity** shows the original
+counts for each addition, including batches later undone. Manage deck
+membership and undo additions on the desktop.
+
+If the desktop has saved prices, sync to see its selected market, quote date
+and price per copy. Totals cover the whole collection, set or deck. Partial
+estimates show how many copies have prices. Changing the market on the
+computer takes effect on the phone after the next sync.
+
 Open a card and use **+**, **−** or the copies field. When several positions
 share a tile, choose the one you want. Removing a variant removes its links
 from every deck. Other languages and finishes stay in the collection.

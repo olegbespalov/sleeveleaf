@@ -25,7 +25,7 @@ internal const val ACTIVE_SLOT = "(SELECT slot FROM confirmed_snapshot WHERE sin
 
 /** Reuse one database helper for the app's confirmed collection. */
 internal class CollectionSnapshotDatabase(context: Context, name: String = "confirmed-collection.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 9) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 10) {
     val installs = Mutex()
     val changes = MutableStateFlow(0L)
 
@@ -67,16 +67,18 @@ internal class CollectionSnapshotDatabase(context: Context, name: String = "conf
             """.trimIndent()
         )
         db.addGalleryColumns()
+        db.createLibrary()
         db.createEditQueue()
         db.execSQL("CREATE INDEX collection_variants ON collection_position(slot, group_id, language, finish)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..8 && newVersion == 9) {
+        check(oldVersion in 1..9 && newVersion == 10) {
             "Unsupported collection database upgrade: $oldVersion to $newVersion"
         }
+        db.addGalleryColumns()
+        db.createLibrary()
         if (oldVersion < 7) {
-            db.addGalleryColumns()
             db.rebuildGalleryIndex()
             db.createEditQueue()
         }
@@ -98,7 +100,7 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
                     null
                 ).use { it.moveToFirst() }
                 if (!pending) {
-                    delete("collection_position", null, null)
+                    for (table in snapshotTables) delete(table, null, null)
                     delete("confirmed_snapshot", null, null)
                     cleared = true
                 }
@@ -146,6 +148,49 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         }
     }
 
+    override val decks = read { db ->
+        db.rawQuery("SELECT id, name FROM collection_deck WHERE slot = $ACTIVE_SLOT ORDER BY name COLLATE NOCASE", null)
+            .use { cursor ->
+                buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) }
+            }
+    }
+
+    override fun activity(limit: Int) = read { db ->
+        db.rawQuery(
+            "SELECT payload FROM collection_activity WHERE slot = $ACTIVE_SLOT ORDER BY id DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(Json.decodeFromString<ActivityRecord>(cursor.getString(0))) }
+        }
+    }
+
+    override val navigation = read { db ->
+        db.rawQuery("SELECT payload FROM visible_position ORDER BY display_key, language, finish", null).use { cursor ->
+            buildMap<Variant, NavCard> {
+                while (cursor.moveToNext()) {
+                    val p = Json.decodeFromString<Position>(cursor.getString(0))
+                    val card = NavCard(p)
+                    val first = putIfAbsent(card.variant, card)
+                    if (first != null) {
+                        put(card.variant, first.copy(names = (first.names + card.names).distinct()))
+                    }
+                }
+            }.values.toList()
+        }
+    }
+
+    override fun related(groups: List<String>) = read { db ->
+        groups.distinct().chunked(400).flatMap { ids ->
+            val marks = ids.joinToString { "?" }
+            db.positions(
+                "SELECT payload FROM visible_position WHERE group_id IN ($marks) ORDER BY display_key",
+                ids.toTypedArray()
+            )
+        }.groupBy(Position::variant).map { (variant, positions) -> GalleryRow(variant, positions) }
+    }
+
+    override fun deckOptions(deck: String) = read { it.summarize(null, deck) }
+
     override val galleryOptions = read { it.summarize(null) }
 
     override fun albumOptions(code: String) = read { it.summarize(code) }
@@ -157,6 +202,9 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         require(offset >= 0 && limit > 0)
         val filters = mutableListOf<String>()
         val args = mutableListOf<String>()
+        query.deck?.let {
+            args.add(deckKey(it))
+        }
         (query.album ?: query.set)?.let {
             filters.add("set_code = ?")
             args.add(it.lowercase())
@@ -171,12 +219,14 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         // A facet match selects the tile. Its quantity, dates and edit targets
         // still cover all positions of that exact language and finish.
         val groupFilters = mutableListOf<String>()
-        if (query.filters.isNotEmpty()) {
-            val facets = query.filters.entries.joinToString(" AND ") { (facet, value) ->
+        if (query.filters.isNotEmpty() || query.properties.active) {
+            val facets = query.filters.entries.map { (facet, value) ->
                 args.add(facetKey(facet, value))
                 "instr(facets, ?) > 0"
             }
-            groupFilters.add("MAX($facets) = 1")
+            val conditions = facets.toMutableList()
+            if (query.properties.active) conditions.add(query.properties.predicate(query.selected(Facet.TYPE), args))
+            groupFilters.add("MAX(${conditions.joinToString(" AND ")}) = 1")
         }
         val search = foldSearchText(query.search.trim())
         if (search.isNotEmpty()) {
@@ -187,27 +237,31 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         args.add(offset.toString())
         // Apply the same deterministic order to both the page and its expanded positions.
         val sort = when (query.order) {
-            CardOrder.NAME, CardOrder.YEAR_ASC, CardOrder.YEAR_DESC, CardOrder.MOST, CardOrder.FEWEST ->
+            CardOrder.NAME, CardOrder.YEAR_ASC, CardOrder.YEAR_DESC, CardOrder.MOST, CardOrder.FEWEST,
+            CardOrder.PRICE_ASC, CardOrder.PRICE_DESC ->
                 if (query.album == null) query.order.sql + ", " + CardOrder.RECENT.sql else query.order.sql
             else -> query.order.sql
         }
         val order = sort + ", album, number IS NULL, number, group_id, " +
             "CASE finish WHEN 'NONFOIL' THEN 0 WHEN 'FOIL' THEN 1 ELSE 2 END, language"
-        // Only name and year need the representative before applying the page limit.
+        // Name, year and unit price need the representative before applying the page limit.
         val page = when (query.order) {
-            CardOrder.NAME, CardOrder.YEAR_ASC, CardOrder.YEAR_DESC ->
+            CardOrder.NAME, CardOrder.YEAR_ASC, CardOrder.YEAR_DESC, CardOrder.PRICE_ASC, CardOrder.PRICE_DESC ->
                 """
-                SELECT grouped.*, representative.sort_name AS name, representative.release_year AS year
-                FROM grouped JOIN visible_position AS representative USING (group_id, language, finish, display_key)
+                SELECT grouped.*, representative.sort_name AS name, representative.release_year AS year,
+                    representative.unit_cents AS price
+                FROM grouped JOIN scoped AS representative USING (group_id, language, finish, display_key)
                 """
             else -> "SELECT * FROM grouped"
         }
         val sql = """
-            WITH grouped AS (
+            WITH scoped AS (
+                SELECT * FROM visible_position ${if (query.deck != null) "WHERE instr(deck_ids, ?) > 0" else ""}
+            ), grouped AS (
                 SELECT group_id, language, finish, MIN(display_key) AS display_key,
                     MIN(set_code) AS album, MIN(sort_number) AS number, MAX(added_at) AS added,
                     MAX(local_addition) AS local_order, SUM(quantity) AS copies
-                FROM visible_position
+                FROM scoped AS p
                 ${if (filters.isEmpty()) "" else "WHERE " + filters.joinToString(" AND ")}
                 GROUP BY group_id, language, finish
                 ${if (groupFilters.isEmpty()) "" else "HAVING " + groupFilters.joinToString(" AND ")}
@@ -217,7 +271,7 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
                 LIMIT ? OFFSET ?
             )
             SELECT position.payload
-            FROM page JOIN visible_position AS position USING (group_id, language, finish)
+            FROM page JOIN scoped AS position USING (group_id, language, finish)
             ORDER BY $order, position.display_key
         """.trimIndent()
         return read { db ->
@@ -258,11 +312,23 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
                     if (it.moveToFirst()) it.getInt(0) else 0
                 }
                 // Discard any rows staged by an interrupted transfer.
-                db.delete("collection_position", "slot = ?", arrayOf(inactiveSlot.toString()))
-                incoming.stage(chunks) { rows ->
+                db.clearSlot(inactiveSlot)
+                incoming.stage(chunks, history = { records ->
+                    db.writeTransaction {
+                        for (record in records) {
+                            execSQL(
+                                "INSERT INTO collection_activity VALUES (?, ?, ?)",
+                                arrayOf<Any>(inactiveSlot, record.id, Json.encodeToString(record))
+                            )
+                        }
+                    }
+                }) { rows ->
                     currentCoroutineContext().ensureActive()
                     db.writeTransaction {
-                        for (row in rows) insertOrThrow("collection_position", null, row.values(inactiveSlot))
+                        for (row in rows) {
+                            insertOrThrow("collection_position", null, row.values(inactiveSlot))
+                            indexFaces(inactiveSlot, row)
+                        }
                     }
                 }
                 currentCoroutineContext().ensureActive()
@@ -277,8 +343,11 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
                     }
                     insertWithOnConflict("confirmed_snapshot", null, metadata, SQLiteDatabase.CONFLICT_REPLACE)
                         .also { check(it == 1L) }
+                    for ((id, name) in incoming.library?.decks.orEmpty()) {
+                        execSQL("INSERT INTO collection_deck VALUES (?, ?, ?)", arrayOf<Any>(inactiveSlot, id, name))
+                    }
                     reconcile(incoming.source)
-                    delete("collection_position", "slot = ?", arrayOf((1 - inactiveSlot).toString()))
+                    clearSlot(1 - inactiveSlot)
                 }
                 database.changes.update { it + 1 }
             }
@@ -335,11 +404,16 @@ private fun SQLiteDatabase.positions(sql: String, args: Array<String>): List<Pos
         }
     }
 
-private fun Position.variant() = Variant(groupId, key.language, key.finish)
+internal fun Position.variant() = Variant(groupId, key.language, key.finish)
 
-private fun SQLiteDatabase.summarize(code: String?): GalleryOptions {
-    val where = if (code == null) "" else " WHERE set_code = ?"
-    return rawQuery("SELECT payload FROM visible_position$where", code?.let { arrayOf(it) }).use { cursor ->
+private fun SQLiteDatabase.summarize(code: String?, deck: String? = null): GalleryOptions {
+    val where = when {
+        deck != null -> " WHERE instr(deck_ids, ?) > 0"
+        code != null -> " WHERE set_code = ?"
+        else -> ""
+    }
+    val parameter = deck?.let(::deckKey) ?: code
+    return rawQuery("SELECT payload FROM visible_position$where", parameter?.let { arrayOf(it) }).use { cursor ->
         sequence {
             while (cursor.moveToNext()) yield(Json.decodeFromString<Position>(cursor.getString(0)))
         }.summarize()
@@ -357,7 +431,9 @@ private fun SQLiteDatabase.addGalleryColumns() {
         "added_at INTEGER",
         "local_addition INTEGER",
         "quantity INTEGER",
-        "facets TEXT"
+        "facets TEXT",
+        "unit_cents INTEGER",
+        "deck_ids TEXT"
     )) {
         if (column.substringBefore(' ') !in columns) execSQL("ALTER TABLE collection_position ADD COLUMN $column")
     }
@@ -426,6 +502,8 @@ private fun Position.indexValues() = ContentValues().apply {
     put("release_year", releaseYear)
     put("added_at", lastAddedAt)
     put("quantity", quantity)
+    put("unit_cents", details?.quote?.cents)
+    put("deck_ids", details?.decks?.joinToString("", transform = ::deckKey))
     put(
         "facets",
         buildString {
@@ -444,4 +522,26 @@ internal fun Position.values(slot: Int) = indexValues().apply {
     put("group_id", groupId)
     put("set_code", set?.lowercase())
     put("payload", Json.encodeToString(this@values))
+}
+
+private fun deckKey(id: String) = "|$id|"
+
+private val snapshotTables = listOf("collection_position", "collection_deck", "collection_activity", "card_face")
+
+private fun SQLiteDatabase.clearSlot(slot: Int) {
+    for (table in snapshotTables) delete(table, "slot = ?", arrayOf(slot.toString()))
+}
+
+private fun SQLiteDatabase.createLibrary() {
+    execSQL("CREATE TABLE IF NOT EXISTS collection_deck(slot INTEGER, id TEXT, name TEXT, PRIMARY KEY(slot, id))")
+    execSQL(
+        "CREATE TABLE IF NOT EXISTS collection_activity(slot INTEGER, id INTEGER, payload TEXT, PRIMARY KEY(slot, id))"
+    )
+    execSQL(
+        """CREATE TABLE IF NOT EXISTS card_face(
+            slot INTEGER, printing_id TEXT, ordinal INTEGER, rules TEXT, keywords TEXT,
+            mana REAL, types TEXT, subtypes TEXT, power REAL, toughness REAL,
+            power_variable INTEGER, toughness_variable INTEGER,
+            PRIMARY KEY(slot, printing_id, ordinal)) WITHOUT ROWID"""
+    )
 }

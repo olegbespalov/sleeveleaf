@@ -500,8 +500,13 @@ async fn manifest(
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
     let gallery = headers.get("Sleeveleaf-Gallery").is_some_and(|v| v == "1");
+    let library = headers.get("Sleeveleaf-Library").is_some_and(|v| v == "1");
     let snapshot = authorized_read(shared.clone(), &headers, move |db, _| {
-        db.prepare_sync_snapshot(gallery)
+        if library {
+            db.prepare_library_snapshot()
+        } else {
+            db.prepare_sync_snapshot(gallery)
+        }
     })
     .await?;
     // Recheck because preparation may overlap with revocation or a restore.

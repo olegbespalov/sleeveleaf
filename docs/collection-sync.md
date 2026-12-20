@@ -170,6 +170,40 @@ franchise keys. It contains the following fields.
   each unnumbered group once across languages and finishes.
   No checklist is transferred.
 
+### Offline library extension
+
+Android also sends `Sleeveleaf-Library: 1` on the manifest request. This
+opts into the gallery fields and two additional objects. An older desktop
+can ignore the new header. A gallery-only client continues to receive
+the gallery-only format. Neither edit replies nor the scanner negotiate
+this extension.
+
+- Manifest `library_v1` contains `decks` (UUID to name, including empty
+  decks), `market` (`cardmarket` or `scryfall`) and `history` (chunk descriptors).
+- Position `details_v1` contains the exact position's deck UUIDs, optional
+  `quote` in integer cents with market, currency and date, plus saved
+  `faces`, `costs`, `rules`, `artists`, `keywords` and card-level `mana` value.
+  Only the selected market and exact finish can supply a quote. Cardmarket
+  uses EUR and Scryfall uses USD. Android never downloads a price guide.
+- A face carries an optional name and type line, its types and subtypes,
+  and printed power and toughness as strings. Match English rules within
+  one section, ignoring case and whitespace differences. Rules without a
+  unique face heading on a split card stay separate.
+- `reprints` and `linked` are ordered lists of owned group IDs resolved
+  by desktop. Android looks up visible variants across the whole local
+  collection, including pending removals, before showing links.
+
+Download history immediately after inventory using consecutive chunk
+indices, even if inventory is empty. The history descriptors use the same
+size and digest checks. Their `positions` field counts batch records and
+does not contribute to manifest `position_count`. Each batch has a
+descending numeric `id`, desktop local `time`, `undone` flag, original
+position count and desktop summary `counts` for the quantities added.
+History cannot create inventory or edits. The snapshot ID covers both
+lists of descriptors, deck names and market. Publish the entire snapshot
+in one transaction, replacing previous deck and history rows as well as
+inventory. A failed transfer leaves all three views on the previous version.
+
 ### Optional offline previews
 
 The phone posts `{"source": …, "ids": […]}` inside the v1 envelope.
@@ -251,7 +285,11 @@ edit or a new snapshot refreshes the loaded range in one query.
 The edit queue lives in the same private database, separate from the two
 snapshot slots and the scanner outbox. Gallery queries overlay local changes
 before filtering and paging. The Sync tab keeps pending removals visible.
-Only the active collection’s edits are displayed or eligible for delivery.
+Only the active collection displays pending edits and can start sending new
+ones. When switching back to a collection, retry unacknowledged requests
+for the verified collection ID and generation before downloading its snapshot.
+Store the replies without changing the visible collection. This prevents a
+committed addition from appearing twice after a lost reply.
 Local additions and quantity increases sort after dated copies in chronological
 order and first in **Recently added**. A local sequence preserves their order
 across restarts and retries. The desktop supplies the confirmed dates after sync.

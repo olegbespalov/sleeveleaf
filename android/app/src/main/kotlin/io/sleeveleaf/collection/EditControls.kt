@@ -170,6 +170,7 @@ internal fun QuantityControls(model: CollectionPairingModel, source: Source, pos
 private fun Identity(position: Position) {
     Text(position.printedName ?: position.name, style = MaterialTheme.typography.titleMedium)
     printingLabel(position)?.let { Text(it) }
+    Text(position.key.printingId, style = MaterialTheme.typography.bodySmall)
     Text(languageLabel(position.key.language) + " · " + finishLabel(position.key.finish.name.lowercase()))
     position.location?.let { Text(stringResource(R.string.collection_location, it)) }
 }

@@ -5,22 +5,30 @@ import android.graphics.BitmapFactory
 import android.util.AtomicFile
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import io.sleeveleaf.scanner.R
 import java.io.File
 import java.io.IOException
@@ -159,7 +167,18 @@ internal class CollectionArtwork(private val root: File) {
 
 @Composable
 internal fun CardPreview(cache: CollectionArtwork, source: Source, position: Position, large: Boolean = false) {
-    val id = position.key.printingId
+    CachedPreview(cache, source, position.key.printingId, position.collectorNumber, position.referenceArt, large)
+}
+
+@Composable
+internal fun CachedPreview(
+    cache: CollectionArtwork,
+    source: Source,
+    id: String,
+    number: String?,
+    reference: Boolean,
+    large: Boolean = false
+) {
     key(source, id) {
         val bitmap by produceState<Bitmap?>(null, cache) {
             withContext(Dispatchers.IO) { cache.observe(source, id).collect { value = it } }
@@ -169,13 +188,27 @@ internal fun CardPreview(cache: CollectionArtwork, source: Source, position: Pos
         val art = bitmap
         if (art == null) {
             Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-                Text(position.collectorNumber ?: "◇", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                Text(number ?: "◇", maxLines = 1, style = MaterialTheme.typography.labelMedium)
             }
         } else {
+            var enlarged by remember { mutableStateOf(false) }
+            val zoom = if (large) {
+                Modifier.clickable(onClickLabel = stringResource(R.string.art_zoom)) { enlarged = true }
+            } else {
+                Modifier
+            }
+            if (enlarged) {
+                Dialog(onDismissRequest = { enlarged = false }) {
+                    Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
+                        Image(art.asImageBitmap(), stringResource(R.string.art_zoom), Modifier.fillMaxWidth())
+                        TextButton(onClick = { enlarged = false }) { Text(stringResource(R.string.art_close)) }
+                    }
+                }
+            }
             Image(
                 art.asImageBitmap(),
-                contentDescription = if (position.referenceArt) stringResource(R.string.art_reference) else null,
-                modifier = modifier
+                contentDescription = if (reference) stringResource(R.string.art_reference) else null,
+                modifier = modifier.then(zoom)
             )
         }
     }

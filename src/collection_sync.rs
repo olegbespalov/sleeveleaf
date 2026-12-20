@@ -108,6 +108,8 @@ pub struct Position {
     pub reference_art: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gallery_v1: Option<GalleryFields>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details_v1: Option<CardDetails>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
@@ -124,6 +126,54 @@ pub struct GalleryFields {
     pub counts_for_progress: bool,
 }
 
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct CardDetails {
+    pub faces: Vec<Face>,
+    pub rules: Vec<crate::catalog::OracleSection>,
+    pub costs: Vec<String>,
+    pub artists: Vec<crate::catalog::ArtistCredit>,
+    pub keywords: Vec<String>,
+    pub mana: Option<serde_json::Number>,
+    pub reprints: Vec<String>,
+    pub linked: Vec<String>,
+    pub decks: Vec<Uuid>,
+    pub quote: Option<Quote>,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Face {
+    pub name: Option<String>,
+    pub line: Option<String>,
+    pub types: Vec<CardType>,
+    pub subtypes: Vec<String>,
+    pub power: Option<String>,
+    pub toughness: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Quote {
+    pub cents: i64,
+    pub date: String,
+    pub market: String,
+    pub currency: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Library {
+    pub decks: std::collections::BTreeMap<Uuid, String>,
+    pub market: String,
+    pub history: Vec<Chunk>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ActivityRecord {
+    pub id: i64,
+    pub time: String,
+    pub undone: bool,
+    pub positions: usize,
+    pub counts: serde_json::Value,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -131,6 +181,8 @@ pub struct Manifest {
     pub snapshot_id: String,
     pub position_count: u32,
     pub chunks: Vec<Chunk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_v1: Option<Library>,
 }
 
 impl Manifest {
@@ -148,7 +200,12 @@ impl Manifest {
             "too many positions"
         );
         let mut count = 0u32;
-        for chunk in &self.chunks {
+        for (index, chunk) in self
+            .chunks
+            .iter()
+            .chain(self.library_v1.iter().flat_map(|l| &l.history))
+            .enumerate()
+        {
             ensure!(
                 (1..=MAX_CHUNK_BYTES).contains(&chunk.bytes),
                 "invalid chunk size"
@@ -162,9 +219,11 @@ impl Manifest {
                         .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
                 "invalid digest"
             );
-            count = count
-                .checked_add(chunk.positions)
-                .ok_or_else(|| anyhow::anyhow!("too many positions"))?;
+            if index < self.chunks.len() {
+                count = count
+                    .checked_add(chunk.positions)
+                    .ok_or_else(|| anyhow::anyhow!("too many positions"))?;
+            }
         }
         ensure!(count == self.position_count, "incomplete manifest");
         Ok(())
@@ -230,8 +289,41 @@ pub struct PreparedSnapshot {
 }
 
 impl PreparedSnapshot {
-    pub(crate) fn new(source: Source, positions: Vec<Position>) -> Result<Self> {
+    pub(crate) fn new(
+        source: Source,
+        positions: Vec<Position>,
+        extension: Option<(Library, Vec<ActivityRecord>)>,
+    ) -> Result<Self> {
         let position_count = u32::try_from(positions.len())?;
+        let (descriptors, mut chunks) = Self::encode_records(positions)?;
+        let library_v1 = if let Some((mut library, activity)) = extension {
+            let (history, bodies) = Self::encode_records(activity)?;
+            library.history = history;
+            chunks.extend(bodies);
+            Some(library)
+        } else {
+            None
+        };
+        let inventory = (Protocol::V1, &source, position_count, &descriptors);
+        let identity = match &library_v1 {
+            Some(library) => serde_json::to_vec(&(inventory, library))?,
+            None => serde_json::to_vec(&inventory)?,
+        };
+        let manifest = Manifest {
+            source,
+            snapshot_id: format!("{:x}", Sha256::digest(identity)),
+            position_count,
+            chunks: descriptors,
+            library_v1,
+        };
+        manifest.validate()?;
+        Ok(Self {
+            manifest: Message::new(manifest),
+            chunks,
+        })
+    }
+
+    fn encode_records(records: Vec<impl Serialize>) -> Result<(Vec<Chunk>, Vec<Vec<u8>>)> {
         let mut descriptors = Vec::new();
         let mut chunks = Vec::new();
         let mut raw = vec![b'['];
@@ -245,12 +337,12 @@ impl PreparedSnapshot {
             raw.truncate(1);
             Ok(())
         };
-        for position in positions {
+        for position in records {
             row.clear();
             serde_json::to_writer(&mut row, &position)?;
             ensure!(
                 row.len() <= MAX_CHUNK_BYTES - 2,
-                "position exceeds chunk limit"
+                "record exceeds chunk limit"
             );
             let separator = usize::from(count > 0);
             if raw.len() + separator + row.len() + 1 > MAX_CHUNK_BYTES {
@@ -266,18 +358,7 @@ impl PreparedSnapshot {
         if count > 0 {
             finish_chunk(&mut raw, count)?;
         }
-        let identity = serde_json::to_vec(&(Protocol::V1, &source, position_count, &descriptors))?;
-        let manifest = Manifest {
-            source,
-            snapshot_id: format!("{:x}", Sha256::digest(identity)),
-            position_count,
-            chunks: descriptors,
-        };
-        manifest.validate()?;
-        Ok(Self {
-            manifest: Message::new(manifest),
-            chunks,
-        })
+        Ok((descriptors, chunks))
     }
 
     pub fn manifest(&self) -> &Message<Manifest> {

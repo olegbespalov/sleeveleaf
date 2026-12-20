@@ -1,7 +1,7 @@
 # Sleeveleaf on Android · Offline collection and two-way LAN sync
 
-Planning document. The [current Android app](../README.md#scan-cards-with-android)
-scans cards from one set. This plan adds browsing and editing to the same app.
+The [Android app](../README.md#edit-your-collection-on-android) supports
+offline browsing and editing alongside the one-set scanner.
 See the [collection sync contract](collection-sync.md) for wire formats and shared fixtures.
 
 ## What the first version should do
@@ -157,7 +157,7 @@ Use the direct address first so development can continue while N3 is underway.
 
 ### V · Bring browsing closer to desktop
 
-V1 joins the first release. V2–V9 are proposals for later releases.
+V1 covers the preview cache. V2–V9 extend the offline collection.
 Follow [desktop collection behavior](collection.md) and reuse the Android
 gallery for each scope. Each task includes its own versioned data extension,
 import and UI tests. Agree on any expansion of the current Android data

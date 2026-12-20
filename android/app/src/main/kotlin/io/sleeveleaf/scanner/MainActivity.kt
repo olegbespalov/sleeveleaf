@@ -53,6 +53,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -74,6 +75,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.sleeveleaf.collection.CollectionPairingApp
 import io.sleeveleaf.collection.CollectionPairingModel
 import io.sleeveleaf.collection.CollectionScreen
+import io.sleeveleaf.collection.LibraryNavigation
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -116,23 +118,33 @@ private fun SleeveleafApp(
 ) {
     var section by rememberSaveable { mutableStateOf(Section.Collection) }
     val state = rememberSaveableStateHolder()
+    var navigation by remember { mutableStateOf(0) }
+    val sections = (Section.entries.map { it.label } + listOf(R.string.decks_tab, R.string.activity_tab))
+        .associateWith { stringResource(it) }
     BackHandler(enabled = section != Section.Collection) { section = Section.Collection }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         PrimaryTabRow(selectedTabIndex = section.ordinal) {
             for (destination in Section.entries) {
                 Tab(
                     selected = section == destination,
-                    onClick = { section = destination },
+                    onClick = {
+                        section = destination
+                        navigation++
+                    },
                     text = { Text(stringResource(destination.label)) }
                 )
             }
         }
-        state.SaveableStateProvider(section.name) {
-            when (section) {
-                Section.Collection -> CollectionScreen(collection) { section = Section.Sync }
-                Section.Sets -> CollectionScreen(collection, sets = true) { section = Section.Sync }
-                Section.Scanner -> ScannerApp(scanner, onUiLanguage)
-                Section.Sync -> CollectionPairingApp(collection)
+        key(navigation, section) {
+            LibraryNavigation(collection, sections, { id -> section = Section.entries.first { it.label == id } }) {
+                state.SaveableStateProvider(section.name) {
+                    when (section) {
+                        Section.Collection -> CollectionScreen(collection) { section = Section.Sync }
+                        Section.Sets -> CollectionScreen(collection, sets = true) { section = Section.Sync }
+                        Section.Scanner -> ScannerApp(scanner, onUiLanguage)
+                        Section.Sync -> CollectionPairingApp(collection)
+                    }
+                }
             }
         }
     }
