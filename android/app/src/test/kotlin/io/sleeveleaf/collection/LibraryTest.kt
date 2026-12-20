@@ -1,9 +1,11 @@
 package io.sleeveleaf.collection
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -49,6 +51,22 @@ class LibraryTest {
         val source = "{1}{R} {T}: Pay {W/B}{2/G}{U/P} or {X}.\n{?} {{B}} {W/W} {} {E} {unclosed {G}"
         val codes = cardSymbols(source).map { source.substring(it) }
         assertEquals(listOf("{1}", "{R}", "{T}", "{W/B}", "{2/G}", "{U/P}", "{X}", "{E}"), codes)
+    }
+
+    @Test fun boundedSearchKeepsLateExactMatchesAndCanStopMidScan() {
+        val rows = List(250) { id ->
+            NavCard(cards.first().copy(groupId = "g$id", name = "Test Kite", collectorNumber = id.toString()))
+        } + NavCard(cards.first().copy(groupId = "exact", name = "Test"))
+        fun find(limit: Int) = navigate("test", rows, emptyList(), emptyMap(), emptyMap(), limit)
+        val first = find(QUICK_PAGE)
+        assertEquals("exact", first.first().card?.variant?.groupId)
+        assertEquals(find(Int.MAX_VALUE).take(QUICK_PAGE), first)
+        var checks = 0
+        assertThrows(CancellationException::class.java) {
+            navigate("test", rows, emptyList(), emptyMap(), emptyMap(), QUICK_PAGE) {
+                if (++checks == 2) throw CancellationException()
+            }
+        }
     }
 
     @Test fun quickSearchRanksExactVariantsWithoutDependingOnArtOrDecks() {

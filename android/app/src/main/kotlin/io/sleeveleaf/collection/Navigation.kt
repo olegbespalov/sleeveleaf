@@ -1,6 +1,8 @@
 package io.sleeveleaf.collection
 
+import java.util.PriorityQueue
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 internal sealed interface Destination {
     data class Album(val code: String) : Destination
@@ -19,6 +21,9 @@ internal data class NavCard(
     val printing: String,
     val reference: Boolean
 ) {
+    @Transient
+    val collectorKey = if (set != null && number != null) normalized("$set $number") else null
+
     constructor(p: Position) : this(
         p.variant(),
         p.printedName ?: p.name,
@@ -33,35 +38,60 @@ internal data class NavCard(
 
 internal data class Hit(val destination: Destination, val title: String, val card: NavCard? = null)
 
+internal const val QUICK_PAGE = 40
+
+private data class Ranked(val score: Int, val order: Int, val hit: Hit)
+
 internal fun navigate(
     input: String,
     cards: List<NavCard>,
     sets: List<OwnedSet>,
     decks: Map<String, String>,
-    sections: Map<Int, String>
+    sections: Map<Int, String>,
+    limit: Int = Int.MAX_VALUE,
+    checkActive: () -> Unit = {}
 ): List<Hit> {
+    require(limit > 0)
     val query = normalized(input)
-    val ranked = mutableListOf<Pair<Int, Hit>>()
+    val order = compareBy<Ranked>({ it.score }, { it.hit.title }, { it.order })
+    // Keep the worst retained hit at the head, preserving input order for equal titles.
+    val ranked = PriorityQueue(order.reversed())
+    var sequence = 0
     fun add(hit: Hit, score: Int?) {
-        if (score != null) ranked.add(score to hit)
+        if (score == null) return
+        val candidate = Ranked(score, sequence++, hit)
+        if (ranked.size == limit) {
+            if (order.compare(candidate, ranked.element()) >= 0) return
+            ranked.remove()
+        }
+        ranked.add(candidate)
     }
     for ((id, title) in sections) {
         add(Hit(Destination.Section(id), title), rank(normalized(title), query))
     }
     if (query.isNotEmpty()) {
-        for (card in cards) {
-            val exact = card.set != null && card.number != null &&
-                query == normalized("${card.set} ${card.number}")
-            val score = if (exact) 0 else card.names.mapNotNull { rank(it, query) }.minOrNull()
+        for ((index, card) in cards.withIndex()) {
+            if (index % 64 == 0) checkActive()
+            var score = if (card.collectorKey == query) 0 else null
+            for (name in card.names) {
+                if (score == 0) break
+                val current = rank(name, query) ?: continue
+                score = minOf(current, score ?: current)
+            }
             if (score != null) add(Hit(Destination.Card(card.variant), card.title, card), score)
         }
         for (album in sets) {
+            checkActive()
             val score = listOf(album.code, album.name).mapNotNull { rank(normalized(it), query) }.minOrNull()
             add(Hit(Destination.Album(album.code), album.name), score)
         }
-        for ((id, name) in decks) add(Hit(Destination.Deck(id), name), rank(normalized(name), query))
+        for ((id, name) in decks) {
+            checkActive()
+            add(Hit(Destination.Deck(id), name), rank(normalized(name), query))
+        }
     }
-    return ranked.sortedWith(compareBy({ it.first }, { it.second.title })).map { it.second }
+    checkActive()
+    return ranked.sortedWith(order).map { it.hit }
 }
 
 private fun rank(name: String, query: String): Int? {

@@ -172,4 +172,5 @@
     <string name="scan_no_snapshot">Синхронизируйте коллекцию, чтобы увидеть свои экземпляры.</string>
     <string name="batch_quantity_limit">После изменения будет больше 1 000 000 экземпляров.</string>
     <string name="scan_printing_missing">Этот вариант карты или обработки больше недоступен. Выберите замену перед отправкой.</string>
+    <string name="quick_more">Показать все результаты</string>
 </resources>

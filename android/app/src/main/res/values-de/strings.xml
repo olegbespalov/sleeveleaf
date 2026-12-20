@@ -170,4 +170,5 @@
     <string name="scan_no_snapshot">Synchronisiere deine Sammlung, um deine Exemplare zu sehen.</string>
     <string name="batch_quantity_limit">Diese Änderung würde 1.000.000 Exemplare überschreiten.</string>
     <string name="scan_printing_missing">Diese Ausgabe oder Veredelung ist nicht mehr verfügbar. Wähle vor dem Senden einen Ersatz.</string>
+    <string name="quick_more">Alle Ergebnisse anzeigen</string>
 </resources>

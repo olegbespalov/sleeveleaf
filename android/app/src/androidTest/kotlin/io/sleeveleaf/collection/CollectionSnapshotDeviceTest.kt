@@ -464,6 +464,11 @@ class CollectionSnapshotDeviceTest {
                 }
                 measure("first page") { assertEquals(51, repo.gallery(GalleryQuery(), 0, 51).first().size) }
                 measure("navigation") { assertEquals(size, repo.navigation.first().size) }
+                val index = repo.navigation.first()
+                measure("search") {
+                    val hits = navigate("test card 42", index, emptyList(), emptyMap(), emptyMap(), QUICK_PAGE)
+                    assertEquals("g42", hits.first().card?.variant?.groupId)
+                }
                 measure("summary") { assertEquals(size, repo.galleryOptions.first().unique) }
             }
         }
