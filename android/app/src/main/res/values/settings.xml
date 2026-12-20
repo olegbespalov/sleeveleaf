@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_title">Settings</string>
+    <string name="settings_done">Done</string>
+    <string name="settings_theme">Theme</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="settings_language">Interface language</string>
+    <string name="settings_text_size">Text size</string>
+    <string name="settings_smaller">Decrease text size</string>
+    <string name="settings_larger">Increase text size</string>
+    <string name="settings_cache">Image cache</string>
+    <string name="settings_cache_note">Clearing previews leaves your cards and pending edits on this phone. Sync again to download previews.</string>
+    <string name="art_clear_failed">Could not clear the image cache.</string>
+</resources>

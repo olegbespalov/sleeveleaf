@@ -35,10 +35,13 @@ import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -80,6 +83,12 @@ private fun decodePreview(bytes: ByteArray): Bitmap? {
 internal class CollectionArtwork(private val root: File) {
     private val writes = Mutex()
     private val changes = MutableStateFlow(0L)
+
+    // Count each shared JPEG once, plus its per-printing links. Limit rescans during large syncs.
+    val sizeBytes = changes.transform {
+        emit(root.walkTopDown().filter { it.isFile }.sumOf { it.length() })
+        delay(1000)
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     private fun link(source: Source, id: String) = File(root, "${source.collectionId}/${source.generation}/$id")
 

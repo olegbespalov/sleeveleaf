@@ -3,6 +3,7 @@ package io.sleeveleaf.collection
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -129,7 +130,7 @@ internal fun LibraryNavigation(
     val close = { destination = null }
     BackHandler(enabled = destination != null) { close() }
     if (snapshot != null) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             TextButton(onClick = { search = true }) { Text(stringResource(R.string.quick_search)) }
             for (id in listOf(R.string.decks_tab, R.string.activity_tab)) {
                 TextButton(onClick = { destination = Destination.Section(id) }) { Text(stringResource(id)) }

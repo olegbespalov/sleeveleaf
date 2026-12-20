@@ -21,6 +21,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -71,6 +72,18 @@ class CollectionArtworkDeviceTest {
         assertNull(reopened.observe(source.copy(generation = UUID.randomUUID()), "b").first())
         reopened.clear()
         assertNull(reopened.observe(source, "a").first())
+    }
+
+    @Test fun cacheUsageCountsSharedPreviewsOnceAndResetsAfterClear() = runBlocking {
+        val cache = CollectionArtwork(root)
+        assertEquals(0L, cache.sizeBytes.first())
+        val image = jpeg(Color.BLUE)
+        val transport = Previews(source, mapOf("a" to image, "b" to image))
+        cache.refresh(peer, transport, source, listOf("a", "b"))
+        val usage = cache.sizeBytes.first()
+        assertTrue(usage in image.size.toLong() until 2L * image.size)
+        cache.clear()
+        assertEquals(0L, cache.sizeBytes.first())
     }
 
     @Test fun corruptOrOversizedPreviewDoesNotHideTheNextCard() = runBlocking {

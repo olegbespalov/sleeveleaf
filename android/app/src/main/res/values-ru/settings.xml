@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_title">Настройки</string>
+    <string name="settings_done">Готово</string>
+    <string name="settings_theme">Тема</string>
+    <string name="theme_system">Системная</string>
+    <string name="theme_light">Светлая</string>
+    <string name="theme_dark">Тёмная</string>
+    <string name="settings_language">Язык интерфейса</string>
+    <string name="settings_text_size">Размер текста</string>
+    <string name="settings_smaller">Уменьшить текст</string>
+    <string name="settings_larger">Увеличить текст</string>
+    <string name="settings_cache">Кэш изображений</string>
+    <string name="settings_cache_note">Карты и неотправленные изменения останутся на телефоне. При следующей синхронизации миниатюры загрузятся снова.</string>
+    <string name="art_clear_failed">Не удалось очистить кэш изображений.</string>
+</resources>

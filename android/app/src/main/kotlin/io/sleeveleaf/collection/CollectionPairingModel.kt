@@ -107,7 +107,7 @@ internal class CollectionPairingModel(app: Application, val repository: Collecti
 
     fun clearArtwork() {
         downloads?.cancel()
-        run(storageError = R.string.collection_data_error) {
+        run(storageError = R.string.art_clear_failed) {
             artwork.clear()
             R.string.art_cleared
         }

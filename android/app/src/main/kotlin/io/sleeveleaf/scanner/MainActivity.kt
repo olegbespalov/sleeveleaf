@@ -22,6 +22,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,11 +39,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -64,9 +67,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -88,15 +93,33 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
         setContent {
-            val colors = if (isSystemInDarkTheme()) {
+            var appearance by remember { mutableStateOf(Appearance.load(preferences)) }
+            var settings by rememberSaveable { mutableStateOf(false) }
+            val onLanguage = { language: UiLanguage -> UiLocalization.select(this, language) }
+            val base = MaterialTheme.typography
+            val typography = remember(base, appearance.percent) { base.scaled(appearance.percent) }
+            val colors = if (appearance.theme.isDark(isSystemInDarkTheme())) {
                 darkColorScheme(primary = Color(0xFFA0CDAC))
             } else {
                 lightColorScheme(primary = Color(0xFF306546), background = Color(0xFFF6F8F3))
             }
-            MaterialTheme(colorScheme = colors) {
+            MaterialTheme(colorScheme = colors, typography = typography) {
                 Surface(Modifier.fillMaxSize()) {
-                    SleeveleafApp(model, collectionPairing) { UiLocalization.select(this, it) }
+                    SleeveleafApp(model, collectionPairing, onLanguage) { settings = true }
+                }
+                if (settings) {
+                    SettingsSheet(
+                        collectionPairing,
+                        appearance,
+                        update = {
+                            appearance = it
+                            it.save(preferences)
+                        },
+                        onLanguage = onLanguage,
+                        close = { settings = false }
+                    )
                 }
             }
         }
@@ -114,7 +137,8 @@ private enum class Section(val label: Int) {
 private fun SleeveleafApp(
     scanner: ScannerModel,
     collection: CollectionPairingModel,
-    onUiLanguage: (UiLanguage) -> Unit
+    onUiLanguage: (UiLanguage) -> Unit,
+    openSettings: () -> Unit
 ) {
     var section by rememberSaveable { mutableStateOf(Section.Collection) }
     val state = rememberSaveableStateHolder()
@@ -123,16 +147,40 @@ private fun SleeveleafApp(
         .associateWith { stringResource(it) }
     BackHandler(enabled = section != Section.Collection) { section = Section.Collection }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        PrimaryTabRow(selectedTabIndex = section.ordinal) {
-            for (destination in Section.entries) {
-                Tab(
-                    selected = section == destination,
-                    onClick = {
-                        section = destination
-                        navigation++
-                    },
-                    text = { Text(stringResource(destination.label)) }
-                )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BoxWithConstraints(Modifier.weight(1f)) {
+                // Share spare space between translated labels before resorting to horizontal scrolling.
+                val style = MaterialTheme.typography.titleSmall
+                val measure = rememberTextMeasurer()
+                val labels = Section.entries.map { stringResource(it.label) }
+                val occupied = with(LocalDensity.current) {
+                    labels.sumOf { measure.measure(it, style).size.width }.toDp()
+                }
+                val padding = ((maxWidth - occupied) / (2 * labels.size)).coerceAtLeast(4.dp)
+                PrimaryScrollableTabRow(
+                    selectedTabIndex = section.ordinal,
+                    edgePadding = 0.dp,
+                    minTabWidth = 48.dp
+                ) {
+                    for (destination in Section.entries) {
+                        Tab(
+                            selected = section == destination,
+                            onClick = {
+                                section = destination
+                                navigation++
+                            }
+                        ) {
+                            Text(
+                                labels[destination.ordinal],
+                                Modifier.padding(horizontal = padding, vertical = 14.dp),
+                                style = style
+                            )
+                        }
+                    }
+                }
+            }
+            IconButton(onClick = openSettings) {
+                Icon(painterResource(R.drawable.settings_gear), stringResource(R.string.settings_title))
             }
         }
         key(navigation, section) {
