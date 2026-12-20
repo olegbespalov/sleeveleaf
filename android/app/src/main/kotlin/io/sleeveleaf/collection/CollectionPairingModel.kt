@@ -142,6 +142,7 @@ internal class CollectionPairingModel(app: Application, val repository: Collecti
                     }
                 )
             }
+            if (result.deferred) return@run R.string.edit_download_deferred
             fetchArtwork(pairing ?: saved)
             val pending = repository.pending.first()
             when {

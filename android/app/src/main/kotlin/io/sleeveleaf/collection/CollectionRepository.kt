@@ -94,6 +94,8 @@ internal interface CollectionRepository : ConfirmedCollectionRepository {
     /** Refuse to remove the active baseline while it still has unsettled edits. */
     suspend fun clearLocalCopy(): Boolean
 
+    suspend fun hasUnconfirmedAddition(source: Source): Boolean
+
     suspend fun previewIds(): List<String>
 
     suspend fun enqueue(edit: Edit)

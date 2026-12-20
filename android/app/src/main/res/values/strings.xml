@@ -128,6 +128,7 @@
     <string name="collection_copies">Copies · %1$d</string>
     <string name="collection_variant">%1$s · %2$s · Copies %3$d</string>
     <string name="edit_pending">Pending changes · %1$d</string>
+    <string name="edit_download_deferred">Download paused. Update Sleeveleaf on the computer and sync again to confirm a previous addition.</string>
     <string name="edit_read_only">This desktop only supports downloads. Update Sleeveleaf on the computer to send your saved changes.</string>
     <string name="edit_remaining">Some changes still need review or another sync.</string>
     <string name="edit_failed">Could not save this change. Check the latest quantity and try again.</string>

@@ -65,7 +65,10 @@ same message envelope as pairing. An authenticated response with the
 `Sleeveleaf-Edits: 1` header advertises support for the v1 edit endpoint.
 Check it on every sync before freezing any edit. Without it, pull the
 snapshot and keep unsent changes editable and cancellable. Never unfreeze
-a request that might already have reached the desktop.
+a request that might already have reached the desktop. If a sent addition
+for this collection and generation still lacks a receipt, defer a read-only
+download. The snapshot cannot tell whether it includes the addition. Keep
+the previous snapshot and sync time until the request can be retried.
 
 Try the last private address first. On an unreachable host or failed TLS
 handshake, use Android NSD to find `_sleeveleaf._tcp.local.` services.

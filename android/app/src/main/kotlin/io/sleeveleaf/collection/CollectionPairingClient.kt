@@ -84,7 +84,7 @@ internal fun privateEndpoint(value: String): URI {
 
 internal data class VerifiedSource(val source: Source, val supportsEdits: Boolean)
 
-internal data class SyncResult(val changed: Boolean, val supportsEdits: Boolean)
+internal data class SyncResult(val changed: Boolean, val supportsEdits: Boolean, val deferred: Boolean = false)
 
 internal class CollectionPairingClient(
     private val connection: (SavedCollectionPairing) -> CollectionTransport = {
@@ -134,6 +134,10 @@ internal class CollectionPairingClient(
                     break
                 }
             }
+        } else if (repository.hasUnconfirmedAddition(source)) {
+            // Only a receipt can identify a merged addition. Keep the last consistent
+            // snapshot and its overlay together until the desktop can replay the request.
+            return SyncResult(changed = false, supportsEdits = false, deferred = true)
         }
         val raw = connection.download("/collection/v1/manifest", credential) { it.readBounded(MAX_MANIFEST_BYTES) }
         val manifest = parseSnapshot { decodeCollectionManifest(raw, source) }

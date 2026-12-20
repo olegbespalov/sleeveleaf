@@ -65,12 +65,17 @@ private fun SQLiteDatabase.lookup(id: UUID) = lookup("id = ?", arrayOf(id.toStri
 
 // A returning collection may already contain an addition whose reply was lost.
 // Retry only immutable requests for the authenticated collection and generation.
-private fun SQLiteDatabase.unconfirmed(source: Source, id: UUID? = null): PendingEdit? = rawQuery(
+internal fun SQLiteDatabase.unconfirmed(
+    source: Source,
+    id: UUID? = null,
+    additionsOnly: Boolean = false
+): PendingEdit? = rawQuery(
     "SELECT payload FROM collection_edit WHERE collection_id = ? AND deliver = 1 ORDER BY rowid",
     arrayOf(source.collectionId.toString())
 ).use { rows ->
     while (rows.moveToNext()) {
         val item = Json.decodeFromString<PendingEdit>(rows.getString(0))
+        if (additionsOnly && item.edit.change !is Change.Add) continue
         if (item.sent && item.edit.source == source && (id == null || item.edit.operationId == id)) return item
     }
     null

@@ -157,7 +157,9 @@ finish. Leave the set code or collector number blank if unknown.
 Open **Sync** to review changes or cancel an unsent edit. **Sync now** sends
 edits and downloads desktop changes. If the desktop only supports downloads,
 the phone keeps your edits until you update Sleeveleaf on the computer and
-sync again. You can still cancel unsent changes. If a transfer stops, retry. An edit
+sync again. If a previous addition is awaiting confirmation, downloads
+pause too, so the phone won't count the same card twice. You can still
+cancel unsent changes. If a transfer stops, retry. An edit
 made during transfer may need another sync. If both devices changed one
 position, compare the original, phone and desktop counts. Keep the desktop
 value or confirm the phone value, then sync again. Check the new count

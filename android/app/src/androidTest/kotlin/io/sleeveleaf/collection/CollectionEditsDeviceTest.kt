@@ -36,6 +36,41 @@ class CollectionEditsDeviceTest {
     private val foil = cards.single { it.location == "Binder B" }
     private val english = cards.single { it.location == "Box A" }
 
+    @Test fun readOnlySyncDoesNotDoubleCountAManualAdditionAfterALostReply() = runBlocking {
+        desktop.publish(listOf(english))
+        sync()
+        val add = edit(Change.Add(ManualCard("Folded Kite", "en", Finish.NONFOIL, 1)))
+        repository.enqueue(add)
+        desktop.reply = { throw IOException("reply lost") }
+        assertThrows(IOException::class.java) { runBlocking { sync() } }
+        reopen()
+
+        // The desktop committed the addition, but cannot replay the receipt on this connection.
+        val saved = english.copy(
+            name = "Folded Kite",
+            groupId = "manualKite",
+            key = english.key.copy(printingId = "manualKite"),
+            quantity = 1,
+            set = null,
+            collectorNumber = null
+        )
+        desktop.publish(listOf(english, saved))
+        desktop.supportsEdits = false
+        val before = repository.confirmed.first()
+        assertTrue(sync().deferred)
+        assertEquals(before, repository.confirmed.first())
+        assertEquals(add, repository.pending.first().single().edit)
+        val matches = repository.gallery(GalleryQuery(search = "Folded Kite"), 0, 10).first()
+        val displayed = matches.flatMap { it.positions }.sumOf { it.quantity }
+
+        desktop.supportsEdits = true
+        desktop.reply = { Outcome.Applied(saved.key, saved.quantity, saved.revision) }
+        sync()
+        assertTrue(repository.pending.first().isEmpty())
+        assertEquals(english.quantity.toLong() + 1, repository.galleryOptions.first().copies)
+        assertEquals(1, displayed)
+    }
+
     private fun reopen() {
         db.close()
         db = CollectionSnapshotDatabase(context, filename)

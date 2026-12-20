@@ -110,6 +110,10 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         }
     }
 
+    override suspend fun hasUnconfirmedAddition(source: Source): Boolean = withContext(Dispatchers.IO) {
+        database.readableDatabase.unconfirmed(source, additionsOnly = true) != null
+    }
+
     override suspend fun previewIds(): List<String> = withContext(Dispatchers.IO) {
         database.readableDatabase.rawQuery(
             "SELECT DISTINCT printing_id FROM collection_position WHERE slot = $ACTIVE_SLOT ORDER BY printing_id",
