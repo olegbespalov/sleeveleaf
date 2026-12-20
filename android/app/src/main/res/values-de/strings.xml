@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Sleeveleaf Scanner</string>
     <string name="ui_language">Oberflächensprache · %1$s</string>
     <string name="scan_open_sync">Kopple dein Smartphone einmal unter „Sync“, um eine Edition zu laden oder einen Stapel zu senden.</string>
     <string name="scan_instructions">Öffne am Computer eine Edition unter „Editionen“ und wähle „Von Android empfangen → Empfang starten“. Lade die Edition hier, um offline zu scannen.</string>

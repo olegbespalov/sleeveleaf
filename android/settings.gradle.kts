@@ -15,5 +15,5 @@ dependencyResolutionManagement {
         }
     }
 }
-rootProject.name = "Sleeveleaf Scanner"
+rootProject.name = "sleeveleaf"
 include(":app")

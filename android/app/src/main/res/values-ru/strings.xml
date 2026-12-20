@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Сканер Sleeveleaf</string>
     <string name="ui_language">Язык интерфейса · %1$s</string>
     <string name="scan_open_sync">Чтобы загрузить выпуск или отправить список, один раз привяжите телефон на вкладке «Синхронизация».</string>
     <string name="scan_instructions">На компьютере откройте нужный выпуск в разделе «Выпуски» и выберите «Принять с Android → Начать приём». Загрузите выпуск, чтобы сканировать без сети.</string>

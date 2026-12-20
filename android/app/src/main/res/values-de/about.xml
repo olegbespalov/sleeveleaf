@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="about_title">Über Sleeveleaf</string>
+    <string name="about_title">Über sleeveleaf</string>
     <string name="about_back">Zurück</string>
     <string name="about_version">Version %1$s</string>
     <string name="about_collection">Sieh dir deine Magic: The Gathering-Karten und Decks offline an. Bearbeite deine Sammlung auf dem Smartphone und synchronisiere Änderungen über das lokale Netzwerk mit deinem Computer. Du brauchst weder ein Konto noch Cloud-Speicher.</string>

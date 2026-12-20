@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Sleeveleaf Scanner</string>
+    <string name="app_name" translatable="false">sleeveleaf</string>
     <string name="ui_language">Interface language · %1$s</string>
     <string name="ui_lang_en" translatable="false">English</string>
     <string name="ui_lang_de" translatable="false">Deutsch</string>

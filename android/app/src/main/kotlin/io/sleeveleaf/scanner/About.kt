@@ -92,7 +92,7 @@ private fun Overview() {
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Image(painterResource(R.drawable.sleeveleaf_brand), contentDescription = null, modifier = Modifier.size(52.dp))
         Column {
-            Text(stringResource(R.string.about_brand), style = typography.headlineMedium)
+            Text(stringResource(R.string.app_name), style = typography.headlineMedium)
             Text(stringResource(R.string.about_version, BuildConfig.VERSION_NAME), style = typography.bodyMedium)
         }
     }

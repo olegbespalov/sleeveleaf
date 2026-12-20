@@ -66,6 +66,13 @@ class DeviceTest {
         assertEquals(smaller.payload().toString(), smaller.requestBytes().decodeToString())
     }
 
+    @Test fun appNameIsTheSameInEveryLanguage() {
+        for (language in UiLanguage.entries) {
+            val localized = UiLocalization.localizedContext(context, language)
+            assertEquals("sleeveleaf", localized.getString(context.applicationInfo.labelRes))
+        }
+    }
+
     @Test fun launcherUsesTheAdaptiveBrandIcon() {
         val info = context.applicationInfo
         assertEquals(R.mipmap.ic_launcher, info.icon)
