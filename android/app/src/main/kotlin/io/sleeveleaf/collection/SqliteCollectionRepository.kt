@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
 import android.icu.lang.UCharacter
+import java.io.Closeable
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -28,9 +29,10 @@ import kotlinx.serialization.json.Json
 
 internal const val ACTIVE_SLOT = "(SELECT slot FROM confirmed_snapshot WHERE singleton = 1)"
 
-/** Reuse one database helper for the app's confirmed collection. */
+/** API 26 provides SQLiteOpenHelper.close() but does not implement AutoCloseable for Kotlin use. */
 internal class CollectionSnapshotDatabase(context: Context, name: String = "confirmed-collection.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 12) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 12),
+    Closeable {
     val installs = Mutex()
     val changes = MutableStateFlow(0L)
     val syncTimes = MutableStateFlow(0L)

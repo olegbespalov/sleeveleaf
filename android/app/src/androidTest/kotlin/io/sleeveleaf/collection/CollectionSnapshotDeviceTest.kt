@@ -19,6 +19,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -34,6 +35,15 @@ class CollectionSnapshotDeviceTest {
     private val manifest = fixture("manifest")
     private val source = Json.decodeFromString<Message<Manifest>>(manifest.decodeToString()).body.source
     private val chunks = listOf(fixture("chunk-0"), fixture("chunk-1"))
+
+    @Test fun scopedDatabaseClosesItsConnection() {
+        try {
+            val connection = CollectionSnapshotDatabase(context, filename).use { it.writableDatabase }
+            assertFalse(connection.isOpen)
+        } finally {
+            context.deleteDatabase(filename)
+        }
+    }
 
     @Test fun combinedGalleryFiltersAndProgressIncludePendingEditsOffline() {
         withDatabase { _, repository ->
