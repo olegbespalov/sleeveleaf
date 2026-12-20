@@ -313,7 +313,7 @@ private fun ScannerApp(model: ScannerModel, repository: CollectionRepository, on
         footer = {
             if (index != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = model::send, enabled = !s.busy && s.paired && s.draft.lines.isNotEmpty()) {
+                    Button(onClick = model::send, enabled = !s.busy && s.paired && s.draft.canSend) {
                         Text(stringResource(if (s.draft.pending) R.string.retry else R.string.send))
                     }
                     TextButton(onClick = model::manual, enabled = !s.busy && !s.draft.pending) {
@@ -342,7 +342,7 @@ internal fun ScannerDraftList(
     ) {
         item { Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { header() } }
         itemsIndexed(draft.lines) { i, entry ->
-            val card = draft.index?.byId?.get(entry.printing)
+            val card = draft.index?.byId?.get(entry.printing) ?: draft.retired[entry.printing]
             ElevatedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
                     Text(
@@ -361,6 +361,9 @@ internal fun ScannerDraftList(
                         ),
                         style = MaterialTheme.typography.bodySmall
                     )
+                    if (!draft.pending && draft.unavailable(entry)) {
+                        Text(stringResource(R.string.scan_printing_missing), color = MaterialTheme.colorScheme.error)
+                    }
                     if (!draft.pending) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = {
@@ -459,6 +462,12 @@ private fun ReviewScreen(
     ) {
         Text(stringResource(R.string.confirm_card), style = MaterialTheme.typography.headlineMedium)
         Text(stringResource(R.string.confirmation_copy))
+        if (old != null && s.draft.unavailable(old)) {
+            s.draft.retired[old.printing]?.let {
+                Text(stringResource(R.string.collector_name, it.number, it.displayName))
+            }
+            Text(stringResource(R.string.scan_printing_missing))
+        }
         review.photo?.let { img ->
             Image(img.asImageBitmap(), stringResource(R.string.camera_preview), Modifier.height(175.dp).fillMaxWidth())
         }

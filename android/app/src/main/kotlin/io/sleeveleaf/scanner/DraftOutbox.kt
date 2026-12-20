@@ -29,7 +29,7 @@ internal suspend fun deliverDraft(
         return DraftDelivery(pending, DeliveryStatus.UNCONFIRMED)
     }
     val settled = if (status == DeliveryStatus.ACKNOWLEDGED) {
-        pending.copy(lines = emptyList(), pending = false, id = UUID.randomUUID().toString())
+        pending.copy(lines = emptyList(), retired = emptyMap(), pending = false, id = UUID.randomUUID().toString())
     } else {
         pending.copy(pending = false)
     }

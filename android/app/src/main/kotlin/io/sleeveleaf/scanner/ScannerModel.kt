@@ -41,12 +41,13 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun save(data: SavedDraft, notice: Int? = null, after: (() -> Unit)? = null) {
+        val current = data.copy(retired = data.retired.filterKeys { id -> data.lines.any { it.printing == id } })
         mutable.value = mutable.value.copy(busy = true)
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { file.write(data) } }
+            val result = withContext(Dispatchers.IO) { runCatching { file.write(current) } }
             mutable.value =
                 if (result.isSuccess) {
-                    mutable.value.copy(draft = data, busy = false, notice = notice, review = null)
+                    mutable.value.copy(draft = current, busy = false, notice = notice, review = null)
                 } else {
                     mutable.value.copy(busy = false, notice = R.string.local_error)
                 }
@@ -87,7 +88,7 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
                 mutable.value = mutable.value.copy(busy = false, notice = R.string.pair_wrong_set)
                 return@launch
             }
-            save(draft.copy(index = index), R.string.paired) {
+            save(draft.refreshed(index), R.string.paired) {
                 pairing = token
                 mutable.value = mutable.value.copy(paired = true)
             }
@@ -126,8 +127,8 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
         val s = mutable.value
         if (s.busy || s.draft.pending) return
         val line = s.draft.lines.getOrNull(row) ?: return
-        val card = s.draft.index?.byId?.get(line.printing) ?: return
-        mutable.value = s.copy(review = Review(listOf(card), edited = row), notice = null)
+        val card = s.draft.index?.byId?.get(line.printing)
+        mutable.value = s.copy(review = Review(listOfNotNull(card), edited = row), notice = null)
     }
 
     fun dismissReview() {
@@ -156,7 +157,12 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
         if (match >=
             0
         ) {
-            lines[match] = lines[match].copy(quantity = (lines[match].quantity + quantity).coerceAtMost(1_000_000))
+            val total = lines[match].quantity + quantity
+            if (total > 1_000_000) {
+                notice(R.string.batch_quantity_limit)
+                return
+            }
+            lines[match] = lines[match].copy(quantity = total)
         } else if (lines.size < 1000) {
             lines.add(DraftLine(exact.id, correctLanguage, finish, quantity))
         } else {
@@ -178,7 +184,7 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
 
     fun send() {
         val s = mutable.value
-        if (s.busy || s.draft.lines.isEmpty()) return
+        if (s.busy || !s.draft.canSend) return
         val token = pairing ?: run {
             notice(R.string.pair_error)
             return

@@ -205,6 +205,10 @@ to the same local network.
    If the connection drops, resend the same batch. The phone keeps it until
    the desktop confirms it, and retrying won't add the copies twice.
 
+If you reconnect and a printing or finish is missing from the new list,
+use **Edit** on the flagged row to choose a replacement. A batch that is
+still waiting for confirmation retries with its original entries.
+
 When you select a card, the scanner shows your offline copies of that exact
 set and collector number by language, finish and storage location. Counts
 include pending collection edits and exclude the scanner draft.

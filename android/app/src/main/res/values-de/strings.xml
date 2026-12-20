@@ -168,4 +168,6 @@
     <string name="batch_too_large">Dieser Stapel ist zu groß. Entferne einige Karten und sende sie als separaten Stapel.</string>
     <string name="scan_owned">Offline-Sammlung · %1$d</string>
     <string name="scan_no_snapshot">Synchronisiere deine Sammlung, um deine Exemplare zu sehen.</string>
+    <string name="batch_quantity_limit">Diese Änderung würde 1.000.000 Exemplare überschreiten.</string>
+    <string name="scan_printing_missing">Diese Ausgabe oder Veredelung ist nicht mehr verfügbar. Wähle vor dem Senden einen Ersatz.</string>
 </resources>

@@ -19,6 +19,23 @@ import org.junit.runner.RunWith
 class ScannerDraftUiTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    @Test fun retiredPrintingShowsItsLastLabelAndAllowsManualRepair() {
+        val old = Card("old", "7a", "Lantern", null, "en", listOf("foil"))
+        val index = SetIndex("abc", "Sky", listOf(old))
+        val draft = SavedDraft(index, listOf(DraftLine("old", "de", "foil", 3)))
+            .refreshed(index.copy(cards = listOf(old.copy(id = "new"))))
+        var edited = -1
+        ui.runOnUiThread {
+            ui.activity.setContent {
+                MaterialTheme { ScannerDraftList(draft, false, { _, _ -> }, { edited = it }, {}, {}) }
+            }
+        }
+        ui.onNodeWithText("Lantern", substring = true).assertExists()
+        ui.onNodeWithText(ui.activity.getString(R.string.scan_printing_missing)).assertExists()
+        ui.onNodeWithText(ui.activity.getString(R.string.edit)).performClick()
+        assertEquals(0, edited)
+    }
+
     @Test fun largeBatchComposesRowsOnDemandAndEditsTheVisiblePosition() {
         val lines = List(1000) { DraftLine("card-$it", "en", "foil", 1) }
         val cards = lines.map { Card(it.printing, it.printing, "Kite", null, "en", listOf("foil")) }

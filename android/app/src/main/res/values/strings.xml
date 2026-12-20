@@ -171,4 +171,6 @@
     <string name="batch_too_large">This batch is too large to send. Remove some cards and send them in a separate batch.</string>
     <string name="scan_owned">Offline collection · %1$d</string>
     <string name="scan_no_snapshot">Sync your collection to see owned copies.</string>
+    <string name="batch_quantity_limit">This change would exceed 1,000,000 copies.</string>
+    <string name="scan_printing_missing">This printing or finish is no longer available. Choose a replacement before sending.</string>
 </resources>

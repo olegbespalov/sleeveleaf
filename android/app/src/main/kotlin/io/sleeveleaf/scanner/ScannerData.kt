@@ -95,8 +95,23 @@ internal data class SavedDraft(
     val lines: List<DraftLine> = emptyList(),
     val id: String = UUID.randomUUID().toString(),
     val pending: Boolean = false,
-    val preferredLanguage: String = "en"
+    val preferredLanguage: String = "en",
+    val retired: Map<String, Card> = emptyMap()
 ) {
+    fun unavailable(line: DraftLine) = line.finish !in index?.byId?.get(line.printing)?.finishes.orEmpty()
+
+    val canSend get() = lines.isNotEmpty() && (pending || lines.none(::unavailable))
+
+    // Retain labels for repair only. Never use an obsolete printing for matching or change a pending receipt.
+    fun refreshed(next: SetIndex): SavedDraft {
+        require(lines.isEmpty() || index?.code == next.code)
+        val missing = lines.mapNotNull { line ->
+            if (next.byId.containsKey(line.printing)) return@mapNotNull null
+            index?.byId?.get(line.printing) ?: retired[line.printing]
+        }
+        return copy(index = next, retired = missing.associateBy(Card::id))
+    }
+
     fun payload() = JSONObject().put("id", id).put("set", checkNotNull(index).code)
         .put("entries", JSONArray(lines.map(DraftLine::json)))
 }
@@ -143,7 +158,10 @@ internal class DraftFile(path: File) {
             (0 until lines.length()).map { DraftLine.read(lines.getJSONObject(it)) },
             obj.getString("id"),
             obj.getBoolean("pending"),
-            obj.getString("preferredLanguage")
+            obj.getString("preferredLanguage"),
+            obj.optJSONArray("retired")?.let { cards ->
+                (0 until cards.length()).map { Card.read(cards.getJSONObject(it)) }.associateBy(Card::id)
+            }.orEmpty()
         )
     }
 
@@ -152,6 +170,7 @@ internal class DraftFile(path: File) {
         val bytes = JSONObject().put("catalog", key)
             .put("id", data.id).put("pending", data.pending)
             .put("preferredLanguage", data.preferredLanguage)
+            .put("retired", JSONArray(data.retired.values.map(Card::json)))
             .put("lines", JSONArray(data.lines.map(DraftLine::json))).toString().toByteArray(Charsets.UTF_8)
         file.replace(bytes)
         // Publish the pointer before retiring old files. An interrupted switch

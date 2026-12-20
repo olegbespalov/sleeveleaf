@@ -30,6 +30,32 @@ import org.junit.runner.RunWith
 class DeviceTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    @Test fun changedCatalogKeepsMissingPrintingForRepairAndPreservesPendingRequest() {
+        val old = Card("old", "007a", "Lantern", null, "en", listOf("foil"))
+        val other = old.copy(id = "other", number = "8")
+        val index = SetIndex("grd", "Garden", listOf(old, other))
+        val next = index.copy(cards = listOf(other, old.copy(id = "new")))
+        val lines = listOf(DraftLine("old", "de", "foil", 3), DraftLine("other", "en", "foil", 1))
+        val draft = SavedDraft(index, lines)
+        val file = File(context.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
+        try {
+            val path = File(file, "draft")
+            DraftFile(path).write(draft.refreshed(next).refreshed(next))
+            val restored = DraftFile(path).read()
+            assertEquals(old, restored.retired["old"])
+            assertEquals(lines, restored.lines)
+            assertFalse(restored.canSend)
+            assertTrue(restored.refreshed(index).canSend)
+            val changed = index.copy(cards = listOf(old.copy(finishes = listOf("nonfoil")), other))
+            assertFalse(draft.refreshed(changed).canSend)
+            val retry = restored.copy(pending = true)
+            assertTrue(retry.canSend)
+            assertEquals(draft.payload().toString(), retry.payload().toString())
+        } finally {
+            file.deleteRecursively()
+        }
+    }
+
     @Test fun scannerChecksEncodedByteSizeBeforeOpeningTheConnection() {
         val rows = List(1000) { DraftLine(UUID.randomUUID().toString(), "あ".repeat(64), "nonfoil", 1) }
         val draft = SavedDraft(SetIndex("abc", "Sky", emptyList()), rows)
