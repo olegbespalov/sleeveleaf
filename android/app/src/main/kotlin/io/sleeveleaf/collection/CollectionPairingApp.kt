@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.sleeveleaf.scanner.CameraScreen
+import io.sleeveleaf.scanner.PairingCodeDialog
 import io.sleeveleaf.scanner.R
 import io.sleeveleaf.scanner.Shoot
 import java.text.DateFormat
@@ -78,7 +79,8 @@ internal fun CollectionPairingApp(model: CollectionPairingModel) {
     }
 
     if (paste) {
-        CollectionCodeDialog(
+        PairingCodeDialog(
+            limit = 4096,
             onDismiss = { paste = false },
             onSubmit = {
                 paste = false
@@ -181,31 +183,6 @@ internal fun CollectionPairingApp(model: CollectionPairingModel) {
             }
         }
     }
-}
-
-@Composable
-private fun CollectionCodeDialog(onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
-    var payload by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.pair_advanced)) },
-        text = {
-            OutlinedTextField(
-                value = payload,
-                onValueChange = { payload = it.take(4096) },
-                label = { Text(stringResource(R.string.paste_pairing)) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onSubmit(payload.trim()) }, enabled = payload.isNotBlank()) {
-                Text(stringResource(R.string.connect))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
-        }
-    )
 }
 
 @Composable

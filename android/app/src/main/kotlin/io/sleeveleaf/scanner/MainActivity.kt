@@ -37,7 +37,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -211,7 +210,6 @@ private fun ScannerApp(model: ScannerModel, onUiLanguage: (UiLanguage) -> Unit) 
     var camera by rememberSaveable { mutableStateOf<Shoot?>(null) }
     var requested by remember { mutableStateOf<Shoot?>(null) }
     var manualPair by rememberSaveable { mutableStateOf(false) }
-    var payload by remember { mutableStateOf("") }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if (allowed) camera = requested else model.notice(R.string.camera_permission)
         requested = null
@@ -250,34 +248,10 @@ private fun ScannerApp(model: ScannerModel, onUiLanguage: (UiLanguage) -> Unit) 
     }
 
     if (manualPair) {
-        AlertDialog(
-            onDismissRequest = {
-                manualPair = false
-                payload = ""
-            },
-            title = { Text(stringResource(R.string.pair_advanced)) },
-            text = {
-                OutlinedTextField(payload, {
-                    payload = it.take(2048)
-                }, label = { Text(stringResource(R.string.paste_pairing)) })
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        model.pair(payload.trim())
-                        payload = ""
-                        manualPair = false
-                    },
-                    enabled = payload.isNotBlank()
-                ) { Text(stringResource(R.string.connect)) }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    payload = ""
-                    manualPair = false
-                }) { Text(stringResource(R.string.cancel)) }
-            }
-        )
+        PairingCodeDialog(2048, onDismiss = { manualPair = false }) {
+            manualPair = false
+            model.pair(it)
+        }
     }
 
     ScannerDraftList(
