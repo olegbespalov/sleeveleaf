@@ -111,6 +111,11 @@ internal fun GalleryScreen(
     }
     var selected by remember(source, album, deck) { mutableStateOf<Variant?>(null) }
     var pages by rememberSaveable(query) { mutableIntStateOf(1) }
+    val result = key(repository, query) {
+        remember {
+            repository.pagedGallery(query, snapshotFlow { pages * PAGE_SIZE + 1 })
+        }.collectionState()
+    }
     val summary = remember(repository, album, deck) {
         when {
             deck != null -> repository.deckOptions(deck)
@@ -118,11 +123,6 @@ internal fun GalleryScreen(
             else -> repository.galleryOptions
         }
     }.collectionState()
-    val result = key(repository, query) {
-        remember {
-            repository.pagedGallery(query, snapshotFlow { pages * PAGE_SIZE + 1 })
-        }.collectionState()
-    }
 
     val current = selected
     if (current != null) {
@@ -172,10 +172,13 @@ internal fun GalleryScreen(
                 options?.let { GalleryControls(query, it) { next -> query = next } }
             }
         }
+        if (result?.isFailure == true || summary?.isFailure == true) {
+            item { Text(stringResource(R.string.collection_data_error)) }
+        }
         when {
-            result?.isFailure == true || summary?.isFailure == true ->
-                item { Text(stringResource(R.string.collection_data_error)) }
-            visible == null || options == null -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            visible == null || visible.isEmpty() && options == null -> {
+                if (result == null || summary == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            }
             visible.isEmpty() -> item { Text(stringResource(emptyLabel)) }
             else -> {
                 items(visible) { row ->

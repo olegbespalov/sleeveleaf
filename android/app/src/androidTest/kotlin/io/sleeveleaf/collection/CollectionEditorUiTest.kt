@@ -30,6 +30,7 @@ import io.sleeveleaf.scanner.R
 import java.security.MessageDigest
 import java.text.NumberFormat
 import java.util.UUID
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -79,6 +80,21 @@ class CollectionEditorUiTest {
 
     private fun waitFor(text: String) {
         compose.waitUntil(10_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun galleryOpensCardsBeforeSummaryIsReady() {
+        val delayed = object : CollectionRepository by repository {
+            override val galleryOptions = MutableSharedFlow<GalleryOptions>()
+        }
+        compose.runOnUiThread {
+            val model = CollectionPairingModel(compose.activity.application, delayed)
+            compose.activity.setContent {
+                MaterialTheme { CollectionScreen(model) {} }
+            }
+        }
+        waitFor("Paper Sail")
+        compose.onNodeWithText("Paper Sail").performClick()
+        waitFor(label(R.string.edit_remove))
     }
 
     @Test fun swipingAcrossPagesKeepsOrderAndBackRestoresTheGallery() {
