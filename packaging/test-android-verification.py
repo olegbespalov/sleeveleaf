@@ -19,7 +19,10 @@ with tempfile.TemporaryDirectory() as directory:
 
     # A warm cache can skip parent POMs and imported BOMs needed by a new runner.
     env = dict(os.environ, GRADLE_USER_HOME=str(project / "gradle-home"))
-    subprocess.run(["./gradlew", "--no-daemon", "help"], cwd=project, env=env, check=True)
+    subprocess.run(
+        ["./gradlew", "--no-daemon", ":app:verifyDeviceTestDependencies"],
+        cwd=project, env=env, check=True,
+    )
 
     path = project / "gradle/verification-metadata.xml"
     tree = ET.parse(path)

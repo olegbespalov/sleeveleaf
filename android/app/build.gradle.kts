@@ -38,12 +38,27 @@ android {
         warningsAsErrors = true
         // Upgrade suggestions vary over time.
         informational += setOf("AndroidGradlePluginVersion", "GradleDependency", "NewerVersionAvailable")
+        // CI tests API 36. A newer platform on the runner should flag an upgrade
+        // without changing the app's compatibility behavior before we test it.
+        if (defaultConfig.targetSdk == 36) informational += "OldTargetApi"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+// Resolve the same host tools as connectedDebugAndroidTest without booting a device.
+tasks.register("verifyDeviceTestDependencies") {
+    val tools = configurations.matching {
+        it.isCanBeResolved && it.name.startsWith("_internal-unified-test-platform-")
+    }
+    doLast {
+        check(tools.isNotEmpty()) { "No Android device test configurations found" }
+        tools.forEach { it.resolve() }
+    }
+}
+
 kotlin {
     compilerOptions {
         allWarningsAsErrors.set(true)

@@ -44,8 +44,8 @@ their publishers before committing. Keep the Linux, macOS and Windows
 AAPT2 checksums when updating the Android Gradle plugin.
 
 Run `python3 packaging/test-android-verification.py` from the repository root
-to resolve the build plugins with an empty Gradle cache. This needs network
-access. Cached resolution can hide missing checksums for parent POMs and
+to resolve build plugins and device test tools with an empty Gradle cache.
+This needs network access. Caches can hide missing checksums for parent POMs and
 imported BOMs. The test then changes a plugin checksum in a temporary copy
 and checks that Gradle rejects it offline.
 
@@ -82,7 +82,8 @@ cd android
 
 Use `cargo fmt` and `./gradlew ktlintFormat` to fix formatting. The same checks
 run in CI and fail on warnings from Clippy, the Kotlin compiler, and Android
-Lint. Android dependency-update suggestions remain informational.
+Lint. Dependency updates and suggestions to move beyond the tested Android
+target (API 36) remain visible as hints.
 Clippy adds rules for panic-prone code, potentially lossy casts, and discarded
 futures without enabling blanket `pedantic` rules. Tests can use direct fixture
 access and fail-fast assertions. Keep any necessary lint suppression local and
