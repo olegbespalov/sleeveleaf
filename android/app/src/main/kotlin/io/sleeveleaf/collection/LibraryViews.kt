@@ -23,7 +23,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.sleeveleaf.scanner.R
@@ -70,10 +72,13 @@ internal fun PrintedDetails(position: Position) {
     val details = position.details
     if (details != null) {
         val (sections, shared) = details.sections(position.name)
+        val symbols = ImageBitmap.imageResource(R.drawable.card_symbols)
         for (section in sections) {
             if (sections.size > 1 || section.cost != null) {
-                Text(
-                    listOfNotNull(section.name, section.cost).joinToString("   "),
+                CardText(
+                    section.cost.orEmpty(),
+                    symbols,
+                    prefix = if (section.cost == null) section.name else "${section.name}   ",
                     style = MaterialTheme.typography.titleMedium
                 )
             }
@@ -81,13 +86,13 @@ internal fun PrintedDetails(position: Position) {
                 it.line?.let { line -> Text(line, style = MaterialTheme.typography.labelLarge) }
                 if (it.power != null && it.toughness != null) Text("${it.power} / ${it.toughness}")
             }
-            for (rule in section.rules) Text(rule.text)
+            for (rule in section.rules) CardText(rule.text, symbols)
         }
         if (shared.isNotEmpty()) {
             Text(stringResource(R.string.card_rules), style = MaterialTheme.typography.titleMedium)
             for (rule in shared) {
                 rule.heading?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
-                Text(rule.text)
+                CardText(rule.text, symbols)
             }
         }
     }

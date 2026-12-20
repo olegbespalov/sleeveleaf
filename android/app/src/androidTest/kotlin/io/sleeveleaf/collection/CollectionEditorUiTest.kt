@@ -3,6 +3,9 @@ package io.sleeveleaf.collection
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
@@ -31,6 +34,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -121,6 +125,40 @@ class CollectionEditorUiTest {
             }
         }
         waitFor(label(R.string.quick_search))
+    }
+
+    @Test fun cardDetailsDrawSymbolsInFaceCostsAndRules() {
+        val card = runBlocking {
+            repository.gallery(GalleryQuery(language = "en", set = "grd"), 0, 1)
+                .first().single().positions.single()
+        }
+        val details = CardDetails(
+            costs = listOf("{1}{R}", "{U}"),
+            rules = listOf(Rule("Pay {G} or {unknown}.", "Dawn"), Rule("Shared {R/U}"))
+        )
+        compose.runOnUiThread {
+            compose.activity.setContent {
+                MaterialTheme {
+                    Column { PrintedDetails(card.copy(name = "Dawn // Dusk", details = details)) }
+                }
+            }
+        }
+
+        // Inline text retains its source as a fallback, so text matchers alone cannot detect missing icons.
+        fun checkInk(label: String, matches: (Color) -> Boolean) {
+            val pixels = compose.onNodeWithText(label, substring = true).captureToImage().toPixelMap()
+            val found = (0 until pixels.height).any { y ->
+                (0 until pixels.width).any { x -> matches(pixels[x, y]) }
+            }
+            assertTrue("Missing symbol in $label", found)
+        }
+        fun red(c: Color) = c.red > 0.8f && c.green < 0.7f && c.blue < 0.6f
+        fun blue(c: Color) = c.blue > 0.85f && c.red < 0.75f
+        checkInk("Dawn", ::red)
+        checkInk("Dusk", ::blue)
+        checkInk("{unknown}") { it.green > 0.8f && it.red < 0.75f && it.blue < 0.75f }
+        checkInk("Shared", ::red)
+        checkInk("Shared", ::blue)
     }
 
     @Test fun deckFiltersAndActivityUseSeparateQuantities() {

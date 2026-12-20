@@ -28,6 +28,12 @@ class LibraryTest {
         assertEquals(3, details.sections("West // West").second.size)
     }
 
+    @Test fun inlineSymbolsPreserveUnknownAndMalformedText() {
+        val source = "{1}{R} {T}: Pay {W/B}{2/G}{U/P} or {X}.\n{?} {{B}} {W/W} {} {E} {unclosed {G}"
+        val codes = cardSymbols(source).map { source.substring(it) }
+        assertEquals(listOf("{1}", "{R}", "{T}", "{W/B}", "{2/G}", "{U/P}", "{X}", "{E}"), codes)
+    }
+
     @Test fun quickSearchRanksExactVariantsWithoutDependingOnArtOrDecks() {
         val exact = cards.first()
         val fuzzy = exact.copy(name = "Papar Sail", searchNames = emptyList(), groupId = "other", collectorNumber = "7")
