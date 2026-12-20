@@ -51,3 +51,5 @@ jobs:
       - run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
       - run: ./gradlew --no-daemon ktlintCheck lintDebug assembleDebug testDebugUnitTest
+      - run: ./gradlew --no-daemon assembleRelease -PsleeveleafVersionName=0.4.0 -PsleeveleafVersionCode=42
+      - run: bash ../packaging/test-android.sh

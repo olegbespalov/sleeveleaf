@@ -7,6 +7,7 @@ assets=(
     "$prefix-x86_64-unknown-linux-gnu.AppImage"
     "$prefix-aarch64-apple-darwin.zip"
     "$prefix-x86_64-apple-darwin.zip"
+    "$prefix-android.apk"
 )
 for asset in "${assets[@]}"; do
     if [[ ! -s "$asset" ]]; then

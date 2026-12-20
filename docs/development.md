@@ -112,30 +112,60 @@ revocation, blocked discovery, local permission failure, interrupted chunks,
 a snapshot above 6 MiB, cache reuse, offline removal and translated controls.
 The LAN test is skipped by ordinary instrumentation without its fixture.
 
-## Desktop releases
+## Releases
 
 The [Release workflow](../.github/workflows/release.yml) packages Linux x86-64
 as an AppImage and macOS Apple Silicon (`aarch64`) and Intel (`x86_64`) as
-separate ZIPs containing `Sleeveleaf.app`. It does not package Windows or
-Android. The macOS apps have no Developer ID signature or notarization, so
-Gatekeeper may block downloaded copies.
+separate ZIPs containing `Sleeveleaf.app`. Android gets a single signed APK.
+The macOS apps have no Developer ID signature or notarization, so Gatekeeper
+may block downloaded copies.
 
 1. Make sure `Cargo.toml` and `Cargo.lock` match the intended version and the
    checks have passed for the release commit. If you change the manifest
    version, run `cargo update --workspace` to update the lockfile.
 2. Push a version tag matching `Cargo.toml`. For example, run
    `git tag -a v0.1.0 -m v0.1.0` and `git push origin v0.1.0`. A version such
-   as `0.2.0-beta.1` creates a prerelease draft. The tag starts the builds, and
-   GitHub Actions prepares the draft only after all three packages pass a
-   command-line startup smoke test.
-3. Check that the draft has the AppImage and both macOS ZIPs. Download and
+   as `0.2.0-beta.1` creates a prerelease draft. The tag starts the builds.
+3. After the desktop smoke tests and Android build pass, open **Actions →
+   Release → Review deployments**. Check the tag and commit, including changes
+   to the workflow and signing script, before approving **android-release**.
+   The signing job checks the APK's package name, version and debug flag,
+   signs it, then verifies its signature and certificate fingerprint.
+4. Check that the draft has the AppImage, both macOS ZIPs and
+   `sleeveleaf-v<version>-android.apk`. Download and
    open the packages on their target platforms, then review the notes and
    publish the draft when ready. The workflow never publishes or changes an
    already published release.
 
 To try the build without pushing a tag, run **Actions → Release → Run
-workflow** on a branch. This makes the same three packages available as
-workflow artifacts without creating a GitHub Release.
+workflow** on a branch. It produces the desktop packages and an unsigned
+Android APK as workflow artifacts. It skips signing and draft creation.
+
+### Android signing
+
+The APK uses the Cargo version as `versionName` and the Release workflow's
+run number as `versionCode`. A rerun keeps the same code. Publish builds in
+run order. If replacing the workflow, keep the next code higher than the
+last published one so Android accepts the update.
+
+Only repository administrators can create, move or delete `v*.*.*` tags.
+The `android-release` environment accepts those tags only and requires
+approval from `olegbespalov` with administrator bypass disabled. The signing
+job runs separately from Gradle. Only its signing step receives the two
+environment secrets, `ANDROID_KEYSTORE_BASE64` (base64-encoded PKCS#12,
+alias `sleeveleaf`) and `ANDROID_KEYSTORE_PASSWORD` (store and key password).
+Keep an independent encrypted backup of both outside the repository.
+Restore the same key if the secrets are lost. The SHA-256 fingerprint in
+the release workflow identifies the certificate required for updates.
+
+To test the signing and rejection checks locally with a disposable key,
+run these commands from the repository root.
+
+```sh
+(cd android && ./gradlew assembleRelease -PsleeveleafVersionName=0.4.0 -PsleeveleafVersionCode=42)
+bash packaging/test-android.sh
+python3 packaging/test_release.py
+```
 
 ## Linux integration
 

@@ -26,8 +26,16 @@ here's how to open it.
 Otherwise, follow the [build guide](docs/development.md#desktop-setup) to
 build from source on Linux, macOS, or Windows.
 
-For **Android**, [build the APK](docs/development.md#android-setup), install
-it on your phone and [pair it with your computer](#edit-your-collection-on-android).
+For **Android**, download the file ending in `-android.apk` from
+[GitHub Releases](https://github.com/olegbespalov/sleeveleaf/releases),
+open it on your phone and [pair it with your computer](#edit-your-collection-on-android).
+Install later releases over the existing app to keep your data. If a release
+has no APK, you can [build from source](docs/development.md#android-setup).
+
+If you're switching from a local debug build, sync pending edits and send
+any scanner drafts first. Android requires you to uninstall the debug build
+because it uses a different signing key. Uninstalling clears local data, so
+you'll need to pair again.
 
 ## Add your first card
 

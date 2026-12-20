@@ -13,6 +13,7 @@ TARGETS = (
     "x86_64-unknown-linux-gnu.AppImage",
     "aarch64-apple-darwin.zip",
     "x86_64-apple-darwin.zip",
+    "android.apk",
 )
 FAKE_GH = """#!/usr/bin/env python3
 import json
@@ -64,7 +65,7 @@ class ReleaseGateTest(unittest.TestCase):
             timeout=10,
         )
 
-    def test_creates_prerelease_draft_with_all_three_packages(self):
+    def test_creates_prerelease_draft_with_all_packages(self):
         tag = "v0.2.0-beta.1"
         packages = self.packages(tag)
         result = self.attach(tag)
@@ -87,8 +88,18 @@ class ReleaseGateTest(unittest.TestCase):
         self.assertIn(missing.name, result.stderr)
         self.assertFalse(self.mutation.exists())
 
+    def test_unsigned_apk_cannot_replace_the_release_apk(self):
+        self.packages()
+        apk = self.root / "dist/sleeveleaf-v0.1.0-android.apk"
+        apk.rename(apk.with_name("app-release-unsigned.apk"))
+        result = self.attach()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(apk.name, result.stderr)
+        self.assertFalse(self.mutation.exists())
+
     def test_rerun_updates_draft_and_detects_a_missing_upload(self):
-        missing = self.packages()[-1].name
+        self.packages()
+        missing = "sleeveleaf-v0.1.0-android.apk"
         self.release.write_text(json.dumps({"isDraft": True, "assets": []}))
         result = self.attach(FAKE_GH_DROP=missing)
         self.assertNotEqual(result.returncode, 0)

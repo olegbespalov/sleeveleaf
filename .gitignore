@@ -9,6 +9,7 @@
 *.aab
 *.jks
 *.keystore
+*.p12
 *.sqlite3*
 *.sleeveleaf-backup
 .env
