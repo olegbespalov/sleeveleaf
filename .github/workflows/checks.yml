@@ -54,3 +54,61 @@ jobs:
       - run: ./gradlew --no-daemon assembleRelease -PsleeveleafVersionName=0.4.0 -PsleeveleafVersionCode=42
       - run: python3 ../packaging/test-android-verification.py
       - run: bash ../packaging/test-android.sh
+
+  android-device:
+    name: Android device tests (API ${{ matrix.api }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 36]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install a disposable system image
+        env:
+          API: ${{ matrix.api }}
+        run: |
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-$API;google_apis;x86_64"
+          "$tools/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "platform-tools" "emulator" "$image"
+          echo no | "$tools/avdmanager" create avd --name sleeveleaf-ci --package "$image" --device pixel_2
+          sudo chown "$(id -u)" /dev/kvm
+      - name: Run offline instrumentation tests
+        working-directory: android
+        env:
+          API: ${{ matrix.api }}
+          ANDROID_SERIAL: emulator-5554
+        run: |
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$adb" start-server
+          "$ANDROID_HOME/emulator/emulator" -avd sleeveleaf-ci -port 5554 -accel on -gpu software \
+            -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -camera-back none &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          timeout 180 "$adb" wait-for-device
+          for i in {1..120}; do
+            if [[ $("$adb" shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$("$adb" shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
+          for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+            "$adb" shell settings put global "$scale" 0
+          done
+          "$adb" shell input keyevent 82
+          ./gradlew --no-daemon connectedDebugAndroidTest
+          python3 ../scripts/check-device-results.py app/build/outputs/androidTest-results/connected/debug
+      - name: Save device test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: android-test-report-${{ matrix.api }}
+          path: android/app/build/reports/androidTests/connected/debug/
+          retention-days: 7

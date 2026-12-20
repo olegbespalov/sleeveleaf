@@ -1,6 +1,7 @@
 package io.sleeveleaf.collection
 
 import android.database.sqlite.SQLiteFullException
+import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.IOException
@@ -405,6 +406,52 @@ class CollectionSnapshotDeviceTest {
                 val offline = SqliteCollectionRepository(reopened)
                 assertEquals(baseline, offline.confirmed.first())
                 assertEquals(rows, offline.gallery(GalleryQuery(), 0, 20).first())
+            }
+        }
+    }
+
+    @Test fun largeOfflineCollectionsSupportColdAndRepeatedReads() {
+        withDatabase { _, repo ->
+            val base = Json.decodeFromString<List<Position>>(chunks.first().decodeToString()).first().copy(
+                details = CardDetails(
+                    faces = listOf(Face(types = listOf("creature"), power = "2", toughness = "3")),
+                    rules = listOf(Rule("Synthetic card text. ".repeat(6))),
+                    mana = 2.0
+                )
+            )
+            for (size in listOf(5000, 25000)) {
+                val parts = List(size / 250) { page ->
+                    val rows = List(250) { row ->
+                        val id = page * 250 + row
+                        base.copy(
+                            key = base.key.copy(printingId = "id$id"),
+                            groupId = "g$id",
+                            name = "Test card $id",
+                            collectorNumber = id.toString(),
+                            setSize = size
+                        )
+                    }
+                    Json.encodeToString(rows).encodeToByteArray()
+                }
+                val descriptors = parts.map {
+                    Chunk(it.size, 250, MessageDigest.getInstance("SHA-256").digest(it).toHexString())
+                }
+                val library = Library(emptyMap(), "cardmarket", emptyList())
+                val data = Manifest(source, "large-$size", size, descriptors, library)
+                val header = Json.encodeToString(Message(Protocol.V1, data)).encodeToByteArray()
+                repo.install(source, header, parts.asFlow())
+                // Report timings without making correctness depend on runner speed.
+                suspend fun measure(label: String, read: suspend () -> Unit) {
+                    val times = List(3) {
+                        val start = System.nanoTime()
+                        read()
+                        (System.nanoTime() - start) / 1000
+                    }
+                    Log.i("SleeveleafPerf", "$size positions, $label (cold then warm, microseconds) $times")
+                }
+                measure("first page") { assertEquals(51, repo.gallery(GalleryQuery(), 0, 51).first().size) }
+                measure("navigation") { assertEquals(size, repo.navigation.first().size) }
+                measure("summary") { assertEquals(size, repo.galleryOptions.first().unique) }
             }
         }
     }
