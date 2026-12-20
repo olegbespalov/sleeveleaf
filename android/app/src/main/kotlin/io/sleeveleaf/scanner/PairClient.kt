@@ -41,6 +41,22 @@ internal data class Pairing(val endpoint: URI, val pin: ByteArray, val token: St
 }
 
 internal class BadBatch : Exception()
+internal class BatchTooLarge : Exception()
+
+// Match the receiver's byte limit, including JSON escaping and multibyte labels.
+internal fun SavedDraft.requestBytes(): ByteArray {
+    val bytes = payload().toString().encodeToByteArray()
+    if (bytes.size > 256 * 1024) throw BatchTooLarge()
+    return bytes
+}
+
+internal fun checkBatchStatus(status: Int) {
+    when (status) {
+        413 -> throw BatchTooLarge()
+        422 -> throw BadBatch()
+        else -> require(status == 200)
+    }
+}
 
 internal class PairClient(private val info: Pairing) {
     // The ephemeral LAN certificate is authenticated against the fingerprint from the pairing QR.
@@ -70,12 +86,12 @@ internal class PairClient(private val info: Pairing) {
     fun index(): SetIndex = SetIndex.read(request("/v1/catalog", null))
 
     fun send(batch: SavedDraft): Boolean {
-        val ack = request("/v1/batches", batch.payload())
+        val ack = request("/v1/batches", batch.requestBytes())
         require(ack.getString("batch_id") == batch.id)
         return ack.getBoolean("duplicate")
     }
 
-    private fun request(path: String, data: JSONObject?): JSONObject {
+    private fun request(path: String, data: ByteArray?): JSONObject {
         val connection = info.endpoint.resolve(
             path
         ).toURL().openConnection(java.net.Proxy.NO_PROXY) as HttpsURLConnection
@@ -87,15 +103,13 @@ internal class PairClient(private val info: Pairing) {
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Authorization", "Bearer " + info.token)
             if (data != null) {
-                val bytes = data.toString().toByteArray(Charsets.UTF_8)
                 connection.requestMethod = "POST"
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
-                connection.setFixedLengthStreamingMode(bytes.size)
-                connection.outputStream.use { it.write(bytes) }
+                connection.setFixedLengthStreamingMode(data.size)
+                connection.outputStream.use { it.write(data) }
             }
-            if (data != null && connection.responseCode == 422) throw BadBatch()
-            require(connection.responseCode == 200)
+            if (data != null) checkBatchStatus(connection.responseCode) else require(connection.responseCode == 200)
             val bytes = ByteArrayOutputStream()
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16384)

@@ -9,6 +9,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DraftOutboxTest {
+    @Test fun explicitSizeRejectionUnlocksTheOriginalDraftEvenOnRetry() = runBlocking {
+        val draft = SavedDraft(lines = listOf(DraftLine("card", "en", "foil", 1)), pending = true)
+        var stored = draft
+        val delivery = deliverDraft(draft, { stored = it }) { checkBatchStatus(413) }
+        assertEquals(DeliveryStatus.TOO_LARGE, delivery.status)
+        assertEquals(draft.copy(pending = false), stored)
+        assertEquals(stored, delivery.draft)
+    }
+
     @Test fun lostAcknowledgementKeepsTheSavedBatchForRetry() = runBlocking {
         val card = Card("en-47a", "47a", "Paper Lantern", null, "en", listOf("nonfoil"))
         val draft = SavedDraft(

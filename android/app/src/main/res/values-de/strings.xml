@@ -165,4 +165,5 @@
     <string name="collection_copy_warning">Heruntergeladene Karten und Bilder von diesem Gerät entfernen? Die Sammlung am Computer, die Verbindung und der Scanentwurf bleiben erhalten.</string>
     <string name="collection_copy_pending">Synchronisiere oder kläre ausstehende Änderungen, bevor du die Offline-Sammlung entfernst.</string>
     <string name="collection_copy_removed">Offline-Sammlung entfernt. Synchronisiere erneut, um sie wieder herunterzuladen.</string>
+    <string name="batch_too_large">Dieser Stapel ist zu groß. Entferne einige Karten und sende sie als separaten Stapel.</string>
 </resources>

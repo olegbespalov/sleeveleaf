@@ -20,6 +20,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -28,6 +29,15 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class DeviceTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun scannerChecksEncodedByteSizeBeforeOpeningTheConnection() {
+        val rows = List(1000) { DraftLine(UUID.randomUUID().toString(), "あ".repeat(64), "nonfoil", 1) }
+        val draft = SavedDraft(SetIndex("abc", "Sky", emptyList()), rows)
+        assertTrue(draft.payload().toString().length < 256 * 1024)
+        assertThrows(BatchTooLarge::class.java) { draft.requestBytes() }
+        val smaller = draft.copy(lines = rows.take(500))
+        assertEquals(smaller.payload().toString(), smaller.requestBytes().decodeToString())
+    }
 
     @Test fun launcherUsesTheAdaptiveBrandIcon() {
         val info = context.applicationInfo

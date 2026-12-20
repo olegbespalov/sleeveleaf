@@ -3,7 +3,7 @@ package io.sleeveleaf.scanner
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 
-internal enum class DeliveryStatus { ACKNOWLEDGED, REJECTED, UNCONFIRMED, STORAGE_ERROR }
+internal enum class DeliveryStatus { ACKNOWLEDGED, REJECTED, TOO_LARGE, UNCONFIRMED, STORAGE_ERROR }
 
 internal data class DraftDelivery(val draft: SavedDraft, val status: DeliveryStatus)
 
@@ -20,6 +20,8 @@ internal suspend fun deliverDraft(
         DeliveryStatus.ACKNOWLEDGED
     } catch (e: CancellationException) {
         throw e
+    } catch (_: BatchTooLarge) {
+        DeliveryStatus.TOO_LARGE
     } catch (_: BadBatch) {
         DeliveryStatus.REJECTED
     } catch (_: Exception) {

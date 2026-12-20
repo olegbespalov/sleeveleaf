@@ -192,6 +192,7 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
             }
             val notice = when (delivery.status) {
                 DeliveryStatus.ACKNOWLEDGED -> R.string.sent
+                DeliveryStatus.TOO_LARGE -> R.string.batch_too_large
                 DeliveryStatus.REJECTED -> R.string.send_rejected
                 DeliveryStatus.UNCONFIRMED -> R.string.send_error
                 DeliveryStatus.STORAGE_ERROR -> R.string.local_error
