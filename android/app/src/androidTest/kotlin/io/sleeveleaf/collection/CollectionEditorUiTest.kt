@@ -26,6 +26,7 @@ import androidx.compose.ui.test.swipeRight
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.sleeveleaf.scanner.MainActivity
+import io.sleeveleaf.scanner.OwnedCopies
 import io.sleeveleaf.scanner.R
 import java.security.MessageDigest
 import java.text.NumberFormat
@@ -80,6 +81,25 @@ class CollectionEditorUiTest {
 
     private fun waitFor(text: String) {
         compose.waitUntil(10_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun scannerReviewShowsOfflineCountsAndLocationsForOnlyTheSelectedNumber() {
+        fun show(number: String) {
+            compose.runOnUiThread {
+                compose.activity.setContent {
+                    MaterialTheme {
+                        Column { OwnedCopies(repository, "GRD", number) }
+                    }
+                }
+            }
+        }
+        show("7a")
+        waitFor(compose.activity.getString(R.string.scan_owned, 4))
+        compose.onNodeWithText("Binder B", substring = true).assertExists()
+        compose.onNodeWithText("Box A", substring = true).assertExists()
+        show("007a")
+        waitFor(compose.activity.getString(R.string.scan_owned, 0))
+        compose.onNodeWithText("Binder B", substring = true).assertDoesNotExist()
     }
 
     @Test fun galleryOpensCardsBeforeSummaryIsReady() {

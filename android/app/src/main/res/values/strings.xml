@@ -169,4 +169,6 @@
     <string name="collection_copy_pending">Sync or resolve pending changes before removing the offline collection.</string>
     <string name="collection_copy_removed">Offline collection removed. Sync to download it again.</string>
     <string name="batch_too_large">This batch is too large to send. Remove some cards and send them in a separate batch.</string>
+    <string name="scan_owned">Offline collection · %1$d</string>
+    <string name="scan_no_snapshot">Sync your collection to see owned copies.</string>
 </resources>

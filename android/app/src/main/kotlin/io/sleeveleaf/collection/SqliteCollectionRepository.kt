@@ -317,6 +317,27 @@ internal class SqliteCollectionRepository(private val database: CollectionSnapsh
         positions.takeIf { it.isNotEmpty() }?.let { GalleryRow(variant, it) }
     }
 
+    override fun ownedAt(set: String, number: String): Flow<List<Position>?> = read { db ->
+        // The sort key narrows the indexed lookup, but 7a and 007a are different printings.
+        db.rawQuery(
+            """
+            SELECT p.payload FROM confirmed_snapshot s LEFT JOIN visible_position p
+            ON p.set_code = ? AND p.sort_number = ?
+            ORDER BY p.language, p.finish, p.display_key
+            """.trimIndent(),
+            arrayOf(set.lowercase(), number.collectorSortKey())
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            buildList {
+                do {
+                    if (cursor.isNull(0)) continue
+                    val position = Json.decodeFromString<Position>(cursor.getString(0))
+                    if (position.collectorNumber == number) add(position)
+                } while (cursor.moveToNext())
+            }
+        }
+    }
+
     override fun position(key: PositionKey): Flow<Position?> = read { db ->
         db.positions(
             """

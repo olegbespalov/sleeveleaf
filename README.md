@@ -205,6 +205,10 @@ to the same local network.
    If the connection drops, resend the same batch. The phone keeps it until
    the desktop confirms it, and retrying won't add the copies twice.
 
+When you select a card, the scanner shows your offline copies of that exact
+set and collector number by language, finish and storage location. Counts
+include pending collection edits and exclude the scanner draft.
+
 Scanner pairing shares only the card list for that set. Card photos aren’t
 saved. Scan batches have their own outbox. Tap **Sync now** after sending a
 batch to see the new copies in the Android collection.

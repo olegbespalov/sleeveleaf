@@ -122,6 +122,26 @@ class CollectionEditsDeviceTest {
         assertEquals(1, repository.pending.first().size)
     }
 
+    @Test fun scannerLookupUsesExactNumberAndShowsPendingInventoryAcrossVariants() = runBlocking {
+        suspend fun copies(number: String = "7a") = repository.ownedAt("GRD", number).first()
+        assertNull(copies())
+        desktop.publish(cards)
+        sync()
+        assertTrue(checkNotNull(copies("007a")).isEmpty())
+        assertEquals(4, checkNotNull(copies()).sumOf { it.quantity })
+        assertEquals("Binder B", checkNotNull(copies()).single { it.key == foil.key }.location)
+        repository.adjust(source, english, 1)
+        repository.enqueue(edit(foil.changeTo(0)))
+        val add = ManualCard("Kite", "ja", Finish.FOIL, 3, set = "grd", collectorNumber = "7a")
+        repository.enqueue(edit(Change.Add(add)))
+        repository.enqueue(edit(Change.Add(add.copy(collectorNumber = "007a", quantity = 5))))
+        val owned = checkNotNull(copies())
+        assertEquals(7, owned.sumOf { it.quantity })
+        assertTrue(owned.none { it.key == foil.key })
+        assertEquals(3, owned.single { it.key.language == "ja" }.quantity)
+        assertEquals(5, checkNotNull(copies("007a")).single().quantity)
+    }
+
     @Test fun manualCopiesJoinAnOwnedTileButCanBeEditedAndCancelledSeparately() = runBlocking {
         desktop.publish(cards)
         sync()

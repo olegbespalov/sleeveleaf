@@ -77,6 +77,9 @@ internal interface ConfirmedCollectionRepository {
 
     fun position(key: PositionKey): Flow<Position?>
 
+    /** Null until the first offline snapshot. Scanner drafts never enter these totals. */
+    fun ownedAt(set: String, number: String): Flow<List<Position>?>
+
     /**
      * The caller supplies the source observed through the authenticated /source route.
      * Chunks are uncompressed and in manifest order.

@@ -82,6 +82,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.sleeveleaf.collection.CollectionPairingApp
 import io.sleeveleaf.collection.CollectionPairingModel
+import io.sleeveleaf.collection.CollectionRepository
 import io.sleeveleaf.collection.CollectionScreen
 import io.sleeveleaf.collection.LibraryNavigation
 import java.util.Locale
@@ -192,7 +193,7 @@ private fun SleeveleafApp(
                     when (section) {
                         Section.Collection -> CollectionScreen(collection) { section = Section.Sync }
                         Section.Sets -> CollectionScreen(collection, sets = true) { section = Section.Sync }
-                        Section.Scanner -> ScannerApp(scanner, onUiLanguage)
+                        Section.Scanner -> ScannerApp(scanner, collection.repository, onUiLanguage)
                         Section.Sync -> CollectionPairingApp(collection)
                     }
                 }
@@ -204,7 +205,7 @@ private fun SleeveleafApp(
 internal enum class Shoot { Card, Pair, CollectionPair }
 
 @Composable
-private fun ScannerApp(model: ScannerModel, onUiLanguage: (UiLanguage) -> Unit) {
+private fun ScannerApp(model: ScannerModel, repository: CollectionRepository, onUiLanguage: (UiLanguage) -> Unit) {
     val s by model.screen.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var camera by rememberSaveable { mutableStateOf<Shoot?>(null) }
@@ -243,7 +244,7 @@ private fun ScannerApp(model: ScannerModel, onUiLanguage: (UiLanguage) -> Unit) 
     val review = s.review
     val index = s.draft.index
     if (review != null && index != null) {
-        ReviewScreen(s, review, index, model)
+        ReviewScreen(s, review, index, model, repository)
         return
     }
 
@@ -429,7 +430,13 @@ internal fun TextPicker(
 }
 
 @Composable
-private fun ReviewScreen(s: ScannerScreen, review: Review, index: SetIndex, model: ScannerModel) {
+private fun ReviewScreen(
+    s: ScannerScreen,
+    review: Review,
+    index: SetIndex,
+    model: ScannerModel,
+    repository: CollectionRepository
+) {
     val old = review.edited?.let { s.draft.lines.getOrNull(it) }
     var input by remember(review) { mutableStateOf("") }
     var language by remember(review) { mutableStateOf(old?.language ?: s.draft.preferredLanguage) }
@@ -477,6 +484,7 @@ private fun ReviewScreen(s: ScannerScreen, review: Review, index: SetIndex, mode
                 Text(stringResource(R.string.collector_name, c.number, c.displayName))
             }
         }
+        shown?.let { OwnedCopies(repository, index.code, it.number) }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TextPicker(stringResource(R.string.language), language, languages) { language = it }
             TextPicker(
