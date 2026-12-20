@@ -33,6 +33,16 @@ relative to the repository root. See [collection pairing and recovery](../README
 and [scanner pairing](../README.md#scan-cards-with-android) for the two
 independent workflows.
 
+### Android dependency checksums
+
+Gradle checks dependencies and build plugins against
+[`verification-metadata.xml`](../android/gradle/verification-metadata.xml).
+For an intentional upgrade, run the Android checks below with
+`--write-verification-metadata sha256` and include `assembleRelease` and
+`assembleDebugAndroidTest`. Inspect the diff and verify new artifacts against
+their publishers before committing. Keep the Linux, macOS and Windows
+AAPT2 checksums when updating the Android Gradle plugin.
+
 ## Verification
 
 ```sh
