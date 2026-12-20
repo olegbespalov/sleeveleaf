@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_title">О программе</string>
+    <string name="about_back">Назад</string>
+    <string name="about_version">Версия %1$s</string>
+    <string name="about_collection">Просматривайте карты Magic: The Gathering и колоды без интернета. Изменяйте коллекцию на телефоне и синхронизируйте изменения с компьютером по локальной сети. Аккаунт и облачное хранилище не нужны.</string>
+    <string name="about_scanner">Сканируйте карты по одному выпуску за раз. Проверьте результаты перед отправкой на компьютер.</string>
+    <string name="about_github">Проект на GitHub</string>
+    <string name="about_open_failed">Не удалось открыть проект. Откройте %1$s в браузере.</string>
+    <string name="about_sources">Источники и авторы</string>
+    <string name="about_scryfall">Scryfall предоставляет данные и изображения карт, английский текст Oracle и цены в долларах США.</string>
+    <string name="about_cardmarket">Цены в евро взяты из справочника Cardmarket Price Guide. Телефон показывает цены, сохранённые на компьютере.</string>
+    <string name="about_tesseract">Сканер распознаёт карты без интернета с помощью Tesseract и моделей tessdata_fast для английского и немецкого языков.</string>
+    <string name="about_fan_title">Уведомление о фанатском контенте</string>
+    <string name="about_fan_notice">Sleeveleaf — неофициальный фанатский проект, разрешённый правилами использования фанатского контента. Wizards не одобряла и не поддерживает проект. Часть использованных материалов принадлежит Wizards of the Coast. © Wizards of the Coast LLC.</string>
+    <string name="about_licenses">Лицензии</string>
+    <string name="about_app_license">Код приложения · GPL-3.0-only</string>
+    <string name="about_scanner_license">Модели сканера · Apache 2.0</string>
+    <string name="about_license_failed">Не удалось прочитать лицензию на устройстве.</string>
+</resources>

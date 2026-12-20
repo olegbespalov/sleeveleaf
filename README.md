@@ -104,6 +104,9 @@ Adjust text from 80% to 140% of your Android text size. These preferences
 stay on your phone. Changing the interface language leaves card languages
 unchanged.
 
+Open **Settings → About** to check the installed version, visit the project
+on GitHub or read the app and scanner model licenses offline.
+
 ### Away from the computer
 
 Search **Collection** by name, collector number or storage location. Images

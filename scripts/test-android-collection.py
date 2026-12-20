@@ -21,6 +21,7 @@ def prepare(directory):
         ignore=shutil.ignore_patterns("build", ".gradle", ".kotlin", "local.properties"),
     )
     shutil.copytree(ROOT / "fixtures", directory / "fixtures")
+    shutil.copyfile(ROOT / "LICENSE", directory / "LICENSE")
     config = android / "app/build.gradle.kts"
     source = config.read_text()
     original = 'applicationId = "io.sleeveleaf.scanner"'

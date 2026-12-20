@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_title">About</string>
+    <string name="about_back">Back</string>
+    <string name="about_brand" translatable="false">Sleeveleaf</string>
+    <string name="about_version">Version %1$s</string>
+    <string name="about_collection">Browse your Magic: The Gathering cards and decks offline. Edit your collection on the phone and sync changes with your computer over your local network. No account or cloud storage required.</string>
+    <string name="about_scanner">Scan cards from one set at a time. Review the matches before sending them to your computer.</string>
+    <string name="about_github">Project on GitHub</string>
+    <string name="about_open_failed">Could not open the project. Visit %1$s in your browser.</string>
+    <string name="about_sources">Sources and credits</string>
+    <string name="about_scryfall">Scryfall provides card data, images, English Oracle text and optional prices in USD.</string>
+    <string name="about_cardmarket">Prices in EUR come from the Cardmarket Price Guide. The phone shows prices saved on your computer.</string>
+    <string name="about_tesseract">The scanner reads cards offline with Tesseract and the English and German tessdata_fast models.</string>
+    <string name="about_fan_title">Fan content notice</string>
+    <string name="about_fan_notice">Sleeveleaf is unofficial Fan Content permitted under the Fan Content Policy. Not approved or endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. © Wizards of the Coast LLC.</string>
+    <string name="about_licenses">Licenses</string>
+    <string name="about_app_license">App code · GPL-3.0-only</string>
+    <string name="about_scanner_license">Scanner models · Apache 2.0</string>
+    <string name="about_license_failed">Could not read the license on this device.</string>
+</resources>

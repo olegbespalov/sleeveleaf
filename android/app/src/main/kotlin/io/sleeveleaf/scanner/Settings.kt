@@ -20,6 +20,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -88,6 +91,10 @@ internal fun SettingsSheet(
             TextSize(appearance.percent) { update(appearance.copy(percent = it)) }
             HorizontalDivider()
             CacheSettings(collection)
+            HorizontalDivider()
+            var about by rememberSaveable { mutableStateOf(false) }
+            OutlinedButton(onClick = { about = true }) { Text(stringResource(R.string.about_title)) }
+            if (about) AboutDialog { about = false }
         }
     }
 }

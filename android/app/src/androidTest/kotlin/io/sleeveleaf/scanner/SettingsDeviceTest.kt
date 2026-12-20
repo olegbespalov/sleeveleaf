@@ -1,8 +1,11 @@
 package io.sleeveleaf.scanner
 
 import android.content.Context
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -17,6 +20,29 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class SettingsDeviceTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+
+    @Test fun aboutShowsInstalledVersionAndOpensBothOfflineLicenses() {
+        fun label(id: Int) = ui.activity.getString(id)
+        fun tap(id: Int) = ui.onNodeWithText(label(id)).performScrollTo().performClick()
+        fun checkLicense(button: Int, title: String) {
+            tap(button)
+            ui.waitUntil(5_000) {
+                ui.onAllNodesWithText(title, substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText(title, substring = true).assertIsDisplayed()
+            ui.onNodeWithText(label(R.string.about_back)).performClick()
+        }
+
+        ui.onNodeWithContentDescription(label(R.string.settings_title)).performClick()
+        tap(R.string.about_title)
+        ui.onNodeWithText(ui.activity.getString(R.string.about_version, BuildConfig.VERSION_NAME)).assertIsDisplayed()
+        ui.onNodeWithText(label(R.string.about_github)).assertHasClickAction()
+        ui.onNodeWithText(label(R.string.about_fan_notice)).performScrollTo().assertIsDisplayed()
+        checkLicense(R.string.about_app_license, "GNU GENERAL PUBLIC LICENSE")
+        checkLicense(R.string.about_scanner_license, "Version 2.0, January 2004")
+        ui.onNodeWithText(label(R.string.about_back)).performClick()
+        ui.onNodeWithText(label(R.string.about_title)).assertHasClickAction()
+    }
 
     @Test fun themeAndTextSizeSurviveReopeningSettings() {
         val preferences = ui.activity.getSharedPreferences("appearance", Context.MODE_PRIVATE)

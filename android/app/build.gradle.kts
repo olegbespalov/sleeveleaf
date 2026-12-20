@@ -5,6 +5,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
     id("org.jlleitschuh.gradle.ktlint")
 }
+val licenseAssets = layout.buildDirectory.dir("generated/appLicense")
+val appLicense = tasks.register<Sync>("bundleAppLicense") {
+    from(rootProject.file("../LICENSE"))
+    into(licenseAssets)
+}
+tasks.named("preBuild") { dependsOn(appLicense) }
+
 android {
     namespace = "io.sleeveleaf.scanner"
     compileSdk = 36
@@ -17,7 +24,11 @@ android {
         versionName = providers.gradleProperty("sleeveleafVersionName").getOrElse("0.1.0")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+    sourceSets["main"].assets.srcDir(licenseAssets)
     sourceSets["test"].resources.srcDir("../../fixtures/collection-sync")
     sourceSets["androidTest"].assets.srcDir("../../fixtures/collection-sync")
     androidResources { generateLocaleConfig = true }

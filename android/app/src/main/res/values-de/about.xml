@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_title">Über Sleeveleaf</string>
+    <string name="about_back">Zurück</string>
+    <string name="about_version">Version %1$s</string>
+    <string name="about_collection">Sieh dir deine Magic: The Gathering-Karten und Decks offline an. Bearbeite deine Sammlung auf dem Smartphone und synchronisiere Änderungen über das lokale Netzwerk mit deinem Computer. Du brauchst weder ein Konto noch Cloud-Speicher.</string>
+    <string name="about_scanner">Scanne jeweils Karten aus einem Set. Prüfe die Ergebnisse, bevor du sie an deinen Computer sendest.</string>
+    <string name="about_github">Projekt auf GitHub</string>
+    <string name="about_open_failed">Das Projekt konnte nicht geöffnet werden. Öffne %1$s im Browser.</string>
+    <string name="about_sources">Quellen und Mitwirkende</string>
+    <string name="about_scryfall">Scryfall liefert Kartendaten, Bilder, englische Oracle-Texte und auf Wunsch Preise in US-Dollar.</string>
+    <string name="about_cardmarket">Die Europreise stammen aus dem Cardmarket Price Guide. Dein Smartphone zeigt die auf dem Computer gespeicherten Preise an.</string>
+    <string name="about_tesseract">Der Scanner erkennt Karten offline mit Tesseract und den englischen und deutschen Modellen von tessdata_fast.</string>
+    <string name="about_fan_title">Hinweis zu Fan-Inhalten</string>
+    <string name="about_fan_notice">Sleeveleaf ist ein inoffizieller Fan-Inhalt, der gemäß der Fan-Content-Richtlinie zulässig ist. Wizards hat Sleeveleaf weder genehmigt noch unterstützt. Teile der verwendeten Materialien sind Eigentum von Wizards of the Coast. © Wizards of the Coast LLC.</string>
+    <string name="about_licenses">Lizenzen</string>
+    <string name="about_app_license">App-Code · GPL-3.0-only</string>
+    <string name="about_scanner_license">Scannermodelle · Apache 2.0</string>
+    <string name="about_license_failed">Die Lizenz konnte auf diesem Gerät nicht gelesen werden.</string>
+</resources>
