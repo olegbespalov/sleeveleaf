@@ -9,7 +9,7 @@ even offline. You can browse your decks, find a card by binder, or add a
 copy at the shop. Sync over your local network when you get home. For a
 stack from one set, [use the Android scanner](#scan-cards-with-android).
 
-![Sleeveleaf on desktop and Android showing a split card, foil filter, sets, decks, an offline edit, sync review and Android theme settings](docs/media/sleeveleaf-demo.gif)
+![Sleeveleaf on desktop and Android showing the foil filter, sets, decks, quick search, full-screen card zoom, offline copy changes, sync review and theme settings](docs/media/sleeveleaf-demo.gif)
 
 *The demo uses fictional cards and original sample art.*
 
