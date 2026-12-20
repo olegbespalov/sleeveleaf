@@ -126,7 +126,7 @@ internal class ScannerModel(app: Application) : AndroidViewModel(app) {
         val s = mutable.value
         if (s.busy || s.draft.pending) return
         val line = s.draft.lines.getOrNull(row) ?: return
-        val card = s.draft.index?.cards?.firstOrNull { it.id == line.printing } ?: return
+        val card = s.draft.index?.byId?.get(line.printing) ?: return
         mutable.value = s.copy(review = Review(listOf(card), edited = row), notice = null)
     }
 

@@ -328,7 +328,7 @@ private fun ScannerApp(model: ScannerModel, onUiLanguage: (UiLanguage) -> Unit) 
                 Text(pluralStringResource(R.plurals.draft_count, count, count))
             }
             for ((i, entry) in s.draft.lines.withIndex()) {
-                val card = index.cards.firstOrNull { it.id == entry.printing }
+                val card = index.byId[entry.printing]
                 ElevatedCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
                         Text(
@@ -433,7 +433,6 @@ private fun ReviewScreen(s: ScannerScreen, review: Review, index: SetIndex, mode
     var input by remember(review) { mutableStateOf("") }
     var language by remember(review) { mutableStateOf(old?.language ?: s.draft.preferredLanguage) }
     var custom by remember(review) { mutableStateOf("") }
-    var selection by remember(review) { mutableStateOf(review.candidates.singleOrNull()) }
     var finish by remember(review) { mutableStateOf(old?.finish ?: "nonfoil") }
     val distinct = remember(index) { index.cards.map(Card::language).distinct().sorted() }
     val languages = distinct.map { it to languageLabel(it) } +
@@ -442,6 +441,7 @@ private fun ReviewScreen(s: ScannerScreen, review: Review, index: SetIndex, mode
     val candidates = remember(input, language, review, index) {
         if (input.isBlank()) review.candidates else Matcher.manual(index, input, language)
     }
+    var selection by remember(input, candidates) { mutableStateOf(candidates.singleOrNull()) }
     val shown = selection?.let { Matcher.localized(index, it, if (language == "@other") custom else language, finish) }
     val enabled = !s.busy && shown != null && finish in shown.finishes
     Column(
@@ -453,10 +453,13 @@ private fun ReviewScreen(s: ScannerScreen, review: Review, index: SetIndex, mode
         review.photo?.let { img ->
             Image(img.asImageBitmap(), stringResource(R.string.camera_preview), Modifier.height(175.dp).fillMaxWidth())
         }
-        OutlinedTextField(input, {
-            input = it
-            selection = Matcher.manual(index, it, language).singleOrNull()
-        }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.manual_search)) }, singleLine = true)
+        OutlinedTextField(
+            input,
+            { input = it },
+            Modifier.fillMaxWidth(),
+            label = { Text(stringResource(R.string.manual_search)) },
+            singleLine = true
+        )
         if (candidates.isEmpty()) Text(stringResource(R.string.no_match), style = MaterialTheme.typography.bodySmall)
         if (candidates.isNotEmpty()) {
             Text(

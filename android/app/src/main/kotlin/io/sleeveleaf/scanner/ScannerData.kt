@@ -37,6 +37,28 @@ internal data class Card(
 }
 
 internal data class SetIndex(val code: String, val name: String, val cards: List<Card>) {
+    // Build once on the same worker that loads the set. Preserve catalog order
+    // when several printings match a normalized number or title.
+    val byId = cards.associateBy(Card::id)
+    private val byNumber = cards.groupBy { Matcher.number(it.number) }
+    private val names = cards.map { Matcher.norm(it.name) to Matcher.norm(it.displayName) }
+    private val byName = buildMap<String, MutableList<Card>> {
+        cards.forEachIndexed { index, card ->
+            val (english, printed) = names[index]
+            getOrPut(english) { mutableListOf() }.add(card)
+            if (printed != english) getOrPut(printed) { mutableListOf() }.add(card)
+        }
+    }
+
+    fun numbered(number: String) = byNumber[Matcher.number(number)].orEmpty()
+
+    fun matching(query: String): List<Card> {
+        val numbered = numbered(query)
+        if (numbered.isNotEmpty()) return numbered
+        byName[query]?.let { return it }
+        return cards.filterIndexed { i, _ -> query in names[i].first || query in names[i].second }
+    }
+
     fun json() = JSONObject().put("code", code).put("name", name)
         .put("printings", JSONArray(cards.map(Card::json)))
 
@@ -121,8 +143,8 @@ internal object Matcher {
         it.isNotEmpty() && it.codePointCount(0, it.length) <= 64 && it.none(Char::isISOControl)
     }
 
-    private fun number(value: String) = norm(value).trimStart('#')
-        .replace(Regex("^0+(?=[0-9])"), "")
+    private val padding = Regex("^0+(?=[0-9])")
+    fun number(value: String) = norm(value).trimStart('#').replace(padding, "")
 
     private fun prefer(rows: List<Card>, preferred: String): List<Card> =
         rows.groupBy { it.number }.values.map { choices ->
@@ -133,16 +155,7 @@ internal object Matcher {
     fun manual(index: SetIndex, input: String, preferred: String): List<Card> {
         val query = norm(input)
         if (query.isBlank()) return emptyList()
-        val numbers = index.cards.filter { number(it.number) == number(query) }
-        if (numbers.isNotEmpty()) return prefer(numbers, preferred)
-        val exact = index.cards.filter { norm(it.displayName) == query || norm(it.name) == query }
-        if (exact.isNotEmpty()) return prefer(exact, preferred)
-        return prefer(
-            index.cards.filter {
-                norm(it.displayName).contains(query) || norm(it.name).contains(query)
-            },
-            preferred
-        )
+        return prefer(index.matching(query), preferred)
     }
 
     fun recognized(index: SetIndex, footer: String, title: String, preferred: String): List<Card> {
@@ -151,7 +164,7 @@ internal object Matcher {
         val tokens = Regex("""(?<![\p{L}\d/])(\d{1,5}[a-z]?[★*]?)(?![\p{L}\d])""", RegexOption.IGNORE_CASE)
             .findAll(footer.replace(Regex("""/\s*\d+"""), "/"))
             .map { number(it.groupValues[1]) }.toSet()
-        val byNumber = index.cards.filter { number(it.number) in tokens }
+        val byNumber = tokens.flatMap(index::numbered)
         val titleLines = if (preferred in setOf("en", "de")) {
             title.lineSequence().map(::norm).toSet()
         } else {
@@ -175,8 +188,9 @@ internal object Matcher {
         return prefer(matches, preferred)
     }
 
-    fun localized(index: SetIndex, reference: Card, language: String, finish: String): Card = index.cards.firstOrNull {
-        it.number == reference.number && it.name == reference.name && it.language == language &&
-            finish in it.finishes
-    } ?: reference
+    fun localized(index: SetIndex, reference: Card, language: String, finish: String): Card =
+        index.numbered(reference.number).firstOrNull {
+            it.number == reference.number && it.name == reference.name && it.language == language &&
+                finish in it.finishes
+        } ?: reference
 }

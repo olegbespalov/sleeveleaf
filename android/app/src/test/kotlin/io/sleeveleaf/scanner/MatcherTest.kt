@@ -17,6 +17,18 @@ class MatcherTest {
         )
     )
 
+    @Test fun manualSearchKeepsNumberPriorityAndPrefersTheRequestedLocalization() {
+        val title = Card("numeric", "49", "47a", null, "en", listOf("nonfoil"))
+        val other = title.copy(id = "padded", number = "047a", name = "Other")
+        val index = catalog.copy(cards = catalog.cards + title + other)
+        val results = Matcher.manual(index, " #0047A ", "de")
+        assertEquals(listOf("de-47a", "padded"), results.map { it.id })
+        assertEquals("ja-47a", Matcher.manual(catalog, "paper lantern", "ja").single().id)
+        assertEquals(listOf("47a", "48"), Matcher.manual(catalog, "LanTern", "de").map { it.number })
+        assertEquals("de-47a", Matcher.manual(catalog, "papier", "en").single().id)
+        assertTrue(Matcher.manual(catalog, "47", "en").isEmpty())
+    }
+
     @Test fun collectorNumberWorksWithoutReadingTheTitle() {
         assertEquals("ja-47a", Matcher.recognized(catalog, "0047a/260 DEM JP", "紙のランタン", "ja").single().id)
         assertTrue(Matcher.recognized(catalog, "0047", "", "ja").isEmpty())
