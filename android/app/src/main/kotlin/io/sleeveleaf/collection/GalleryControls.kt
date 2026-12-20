@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -24,12 +25,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.sleeveleaf.scanner.R
 
 @Composable
-internal fun GalleryControls(query: GalleryQuery, options: GalleryOptions, update: (GalleryQuery) -> Unit) {
+internal fun GalleryControls(
+    query: GalleryQuery,
+    options: GalleryOptions,
+    badges: GalleryBadges,
+    update: (GalleryQuery) -> Unit
+) {
     var summary by remember { mutableStateOf(false) }
     var filters by remember { mutableStateOf(false) }
     var properties by remember { mutableStateOf(false) }
@@ -50,7 +57,8 @@ internal fun GalleryControls(query: GalleryQuery, options: GalleryOptions, updat
             FilterChip(
                 selected = query.foilsOnly,
                 onClick = { update(query.copy(foilsOnly = !query.foilsOnly)) },
-                label = { Text(stringResource(R.string.gallery_foils, options.foils)) }
+                label = { Text(stringResource(R.string.gallery_foils, options.foils)) },
+                leadingIcon = { badges.Icon("foil") }
             )
         }
         if (query.album == null) EstimateLabel(options.estimate)
@@ -64,7 +72,7 @@ internal fun GalleryControls(query: GalleryQuery, options: GalleryOptions, updat
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = { summary = true }) { Text(stringResource(R.string.gallery_summary)) }
             OutlinedButton(onClick = { filters = true }) { Text(stringResource(R.string.gallery_filters)) }
-            TextButton(onClick = { sorting = true }) { Text(stringResource(query.order.label())) }
+            SortButton(query.order.label()) { sorting = true }
         }
         if (active.isNotEmpty() || query.properties.active) {
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -98,7 +106,7 @@ internal fun GalleryControls(query: GalleryQuery, options: GalleryOptions, updat
                 summary = false
             }, {
                 Text(stringResource(R.string.gallery_count, stringResource(R.string.collection_foils), options.foils))
-            })
+            }, leadingIcon = { badges.Icon("foil") })
             for (facet in summaryFacets) {
                 Text(stringResource(facet.label()), style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -107,7 +115,9 @@ internal fun GalleryControls(query: GalleryQuery, options: GalleryOptions, updat
                         FilterChip(selected, {
                             update(query.select(facet, if (selected) null else key, options))
                             summary = false
-                        }, { Text(stringResource(R.string.gallery_count, facet.display(key), count)) })
+                        }, {
+                            Text(stringResource(R.string.gallery_count, facet.display(key), count))
+                        }, leadingIcon = badges.leadingIcon(facet, key))
                     }
                 }
             }
@@ -163,12 +173,21 @@ internal fun GalleryControls(query: GalleryQuery, options: GalleryOptions, updat
                 listOf(null) + choices,
                 query.selected(facet),
                 { key -> key?.let { facet.display(it) } ?: stringResource(all) },
-                { editing = null }
+                { editing = null },
+                icon = { badges.leadingIcon(facet, it) }
             ) {
                 update(query.select(facet, it, options))
                 editing = null
             }
         }
+    }
+}
+
+@Composable
+internal fun SortButton(order: Int, onClick: () -> Unit) {
+    TextButton(onClick = onClick) {
+        Icon(painterResource(R.drawable.gallery_sort), stringResource(R.string.gallery_sort))
+        Text(stringResource(order), Modifier.padding(start = 6.dp))
     }
 }
 
@@ -190,6 +209,7 @@ internal fun <T> ChoiceDialog(
     label: @Composable (T) -> String,
     close: () -> Unit,
     searchable: Boolean = choices.size > 10,
+    icon: (T) -> (@Composable () -> Unit)? = { null },
     select: (T) -> Unit
 ) {
     var search by remember { mutableStateOf("") }
@@ -213,7 +233,8 @@ internal fun <T> ChoiceDialog(
                             item == selected,
                             { select(item) },
                             { Text(label(item), Modifier.padding(4.dp)) },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            leadingIcon = icon(item)
                         )
                     }
                 }

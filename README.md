@@ -121,7 +121,7 @@ Tap the foil count to show Foil and Etched copies. Open **Summary** and tap
 a type, rarity, color or language to narrow the results. **Filters** also
 lets you choose a universe, set, faction, release year or artist. Tap a
 selected filter to remove it. The totals always cover the whole collection
-or album. Tap the current sort order to change it.
+or album. Tap the sort icon beside the current order to change it.
 
 Open **Sets** to find a set by name or code, choose a universe, or sort by
 year or completion. Open an album to see every variant you own in collector
@@ -136,6 +136,10 @@ typo or a set code and number such as `GRD 7a`. In **Filters → Card properties
 combine an English rules phrase with a keyword, subtype or range. A subtype
 and combat stats must match the same face. Choose **Variable** for printed
 values such as `1+*`.
+
+The number beside the picture counts copies of that language and finish.
+Below it are the same rarity and type icons you see in **Summary**. A rainbow
+border marks Foil, and a separate icon marks Etched.
 
 The gallery shows each half of a split card on its own line with its mana
 cost. Open the card to read each half's type and English rules together.
@@ -159,17 +163,19 @@ counts for each addition, including batches later undone. Manage deck
 membership and undo additions on the desktop.
 
 If the desktop has saved prices, sync to see its selected market, quote date
-and price per copy. Totals cover the whole collection, set or deck. Partial
-estimates show how many copies have prices. Changing the market on the
-computer takes effect on the phone after the next sync.
+and price per copy. Choose **Cardmarket Trend (EUR)** or **Scryfall estimate (USD)**
+in **Settings → Prices** on the computer. Totals cover the whole collection,
+set or deck. Partial estimates show how many copies have prices.
+Changing the market takes effect on the phone after the next sync.
 
 Open a card and tap **+** or **−** to change the number of copies on the
 phone immediately. Tap the number to enter an exact quantity and choose
 **Save**. Removing the last copy asks for confirmation. When several positions
 share a tile, choose the one you want. Removing a variant removes its links
 from every deck. Other languages and finishes stay in the collection.
-Use **Add manually** for a new card. Enter the actual card language and
-finish. Leave the set code or collector number blank if unknown.
+To add a new card, tap the round **+** at the bottom right of **Collection**.
+Enter the actual card language and finish. Leave the set code or collector
+number blank if unknown.
 
 ### Back on your network
 

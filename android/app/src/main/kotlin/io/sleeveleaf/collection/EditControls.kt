@@ -2,17 +2,19 @@ package io.sleeveleaf.collection
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -28,6 +30,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -41,18 +44,25 @@ import io.sleeveleaf.scanner.languageLabel
 import java.util.UUID
 
 @Composable
-internal fun EditToolbar(model: CollectionPairingModel, source: Source, openSync: () -> Unit) {
+internal fun PendingEdits(model: CollectionPairingModel, openSync: () -> Unit) {
     val pending = model.repository.pending.collectionState()
-    var adding by rememberSaveable(source) { mutableStateOf(false) }
-    FlowRow(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        FilledTonalButton(onClick = { adding = true }) { Text(stringResource(R.string.manual_add)) }
-        val count = pending?.getOrNull()?.size ?: 0
-        if (count > 0) TextButton(onClick = openSync) { Text(stringResource(R.string.edit_pending, count)) }
-    }
+    val count = pending?.getOrNull()?.size ?: 0
+    if (count > 0) TextButton(onClick = openSync) { Text(stringResource(R.string.edit_pending, count)) }
     if (pending?.isFailure == true) Text(stringResource(R.string.collection_data_error))
+}
+
+@Composable
+internal fun AddCardButton(model: CollectionPairingModel, source: Source, modifier: Modifier = Modifier) {
+    var adding by rememberSaveable(source) { mutableStateOf(false) }
+    FloatingActionButton(
+        onClick = { adding = true },
+        modifier = modifier,
+        shape = CircleShape,
+        containerColor = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary
+    ) {
+        Icon(painterResource(R.drawable.gallery_add), stringResource(R.string.manual_add))
+    }
     if (adding) {
         val id = rememberSaveable(source) { UUID.randomUUID() }
         val state by model.manualSave.collectAsStateWithLifecycle()

@@ -38,6 +38,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.stringResource
@@ -159,6 +160,9 @@ internal fun GalleryScreen(
         else -> R.string.collection_empty
     }
     val symbols = ImageBitmap.imageResource(R.drawable.card_symbols)
+    val sheet = ImageBitmap.imageResource(R.drawable.gallery_badges)
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val badges = remember(sheet, dark) { GalleryBadges(sheet, dark) }
     Column {
         when {
             deckTitle != null -> PageHeader(deckTitle, back)
@@ -171,74 +175,96 @@ internal fun GalleryScreen(
             LinearProgressIndicator(Modifier.fillMaxWidth())
             return@Column
         }
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().imePadding(),
-            state = scroll,
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                Column {
-                    if (album != null) {
-                        options?.albums?.singleOrNull()?.let { AlbumTitle(it) }
-                    } else if (deck == null) {
-                        EditToolbar(model, source, openSync)
-                    }
-                    options?.let { GalleryControls(query, it) { next -> query = next } }
-                }
-            }
-            if (result?.isFailure == true || summary?.isFailure == true) {
-                item { Text(stringResource(R.string.collection_data_error)) }
-            }
-            when {
-                visible == null || visible.isEmpty() && options == null -> {
-                    if (result == null || summary == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                }
-                visible.isEmpty() -> item {
+        val collection = album == null && deck == null
+        Box(Modifier.fillMaxSize().imePadding()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = scroll,
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    top = 16.dp,
+                    end = 16.dp,
+                    bottom = if (collection) 88.dp else 16.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
                     Column {
-                        Text(stringResource(emptyLabel))
-                        val reset = GalleryQuery(album = album, deck = deck, order = query.order)
-                        if (query != reset) {
-                            TextButton(onClick = { query = reset }) { Text(stringResource(R.string.reset_search)) }
+                        if (album != null) {
+                            options?.albums?.singleOrNull()?.let { AlbumTitle(it) }
+                        } else if (deck == null) {
+                            PendingEdits(model, openSync)
+                        }
+                        options?.let { GalleryControls(query, it, badges) { next -> query = next } }
+                    }
+                }
+                if (result?.isFailure == true || summary?.isFailure == true) {
+                    item { Text(stringResource(R.string.collection_data_error)) }
+                }
+                when {
+                    visible == null || visible.isEmpty() && options == null -> {
+                        if (result == null || summary == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    }
+                    visible.isEmpty() -> item {
+                        Column {
+                            Text(stringResource(emptyLabel))
+                            val reset = GalleryQuery(album = album, deck = deck, order = query.order)
+                            if (query != reset) {
+                                TextButton(onClick = { query = reset }) { Text(stringResource(R.string.reset_search)) }
+                            }
                         }
                     }
-                }
-                else -> {
-                    items(visible) { row ->
-                        ElevatedCard(onClick = { selected = row.variant }, modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                Modifier.padding(12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val position = row.positions.first()
-                                CardPreview(model.artwork, source, position)
-                                Column {
-                                    GalleryTitle(position, symbols)
-                                    printingLabel(position)?.let {
-                                        Text(it, style = MaterialTheme.typography.bodySmall)
-                                    }
-                                    Text(variantLabel(row))
-                                    UnitPrice(position.details?.quote)
-                                    if (position.referenceArt) {
-                                        Text(
-                                            stringResource(R.string.art_reference),
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    }
+                    else -> {
+                        items(visible) { row ->
+                            ElevatedCard(onClick = { selected = row.variant }, modifier = Modifier.fillMaxWidth()) {
+                                GalleryEntry(row, badges, symbols, model.artwork, source)
+                            }
+                        }
+                        if (more) {
+                            item(key = "more") {
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                                LaunchedEffect(visible.size) {
+                                    if (pages * PAGE_SIZE == visible.size) pages++
                                 }
                             }
                         }
                     }
-                    if (more) {
-                        item(key = "more") {
-                            LinearProgressIndicator(Modifier.fillMaxWidth())
-                            LaunchedEffect(visible.size) {
-                                if (pages * PAGE_SIZE == visible.size) pages++
-                            }
-                        }
-                    }
                 }
+            }
+            if (collection) {
+                AddCardButton(model, source, Modifier.align(Alignment.BottomEnd).padding(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryEntry(
+    row: GalleryRow,
+    badges: GalleryBadges,
+    symbols: ImageBitmap,
+    artwork: CollectionArtwork,
+    source: Source
+) {
+    Row(
+        Modifier.padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val position = row.positions.first()
+        GalleryPreview(row, badges) { CardPreview(artwork, source, position) }
+        Column {
+            GalleryTitle(position, symbols)
+            printingLabel(position)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall)
+            }
+            Text(languageLabel(row.variant.language), style = MaterialTheme.typography.bodySmall)
+            UnitPrice(position.details?.quote)
+            if (position.referenceArt) {
+                Text(
+                    stringResource(R.string.art_reference),
+                    style = MaterialTheme.typography.labelSmall
+                )
             }
         }
     }

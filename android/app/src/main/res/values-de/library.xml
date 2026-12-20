@@ -34,6 +34,7 @@
     <string name="price_descending">Höchster Preis</string>
     <string name="price_estimate">Schätzwert · %1$s</string>
     <string name="price_coverage">Exemplare mit Preis · %1$d von %2$d</string>
+    <string name="price_amount">%2$s %1$s</string>
     <string name="price_unit">%1$s pro Exemplar</string>
     <string name="price_source">%1$s · %2$s</string>
     <string name="deck_empty">Dieses Deck ist leer.</string>

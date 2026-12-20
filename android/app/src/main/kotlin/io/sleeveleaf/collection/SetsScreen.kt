@@ -16,7 +16,6 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -84,7 +83,7 @@ internal fun SetsScreen(model: CollectionPairingModel, snapshot: ConfirmedSnapsh
             FilterChip(universe != null, { worlds = true }, {
                 Text(universe?.let { Facet.UNIVERSE.display(it) } ?: stringResource(R.string.filter_any_universe))
             })
-            OutlinedButton(onClick = { sorting = true }) { Text(stringResource(order.label())) }
+            SortButton(order.label()) { sorting = true }
         }
         LazyColumn(
             state = scroll,

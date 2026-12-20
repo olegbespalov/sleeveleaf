@@ -36,6 +36,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import io.sleeveleaf.scanner.LibraryNavigation
 import io.sleeveleaf.scanner.MainActivity
@@ -123,8 +124,8 @@ class CollectionEditorUiTest {
             val model = CollectionPairingModel(compose.activity.application, delayed)
             compose.activity.setContent { MaterialTheme { TestGallery(model) } }
         }
-        waitFor(label(R.string.manual_add))
-        compose.onNodeWithText(label(R.string.manual_add)).performClick()
+        waitFor(label(R.string.collection_search))
+        compose.onNodeWithContentDescription(label(R.string.manual_add)).performClick()
         compose.onNodeWithText(label(R.string.edit_name)).performTextInput("Paper Bell")
         compose.onNodeWithText(label(R.string.edit_language)).performTextInput("de")
         val save = compose.onNodeWithText(label(R.string.edit_add_collection))
@@ -156,6 +157,58 @@ class CollectionEditorUiTest {
         show("007a")
         waitFor(compose.activity.getString(R.string.scan_owned, 0))
         compose.onNodeWithText("Binder B", substring = true).assertDoesNotExist()
+    }
+
+    @SdkSuppress(minSdkVersion = 28)
+    @Test
+    fun summaryShowsTheGoldRareBadgeBesideItsCount() {
+        compose.onNodeWithText(label(R.string.gallery_summary)).performClick()
+        val rare = compose.activity.getString(R.string.gallery_count, label(R.string.rarity_rare), 4)
+        val pixels = compose.onNodeWithText(rare).performScrollTo().captureToImage().toPixelMap()
+        val gold = (0 until pixels.height).any { y ->
+            (0 until pixels.width).any { x ->
+                val color = pixels[x, y]
+                color.red > color.green && color.green > color.blue + 0.2f
+            }
+        }
+        assertTrue("Rare count has no gold badge", gold)
+    }
+
+    @Test fun galleryBadgesIdentifyTheVariantAndAllItsTypes() {
+        compose.onNodeWithContentDescription(label(R.string.gallery_sort)).assertExists()
+        compose.onNodeWithText(label(R.string.collection_search)).performTextInput("Binder B")
+        val foil = hasText("Papiersegel") and hasContentDescription(label(R.string.foil))
+        compose.waitUntil(10_000) { compose.onAllNodes(foil).fetchSemanticsNodes().size == 1 }
+        val count = compose.activity.getString(R.string.collection_copies, 1)
+        compose.onNode(
+            foil and hasContentDescription(count) and hasContentDescription(label(R.string.rarity_rare)) and
+                hasContentDescription(label(R.string.type_artifact)) and
+                hasContentDescription(label(R.string.type_creature))
+        ).assertExists()
+        compose.onNode(foil and hasText(label(R.string.foil), substring = true)).assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.collection_search)).performTextReplacement("Binder C")
+        val etched = hasText("Papiersegel") and hasContentDescription(label(R.string.etched))
+        compose.waitUntil(10_000) { compose.onAllNodes(etched).fetchSemanticsNodes().size == 1 }
+        compose.onNode(foil).assertDoesNotExist()
+    }
+
+    @Test fun galleryShowsTheQuotedCurrencyWithoutAPerCopyCaption() {
+        compose.runOnUiThread {
+            compose.activity.setContent {
+                MaterialTheme {
+                    Column {
+                        UnitPrice(Quote(155, "2024-01-02", "cardmarket", "EUR"))
+                        UnitPrice(Quote(420, "2024-01-02", "scryfall", "USD"))
+                    }
+                }
+            }
+        }
+        val format = NumberFormat.getNumberInstance(compose.activity.resources.configuration.locales[0])
+        format.minimumFractionDigits = 2
+        val euro = compose.activity.getString(R.string.price_amount, "€", format.format(1.55))
+        compose.onNodeWithText(euro).assertExists()
+        val dollar = compose.activity.getString(R.string.price_amount, "$", format.format(4.2))
+        compose.onNodeWithText(dollar).assertExists()
     }
 
     @Test fun galleryOpensCardsBeforeSummaryIsReady() {
@@ -587,7 +640,7 @@ class CollectionEditorUiTest {
     }
 
     @Test fun addingWithoutASetAppearsInOfflineGallery() {
-        compose.onNodeWithText(label(R.string.manual_add)).performClick()
+        compose.onNodeWithContentDescription(label(R.string.manual_add)).performClick()
         compose.onNodeWithText(label(R.string.edit_name)).performTextInput("Paper Bell")
         compose.onNodeWithText(label(R.string.edit_number)).performTextInput("7a")
         compose.onNodeWithText(label(R.string.edit_language)).performTextInput("de")

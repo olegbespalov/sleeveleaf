@@ -44,7 +44,12 @@ private fun Quote.amount(value: BigInteger): String {
     val format = NumberFormat.getNumberInstance(LocalResources.current.configuration.locales[0])
     format.minimumFractionDigits = 2
     format.maximumFractionDigits = 2
-    return "${format.format(value.toBigDecimal(2))} $currency"
+    val symbol = when (currency) {
+        "EUR" -> "€"
+        "USD" -> "$"
+        else -> currency
+    }
+    return stringResource(R.string.price_amount, symbol, format.format(value.toBigDecimal(2)))
 }
 
 @Composable
@@ -57,8 +62,13 @@ private fun Quote.source() = stringResource(
 @Composable
 internal fun UnitPrice(quote: Quote?, showSource: Boolean = false) {
     if (quote == null) return
-    Text(stringResource(R.string.price_unit, quote.amount(quote.cents.toBigInteger())))
-    if (showSource) Text(quote.source(), style = MaterialTheme.typography.bodySmall)
+    val amount = quote.amount(quote.cents.toBigInteger())
+    if (showSource) {
+        Text(stringResource(R.string.price_unit, amount))
+        Text(quote.source(), style = MaterialTheme.typography.bodySmall)
+    } else {
+        Text(amount, style = MaterialTheme.typography.labelMedium)
+    }
 }
 
 @Composable
