@@ -1,13 +1,15 @@
 # Sleeveleaf
 
-Sleeveleaf is a free desktop app for keeping track of your paper Magic: The
-Gathering cards. Keep cards from every set in one collection and see which
-copies are foil, what language they're in, and where you keep them.
+Sleeveleaf is a free app for managing your paper Magic: The Gathering
+collection on **desktop and Android**. Your collection lives on your
+computer. No account or cloud service is required.
 
-Add your cards, then slice & dice your collection right on your computer,
-with no account or cloud sync.
+Already have that foil? [Check on your phone](#edit-your-collection-on-android),
+even offline. You can browse your decks, find a card by binder, or add a
+copy at the shop. Sync over your local network when you get home. For a
+stack from one set, [use the Android scanner](#scan-cards-with-android).
 
-![Sleeveleaf desktop demo showing the foil filter, quick search, a split card, artwork zoom, set progress, and a deck](docs/media/sleeveleaf-demo.gif)
+![Sleeveleaf on desktop and Android showing a split card, foil filter, sets, decks, an offline edit, sync review and Android theme settings](docs/media/sleeveleaf-demo.gif)
 
 *The demo uses fictional cards and original sample art.*
 
@@ -23,6 +25,9 @@ here's how to open it.
 
 Otherwise, follow the [build guide](docs/development.md#desktop-setup) to
 build from source on Linux, macOS, or Windows.
+
+For **Android**, [build the APK](docs/development.md#android-setup), install
+it on your phone and [pair it with your computer](#edit-your-collection-on-android).
 
 ## Add your first card
 
@@ -73,8 +78,8 @@ and [optional prices](docs/collection.md#how-price-estimates-work).
 
 ## Edit your collection on Android
 
-[Build the Android app](docs/development.md#android-setup) and connect both
-devices to the same private network. The desktop holds the main collection.
+Connect your phone and computer to the same private network for the first
+sync. After that, you can leave your computer at home.
 
 1. On the computer, open **Settings → Android collection sharing**. Select
    the private address, enable sharing and choose **Pair a phone**.
@@ -82,6 +87,14 @@ devices to the same private network. The desktop holds the main collection.
    access to scan the code, or paste it using the advanced option.
 3. Approve the phone on the computer and tap **Sync now** on the phone.
    Keep the desktop open with sharing enabled during sync.
+
+### Customize the phone app
+
+Tap the gear in the top right to open **Settings**, even before pairing.
+Choose **System**, **Light** or **Dark** and select English, Deutsch or Русский.
+Adjust text from 80% to 140% of your Android text size. These preferences
+stay on your phone. Changing the interface language leaves card languages
+unchanged.
 
 ### Away from the computer
 
@@ -107,7 +120,10 @@ combine an English rules phrase with a keyword, subtype or range. A subtype
 and combat stats must match the same face. Choose **Variable** for printed
 values such as `1+*`.
 
-Open a card to read its faces, mana costs, English rules and artist credits.
+The gallery shows each half of a split card on its own line with its mana
+cost. Open the card to read each half's type and English rules together.
+Both halves share the same artwork and copy count. Artist credits appear
+below the card.
 Tap a cached preview to enlarge it. Swipe left or right to follow the current
 gallery order. Links to other versions and related cards cover everything
 you own, even when filters hide those cards.
@@ -150,8 +166,10 @@ If the desktop key changed, verify the computer before pairing again.
 
 ### Clear local data or reconnect
 
-- **Clear cached images** frees space. The next sync can download missing
-  images again.
+- **Settings → Image cache** shows how much space previews use. Tap
+  **Clear cached images** here or in **Sync** to free space. Your cards
+  and pending changes stay on the phone. The next sync can download
+  missing images again.
 - **Remove offline collection** removes the downloaded cards and images
   from this phone. Finish or cancel pending changes first. Pairing stays
   in place so you can sync again.
@@ -165,14 +183,14 @@ Android settings also deletes unsent work and the scanner draft.
 
 ## Scan cards with Android
 
-The optional Android app reads collector numbers from cards in one set at a
-time. [Build the Android app](docs/development.md#android-setup), install the
-APK on your phone, and put both devices on the same local network.
+The **Scanner** tab reads collector numbers from one set at a time.
+It uses a separate QR code from collection sync. Connect both devices
+to the same local network.
 
 1. On the desktop, open an album from **Sets**. Sleeveleaf downloads its card
    list in the background when online. Once **Receive from Android** appears,
    open it and choose **Start receiving**.
-2. On Android, scan the pairing QR code, then scan your cards.
+2. On Android, open **Scanner**, scan the pairing QR code, then scan your cards.
 3. Review the matches and fix any wrong language or finish before sending.
    If the connection drops, resend the same batch. The phone keeps it until
    the desktop confirms it, and retrying won't add the copies twice.
