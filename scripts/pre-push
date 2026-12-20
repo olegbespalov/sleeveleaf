@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Check the outgoing tree even if the working tree has unrelated edits.
+set -euo pipefail
+
+check_android_ci() (
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    git archive "$1" android packaging/test-android-verification.py scripts/prepare-android-avd.sh LICENSE |
+        tar -x -C "$work"
+    cd "$work"
+    export ANDROID_AVD_HOME="$work/avd"
+    if [[ -n ${ANDROID_HOME:-} && -x "$ANDROID_HOME/emulator/emulator" ]]; then
+        for manager in "$ANDROID_HOME"/cmdline-tools/{latest,*}/bin/avdmanager; do
+            [[ -x "$manager" ]] && break
+        done
+        for image in "$ANDROID_HOME"/system-images/android-*/google_apis*/{x86_64,arm64-v8a}; do
+            [[ -x "$manager" && -d "$image" ]] || continue
+            image=${image#"$ANDROID_HOME"/}
+            bash scripts/prepare-android-avd.sh "$manager" "${image//\//;}"
+            break
+        done
+    fi
+    if [[ ! -d "$ANDROID_AVD_HOME" ]]; then
+        echo "No local Android system image or emulator tools found. CI will check AVD discovery." >&2
+    fi
+    python3 packaging/test-android-verification.py
+)
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+    [[ "$local_ref" != "(delete)" && "$remote_ref" == refs/heads/* ]] || continue
+    if git cat-file -e "$remote_sha^{commit}" 2>/dev/null &&
+        git diff --quiet "$remote_sha" "$local_sha" -- android/gradle android/gradle.properties \
+            android/gradlew 'android/*.gradle.kts' android/app/gradle.lockfile .github/workflows/checks.yml \
+            scripts/pre-push scripts/prepare-android-avd.sh packaging/test-android-verification.py; then
+        continue
+    fi
+    echo "Checking Android CI for $local_ref ($local_sha)"
+    check_android_ci "$local_sha" </dev/null
+done

@@ -52,6 +52,7 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
       - run: ./gradlew --no-daemon ktlintCheck lintDebug assembleDebug testDebugUnitTest
       - run: ./gradlew --no-daemon assembleRelease -PsleeveleafVersionName=0.4.0 -PsleeveleafVersionCode=42
+      - run: bash ../scripts/test-android-pre-push.sh
       - run: python3 ../packaging/test-android-verification.py
       - run: bash ../packaging/test-android.sh
 
@@ -78,14 +79,16 @@ jobs:
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
           image="system-images;android-$API;google_apis;x86_64"
           "$tools/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "platform-tools" "emulator" "$image"
-          echo no | "$tools/avdmanager" create avd --name sleeveleaf-ci --package "$image" --device pixel_2
           sudo chown "$(id -u)" /dev/kvm
       - name: Run offline instrumentation tests
         working-directory: android
         env:
           API: ${{ matrix.api }}
           ANDROID_SERIAL: emulator-5554
+          ANDROID_AVD_HOME: ${{ runner.temp }}/avd
         run: |
+          bash ../scripts/prepare-android-avd.sh "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" \
+            "system-images;android-$API;google_apis;x86_64"
           adb="$ANDROID_HOME/platform-tools/adb"
           "$adb" start-server
           "$ANDROID_HOME/emulator/emulator" -avd sleeveleaf-ci -port 5554 -accel on -gpu software \

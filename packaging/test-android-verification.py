@@ -1,5 +1,6 @@
-"""Check that the Android build rejects an unexpected plugin checksum."""
+"""Resolve the build classpath from scratch, then reject a bad plugin checksum."""
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,6 +17,10 @@ with tempfile.TemporaryDirectory() as directory:
     (project / "app").mkdir()
     shutil.copy2(android / "app/build.gradle.kts", project / "app")
 
+    # A warm cache can skip parent POMs and imported BOMs needed by a new runner.
+    env = dict(os.environ, GRADLE_USER_HOME=str(project / "gradle-home"))
+    subprocess.run(["./gradlew", "--no-daemon", "help"], cwd=project, env=env, check=True)
+
     path = project / "gradle/verification-metadata.xml"
     tree = ET.parse(path)
     ns = "https://schema.gradle.org/dependency-verification"
@@ -28,7 +33,7 @@ with tempfile.TemporaryDirectory() as directory:
 
     result = subprocess.run(
         ["./gradlew", "--offline", "--no-daemon", "help"],
-        cwd=project, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        cwd=project, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     if result.returncode == 0 or "Dependency verification failed" not in result.stdout or jar not in result.stdout:
         raise SystemExit(f"Expected a checksum rejection for {jar}\n{result.stdout}")
