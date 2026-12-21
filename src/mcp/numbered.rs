@@ -1,11 +1,13 @@
-use super::Mcp;
+use super::{Mcp, price_quote};
 use crate::{
-    catalog::{Catalog, Entry, ManualCard, NumberedEntry, Printing, language_key, number_key},
+    catalog::{
+        Catalog, Entry, ManualCard, NumberedEntry, Printing, Rarity, language_key, number_key,
+    },
     decks::DeckTarget,
     deep_link::DeepLink,
     sources,
     store::{
-        MAX_BATCH, MAX_QUANTITY, SavedSet, Store,
+        MAX_BATCH, MAX_QUANTITY, PriceTotals, SavedSet, Store,
         storage::{OrganizeCard, OrganizeMode, parse_location},
     },
 };
@@ -122,6 +124,9 @@ struct Position<'a> {
     reference_language: Option<&'a str>,
     finish: &'static str,
     quantity: u32,
+    rarity: Option<Rarity>,
+    is_token: Option<bool>,
+    unit_price: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     owned_quantity: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -487,6 +492,7 @@ impl Mcp {
 
         let mut groups = HashMap::new();
         let mut positions = Vec::<(String, Entry)>::new();
+        let mut printings = Vec::new();
         let mut details = Vec::new();
         for (i, (row, submitted)) in rows.iter().zip(&input.entries).enumerate() {
             match cached.resolve(row) {
@@ -497,6 +503,9 @@ impl Mcp {
                         .entry((p.id.as_str(), row.language.as_str(), finish))
                         .or_insert(next);
                     if index == next {
+                        if receipt.is_some() {
+                            printings.push(p.clone());
+                        }
                         positions.push((
                             row.set.clone(),
                             Entry {
@@ -514,6 +523,9 @@ impl Mcp {
                             reference_language: (p.lang != row.language).then_some(p.lang.as_str()),
                             finish,
                             quantity: 0,
+                            rarity: p.rarity,
+                            is_token: p.token_status(),
+                            unit_price: None,
                             owned_quantity: None,
                             card_url: receipt.and_then(|_| {
                                 DeepLink::variant_url(
@@ -551,24 +563,44 @@ impl Mcp {
             detail.quantity = position.quantity;
         }
         let mut result = if let Some((id, hash)) = receipt {
-            let totals = self
+            let saved = self
                 .write_collection(move |db| {
-                    db.apply_numbered_batch(
+                    let Some(totals) = db.apply_numbered_batch(
                         id,
                         &hash,
                         &positions,
                         manual,
                         input.deck.as_deref().map(DeckTarget::Name),
-                    )
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    // A missing or unreadable price snapshot must never invalidate a save.
+                    let prices = db
+                        .read_snapshot(|db| db.prices_for_printings(db.price_source()?, &printings))
+                        .ok();
+                    Ok(Some((totals, printings, prices)))
                 })
                 .await?;
-            let Some(totals) = totals else {
+            let Some((totals, printings, prices)) = saved else {
                 return Ok(duplicate(id));
             };
-            for (detail, total) in details.iter_mut().zip(totals) {
+            let mut value = PriceTotals::default();
+            for ((detail, total), printing) in details.iter_mut().zip(totals).zip(printings) {
                 detail.owned_quantity = Some(total);
+                if let Some(prices) = &prices {
+                    let quote = prices.printing_quote(&printing, detail.finish);
+                    detail.unit_price = quote.map(|(cents, date)| {
+                        price_quote(prices.source(), detail.finish, cents, date)
+                    });
+                    value.add_copies(detail.quantity, quote.map(|(cents, _)| cents));
+                }
             }
-            json!({"status": "added", "batch_id": id, "copies_added": copies, "positions": details})
+            for row in &input.manual_entries {
+                value.add_copies(row.quantity, None);
+            }
+            let estimate = prices.as_ref().and_then(|prices| prices.estimate(value));
+            json!({"status": "added", "batch_id": id, "copies_added": copies, "positions": details, "estimate": estimate})
         } else {
             json!({"status": "preview", "copies_added": 0, "copies": copies, "positions": details})
         };

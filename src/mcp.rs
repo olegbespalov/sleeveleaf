@@ -628,7 +628,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Add one atomic batch across sets by set code, collector number, actual language, finish and quantity. Uses the local catalog first. For a confirmed token without an exact localization, can use a unique English reference while preserving the owned language. Put confirmed cards without a catalog match in optional manual_entries in the same call. Use preview: true to resolve without adding. If any row needs review, no copies are added. Retry with the same batch ID and unchanged input.",
+        description = "Add one atomic batch across sets by set code, collector number, actual language, finish and quantity. Uses the local catalog first. For a confirmed token without an exact localization, can use a unique English reference while preserving the owned language. Put confirmed cards without a catalog match in optional manual_entries in the same call. An added receipt includes rarity, is_token and saved unit_price for numbered positions, plus an estimate for added copies with price coverage. Use preview: true to resolve without adding. If any row needs review, no copies are added. Retry with the same batch ID and unchanged input.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1790,6 +1790,113 @@ mod tests {
                     .is_none()
             );
             assert_eq!(store.inventory_activity(10)?.len(), 2);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn numbered_receipt_prices_only_added_copies_and_reports_partial_coverage() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            store.cache_full_set(fixture::catalog())?;
+            let foil = json!({"set":"demo","collector_number":"47a","language":"de","finish":"foil","quantity":2});
+            let add = |entries: Value| json!({"batch_id":Uuid::new_v4(), "entries":entries});
+            let first = client
+                .call("add_cards_by_number", add(json!([foil])))
+                .await?;
+            let first = &first["structuredContent"];
+            assert_eq!(first["status"], "added");
+            assert_eq!(first["positions"][0]["rarity"], "rare");
+            assert!(first["estimate"].is_null());
+
+            store.save_prices(&sources::PriceSnapshot {
+                date: "2026-01-03".into(),
+                quotes: vec![sources::Quote {
+                    id: 19,
+                    finish: "foil",
+                    cents: 245,
+                }],
+            })?;
+            let mut payload = add(json!([
+                foil, foil,
+                {"set":"demo","collector_number":"47a","language":"de","finish":"nonfoil","quantity":1}
+            ]));
+            payload["manual_entries"] = json!([
+                {"name":"Paper Sketch","language":"en","finish":"nonfoil","quantity":2}
+            ]);
+            let result = client.call("add_cards_by_number", payload).await?;
+            let saved = &result["structuredContent"];
+            let foil = &saved["positions"][0];
+            assert_eq!(foil["owned_quantity"], 6);
+            assert_eq!(
+                foil["unit_price"],
+                json!({
+                    "finish":"foil", "cents":245, "currency":"EUR", "date":"2026-01-03"
+                })
+            );
+            assert!(saved["positions"][1]["unit_price"].is_null());
+            assert_eq!(
+                saved["estimate"],
+                json!({
+                    "amount":"9.80", "currency":"EUR", "date":"2026-01-03",
+                    "priced_copies":4, "total_copies":7
+                })
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn numbered_receipt_uses_selected_market_and_distinguishes_tokens() -> Result<()> {
+        protocol(async |mut client, path| {
+            let mut store = Store::open(&path)?;
+            let id = Uuid::new_v4();
+            let mut catalog = fixture::catalog();
+            let card = &mut catalog.printings[0];
+            card.id = id.to_string();
+            card.finishes.push("etched".into());
+            card.rarity = Some(Rarity::Mythic);
+            catalog.printings[3].classification.treatment.layout = Some("token".into());
+            store.cache_full_set(catalog)?;
+            store.save_prices(&sources::PriceSnapshot {
+                date: "2026-01-01".into(),
+                quotes: vec![sources::Quote {
+                    id: 19,
+                    finish: "nonfoil",
+                    cents: 500,
+                }],
+            })?;
+            store.set_price_source(PriceSource::Scryfall)?;
+            store.set_setting("price-sync", "on")?;
+            store.finish_usd_sync(
+                &sources::UsdSnapshot {
+                    date: "2026-01-02".into(),
+                    quotes: vec![sources::UsdQuote {
+                        id,
+                        finish: "etched",
+                        cents: 310,
+                    }],
+                },
+                None,
+            )?;
+            let result = client.call("add_cards_by_number", json!({
+                "batch_id":Uuid::new_v4(),
+                "entries":[
+                    {"set":"demo","collector_number":"47a","language":"en","finish":"etched","quantity":1},
+                    {"set":"demo","collector_number":"122","language":"en","finish":"nonfoil","quantity":1}
+                ]
+            })).await?;
+            let saved = &result["structuredContent"];
+            assert_eq!(saved["positions"][0]["rarity"], "mythic");
+            assert_eq!(
+                saved["positions"][0]["unit_price"],
+                json!({
+                    "finish":"etched","cents":310,"currency":"USD","date":"2026-01-02"
+                })
+            );
+            assert_eq!(saved["positions"][1]["is_token"], true);
+            assert!(saved["positions"][1]["unit_price"].is_null());
+            assert_eq!(saved["estimate"]["amount"], "3.10");
             Ok(())
         })
     }

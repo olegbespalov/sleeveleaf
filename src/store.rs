@@ -116,7 +116,7 @@ impl PriceTotals {
         (self.priced > 0).then_some(self.cents)
     }
 
-    fn add_copies(&mut self, quantity: u32, unit_cents: Option<i64>) {
+    pub(crate) fn add_copies(&mut self, quantity: u32, unit_cents: Option<i64>) {
         let quantity = u64::from(quantity);
         self.total += quantity;
         if let Some(unit) = unit_cents.and_then(|cents| u128::try_from(cents).ok()) {

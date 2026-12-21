@@ -230,6 +230,14 @@ omit artwork, prices, and Oracle text.
     after the entire batch, and `card_url`. Repeated numbered positions are
     combined. An identical retry returns `duplicate` and `copies_added: 0`.
     Keep the same batch ID, both lists, and deck on retry.
+  - Each numbered position includes the catalog `rarity` and `is_token`
+    (`null` when unknown). Count physical tokens separately from rarities.
+    On save, `unit_price` gives the saved `cents`, `currency`, `date`, and
+    `finish` for one copy, or `null` without a quote. Use it to compare
+    variants regardless of quantity. The batch `estimate` uses only added
+    copies. It includes `amount`, `currency`, `date`, `priced_copies`, and
+    `total_copies` (including manual rows), or is `null` if none are priced.
+    Both use the selected market without refreshing prices.
   - Pass `preview: true` to get `preview` with `copies`, resolved `positions`,
     and any `manual_entries` without adding copies or creating a deck. A
     preview can still download and cache catalog references. No batch ID is
