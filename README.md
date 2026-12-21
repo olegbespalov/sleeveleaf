@@ -20,8 +20,10 @@ and look under **Assets** for your system.
 - **macOS** — Choose the ZIP with `aarch64` for Apple Silicon or `x86_64` for
   Intel. Unzip it and open `Sleeveleaf.app`. macOS may block the app because
   it isn't notarized.
-- **Windows** — [Build from source](docs/development.md#desktop-setup).
-  The same guide covers Linux and macOS.
+- **Windows (x64)** — Download the ZIP ending in `-x86_64-pc-windows-msvc.zip`,
+  extract it and open `sleeveleaf.exe`. The app is unsigned, so Windows may
+  show a warning. If the release has no Windows ZIP, you can
+  [build from source](docs/development.md#desktop-setup).
 
 For **Android**, download the file ending in `-android.apk` from the same
 release. Open it on your phone and [pair it with your computer](docs/android.md#pair-your-phone).

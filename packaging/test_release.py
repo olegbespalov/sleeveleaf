@@ -11,6 +11,7 @@ import unittest
 ATTACH = Path(__file__).with_name("attach-release.sh").resolve()
 TARGETS = (
     "x86_64-unknown-linux-gnu.AppImage",
+    "x86_64-pc-windows-msvc.zip",
     "aarch64-apple-darwin.zip",
     "x86_64-apple-darwin.zip",
     "android.apk",
@@ -86,6 +87,15 @@ class ReleaseGateTest(unittest.TestCase):
         result = self.attach()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(missing.name, result.stderr)
+        self.assertFalse(self.mutation.exists())
+
+    def test_missing_windows_zip_blocks_draft_creation(self):
+        self.packages()
+        windows = self.root / "dist/sleeveleaf-v0.1.0-x86_64-pc-windows-msvc.zip"
+        windows.unlink()
+        result = self.attach()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(windows.name, result.stderr)
         self.assertFalse(self.mutation.exists())
 
     def test_unsigned_apk_cannot_replace_the_release_apk(self):

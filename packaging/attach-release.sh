@@ -5,6 +5,7 @@ tag=$1
 prefix="$2/sleeveleaf-$tag"
 assets=(
     "$prefix-x86_64-unknown-linux-gnu.AppImage"
+    "$prefix-x86_64-pc-windows-msvc.zip"
     "$prefix-aarch64-apple-darwin.zip"
     "$prefix-x86_64-apple-darwin.zip"
     "$prefix-android.apk"

@@ -165,11 +165,15 @@ The LAN test is skipped by ordinary instrumentation without its fixture.
 
 ## Releases
 
-The [Release workflow](../.github/workflows/release.yml) packages Linux x86-64
-as an AppImage and macOS Apple Silicon (`aarch64`) and Intel (`x86_64`) as
-separate ZIPs containing `Sleeveleaf.app`. Android gets a single signed APK.
-The macOS apps have no Developer ID signature or notarization, so Gatekeeper
-may block downloaded copies.
+The [Release workflow](../.github/workflows/release.yml) builds five packages.
+
+- Linux x86-64 gets an AppImage.
+- Windows x64 gets a ZIP with `sleeveleaf.exe` and license notices. The
+  executable links the MSVC runtime statically and has no code signature.
+- macOS Apple Silicon (`aarch64`) and Intel (`x86_64`) get separate ZIPs
+  containing `Sleeveleaf.app`. Gatekeeper may block the apps because they
+  have no Developer ID signature or notarization.
+- Android gets a single signed APK.
 
 1. Make sure `Cargo.toml` and `Cargo.lock` match the intended version and the
    checks have passed for the release commit. If you change the manifest
@@ -182,7 +186,8 @@ may block downloaded copies.
    to the workflow and signing script, before approving **android-release**.
    The signing job checks the APK's package name, version and debug flag,
    signs it, then verifies its signature and certificate fingerprint.
-4. Check that the draft has the AppImage, both macOS ZIPs and
+4. Check that the draft has the AppImage, the Windows ZIP ending in
+   `-x86_64-pc-windows-msvc.zip`, both macOS ZIPs and
    `sleeveleaf-v<version>-android.apk`. Download and
    open the packages on their target platforms, then review the notes and
    publish the draft when ready. The workflow never publishes or changes an

@@ -23,6 +23,12 @@ jobs:
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked --all-targets
       - run: cargo +stable build --locked
+      - name: Test the Windows ZIP
+        if: runner.os == 'Windows'
+        run: |
+          $metadata = cargo +stable metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'sleeveleaf').version
+          python packaging/package-windows.py "$version" target/debug/sleeveleaf.exe target/sleeveleaf.zip
       - name: Test the macOS app package
         if: runner.os == 'macOS'
         run: |
